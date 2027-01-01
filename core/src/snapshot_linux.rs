@@ -179,6 +179,7 @@ fn info(e: &Environment, name: String, digest: TreeDigest) -> Result<PrefixSnaps
             .map_err(|_| err("clock_error", "Clock overflow"))?,
         managed_runtime_id: e.managed_runtime_id.clone(),
         dxvk: e.dxvk.clone(),
+        vkd3d: e.vkd3d.clone(),
         tree_sha256: digest.sha256,
         logical_bytes: digest.bytes,
         objects: digest.objects,
@@ -193,7 +194,10 @@ fn quiescent(prefix: &Path) -> Result<()> {
         .parent()
         .ok_or_else(|| err("invalid_prefix", "Prefix has no parent"))?;
     no_nested_mounts(parent)?;
-    if present(&parent.join(".session-active"))? || present(&parent.join(".dxvk/transaction"))? {
+    if present(&parent.join(".session-active"))?
+        || present(&parent.join(".dxvk/transaction"))?
+        || present(&parent.join(".vkd3d/transaction"))?
+    {
         return Err(err(
             "recovery_required",
             "An interrupted session or graphics transaction must be resolved before snapshot operations",
@@ -406,10 +410,10 @@ fn perform(
                     }
                 }
             }
-            if snapshot.dxvk != environment.dxvk {
+            if snapshot.dxvk != environment.dxvk || snapshot.vkd3d != environment.vkd3d {
                 return Err(err(
                     "graphics_mismatch",
-                    "Select the DXVK version recorded in this snapshot before restoring",
+                    "Select the DXVK and VKD3D-Proton versions recorded in this snapshot before restoring",
                 ));
             }
             let copied = work.tree(&source.join("data"), Some(&data), "copying_snapshot")?;
@@ -486,6 +490,7 @@ fn perform(
             // Remove active DXVK from the clone before Wine changes builtin
             // DLLs. Only rebuild the desired component against the new runner.
             work.phase("restoring_graphics_builtins");
+            crate::dxvk_activation::apply_vkd3d(&staged_prefix, None)?;
             crate::dxvk_activation::apply(&staged_prefix, None)?;
             work.check()?;
             work.phase("migrating_runner");
@@ -503,6 +508,27 @@ fn perform(
                     ));
                 }
                 crate::dxvk_activation::apply(&staged_prefix, Some(&bundle))?;
+            }
+            if let Some(selected) = &environment.vkd3d {
+                if !environment
+                    .dxvk
+                    .as_ref()
+                    .is_some_and(crate::components::dxvk_supports_vkd3d)
+                {
+                    return Err(err(
+                        "graphics_dependency",
+                        "VKD3D-Proton requires DXVK 2.1 or newer",
+                    ));
+                }
+                let bundle = crate::component_store::ComponentManager::new(root.to_path_buf())
+                    .resolve_vkd3d(&selected.key)?;
+                if &bundle.locked != selected {
+                    return Err(err(
+                        "component_lock_mismatch",
+                        "Selected VKD3D-Proton digest changed",
+                    ));
+                }
+                crate::dxvk_activation::apply_vkd3d(&staged_prefix, Some(&bundle))?;
             }
             // Sync the migrated copy; all Wine processes inside the isolated
             // namespace have exited before it can be published.

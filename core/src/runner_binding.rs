@@ -14,6 +14,11 @@ use std::{fs, path::Path};
 struct Binding {
     schema_version: u32,
     runtime_id: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pending_update: bool,
+}
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 fn valid(id: &str) -> bool {
     id.strip_prefix("managed-").is_some_and(|s| {
@@ -22,7 +27,7 @@ fn valid(id: &str) -> bool {
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     })
 }
-pub fn read(parent: &Path) -> Result<Option<String>> {
+fn binding(parent: &Path) -> Result<Option<Binding>> {
     let path = parent.join(".runner-binding.json");
     match fs::symlink_metadata(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -36,7 +41,43 @@ pub fn read(parent: &Path) -> Result<Option<String>> {
             "Invalid managed runner binding",
         ));
     }
-    Ok(Some(binding.runtime_id))
+    Ok(Some(binding))
+}
+pub fn read(parent: &Path) -> Result<Option<String>> {
+    Ok(binding(parent)?.map(|b| b.runtime_id))
+}
+pub fn pending_update(parent: &Path) -> Result<bool> {
+    Ok(binding(parent)?.is_some_and(|b| b.pending_update))
+}
+/// Explicit lightweight switch: only change the runner binding, never copy
+/// or migrate registry data here. The next launch performs Wine's update.
+pub(crate) fn switch_direct(parent: &Path, current: &str, target: &str) -> Result<()> {
+    if !valid(target) || read(parent)?.as_deref() != Some(current) {
+        return Err(CellarError::new(
+            "runner_mismatch",
+            "Managed runner binding changed",
+        ));
+    }
+    if current == target {
+        return Ok(());
+    }
+    write_json(
+        &parent.join(".runner-binding.json"),
+        &Binding {
+            schema_version: 1,
+            runtime_id: target.into(),
+            pending_update: true,
+        },
+    )
+}
+pub(crate) fn mark_updated(parent: &Path) -> Result<()> {
+    if let Some(mut b) = binding(parent)?
+        && b.pending_update
+    {
+        b.pending_update = false;
+        write_json(&parent.join(".runner-binding.json"), &b)?;
+    }
+    Ok(())
 }
 pub fn bind(prefix: &Path, requested: &str) -> Result<()> {
     let parent = prefix
@@ -46,7 +87,7 @@ pub fn bind(prefix: &Path, requested: &str) -> Result<()> {
         if id != requested {
             return Err(CellarError::new(
                 "runner_locked",
-                "This prefix is bound to another managed Wine version; create a new environment to use a different runner",
+                "This prefix is bound to another managed Wine version; explicitly switch its runner first",
             ));
         }
         return Ok(());
@@ -75,6 +116,7 @@ pub fn bind(prefix: &Path, requested: &str) -> Result<()> {
         &Binding {
             schema_version: 1,
             runtime_id: requested.into(),
+            pending_update: false,
         },
     )
 }
@@ -93,6 +135,7 @@ pub(crate) fn rebind_staged(parent: &Path, expected: &str, target: &str) -> Resu
         &Binding {
             schema_version: 1,
             runtime_id: target.into(),
+            pending_update: false,
         },
     )
 }
@@ -140,5 +183,25 @@ mod tests {
             bind(&prefix, &id).unwrap_err().code,
             "runner_migration_required"
         );
+    }
+    #[test]
+    fn direct_switch_updates_only_binding_and_can_switch_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prefix = tmp.path().join("prefix");
+        fs::create_dir(&prefix).unwrap();
+        let a = format!("managed-{}", "a".repeat(64));
+        let b = format!("managed-{}", "b".repeat(64));
+        bind(&prefix, &a).unwrap();
+        fs::write(prefix.join("system.reg"), b"registry").unwrap();
+        switch_direct(tmp.path(), &a, &b).unwrap();
+        assert_eq!(read(tmp.path()).unwrap(), Some(b.clone()));
+        assert!(pending_update(tmp.path()).unwrap());
+        assert_eq!(fs::read(prefix.join("system.reg")).unwrap(), b"registry");
+        switch_direct(tmp.path(), &b, &a).unwrap();
+        assert!(pending_update(tmp.path()).unwrap());
+        mark_updated(tmp.path()).unwrap();
+        assert!(!pending_update(tmp.path()).unwrap());
+        assert_eq!(read(tmp.path()).unwrap(), Some(a));
+        assert!(!tmp.path().join("snapshots").exists());
     }
 }

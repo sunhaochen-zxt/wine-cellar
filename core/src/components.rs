@@ -30,6 +30,7 @@ pub enum ArchiveFormat {
     Tar,
     TarGz,
     TarXz,
+    TarZst,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -123,6 +124,9 @@ pub trait ComponentService: Send + Sync {
     fn resolve_dxvk(&self, _key: &ComponentKey) -> Result<DxvkBundle> {
         unsupported()
     }
+    fn resolve_vkd3d(&self, _key: &ComponentKey) -> Result<Vkd3dBundle> {
+        unsupported()
+    }
     fn managed_runtimes(&self) -> Result<Vec<crate::domain::Runtime>> {
         Ok(vec![])
     }
@@ -143,22 +147,22 @@ pub struct NoComponents;
 impl ComponentService for NoComponents {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LockedDxvk {
+pub struct LockedGraphics {
     pub key: ComponentKey,
     pub artifact_sha256: String,
 }
 
 #[derive(Clone, Debug)]
-pub struct DxvkFile {
+pub struct GraphicsFile {
     pub relative: String,
     pub sha256: String,
     pub source: std::path::PathBuf,
 }
 
 #[derive(Clone, Debug)]
-pub struct DxvkBundle {
-    pub locked: LockedDxvk,
-    pub files: Vec<DxvkFile>,
+pub struct GraphicsBundle {
+    pub locked: LockedGraphics,
+    pub files: Vec<GraphicsFile>,
 }
 
 pub const DXVK_DLLS: [&str; 5] = [
@@ -168,3 +172,65 @@ pub const DXVK_DLLS: [&str; 5] = [
     "d3d11.dll",
     "dxgi.dll",
 ];
+
+pub type LockedDxvk = LockedGraphics;
+pub type LockedVkd3d = LockedGraphics;
+pub type DxvkFile = GraphicsFile;
+pub type DxvkBundle = GraphicsBundle;
+pub type Vkd3dBundle = GraphicsBundle;
+pub const VKD3D_DLLS: [&str; 2] = ["d3d12.dll", "d3d12core.dll"];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphicsLayer {
+    Dxvk,
+    Vkd3d,
+}
+impl GraphicsLayer {
+    pub fn from_kind(kind: ComponentKind) -> Option<Self> {
+        match kind {
+            ComponentKind::Dxvk => Some(Self::Dxvk),
+            ComponentKind::Vkd3d => Some(Self::Vkd3d),
+            _ => None,
+        }
+    }
+    pub fn dlls(self) -> &'static [&'static str] {
+        match self {
+            Self::Dxvk => &DXVK_DLLS,
+            Self::Vkd3d => &VKD3D_DLLS,
+        }
+    }
+    pub fn directory(self) -> &'static str {
+        match self {
+            Self::Dxvk => ".dxvk",
+            Self::Vkd3d => ".vkd3d",
+        }
+    }
+    pub fn arch32(self) -> &'static str {
+        match self {
+            Self::Dxvk => "x32",
+            Self::Vkd3d => "x86",
+        }
+    }
+    pub fn index_name(self) -> &'static str {
+        match self {
+            Self::Dxvk => "dxvk-integrity.json",
+            Self::Vkd3d => "vkd3d-integrity.json",
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dxvk => "DXVK",
+            Self::Vkd3d => "VKD3D-Proton",
+        }
+    }
+}
+/// VKD3D-Proton uses DXVK's shared DXGI implementation (DXVK >=2.1).
+pub fn dxvk_supports_vkd3d(lock: &LockedDxvk) -> bool {
+    let mut parts = lock.key.version.split('.');
+    match (
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+    ) {
+        (Some(major), Some(minor)) => major > 2 || (major == 2 && minor >= 1),
+        _ => false,
+    }
+}

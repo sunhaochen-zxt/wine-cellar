@@ -4,7 +4,7 @@ An open-source, cross-platform Wine environment manager for Android and Linux, b
 
 > Wine Cellar 是一个面向 Android 和 Linux 的跨平台 Wine 环境管理器。核心理念是像 Bottles 一样管理相互独立的 Windows 应用环境，而不是只做游戏启动器。
 
-**Status: Linux development preview.** Linux supports private Wine prefixes, saved application shortcuts, launching EXEs, prefix-scoped sessions, local reconnect, bounded logs, Linux host command metrics and optional Windows process enumeration and identity-checked termination. The component catalog supports verified version staging via HTTPS or local archives, and per-environment DXVK selection with transactional version switch and restoration. Linux x86-64 glibc WoW64 Wine runners can also be installed and pinned to fresh prefixes. Stopped-prefix snapshots and verified atomic restore retain the pre-restore state. Managed Wine runner migration uses an isolated copy and retains the old runner/prefix for rollback; other component activation and Android support remain in progress. Wine compatibility depends on the installed runtime and display; see [validation](docs/DEVELOPMENT.md). No releases are available.
+**Status: Linux development preview.** Linux supports private Wine prefixes, saved application shortcuts, launching EXEs, prefix-scoped sessions, local reconnect, bounded logs, Linux host command metrics and optional Windows process enumeration and identity-checked termination. The component catalog supports verified version staging via HTTPS or local archives, and per-environment DXVK and VKD3D-Proton selection with transactional DLL switching and restoration. Linux x86-64 glibc WoW64 Wine runners can also be installed and pinned to fresh prefixes. Stopped-prefix snapshots and verified atomic restore retain the pre-restore state. Managed Wine runners can switch directly without snapshots; optional isolated migration retains the old runner/prefix for rollback. Dependency management and Android support remain in progress. Wine compatibility depends on the installed runtime and display; see [validation](docs/DEVELOPMENT.md). No releases are available.
 
 ## Goals
 
@@ -41,7 +41,8 @@ Existing open-source projects (Wine, Box64, DXVK, VKD3D-Proton and others) may b
 - [x] Per-environment DXVK version lock, transactional DLL activation/switch/restore and crash-journal recovery
 - [x] Linux x86-64 managed Wine runner installation, compatibility preflight and fresh-prefix version binding
 - [x] Stopped-prefix snapshots, verified atomic restore and retained recovery copies
-- [x] Explicit managed Wine version migration on an isolated copy and cross-version snapshot rollback
+- [x] Direct managed runner switching without automatic snapshots; optional isolated migration and cross-version snapshot rollback
+- [x] VKD3D-Proton version lock and independent small DLL transactions with compatible DXVK/DXGI
 - [ ] Other component-specific activation providers
 - [ ] Dependency management, portable export/import and snapshot deduplication
 - [ ] Automated tests and device compatibility documentation
@@ -81,17 +82,18 @@ Wine Cellar is licensed under the GNU General Public License v3.0. See [LICENSE]
 
 ### Component catalog
 
-The Components page includes reviewed, pinned DXVK 2.7.1 and 3.1 manifests from the
+The Components page includes reviewed, pinned DXVK 2.7.1 and 3.1 and VKD3D-Proton 3.0.1 and 3.2 manifests from the
 official upstream releases, and allows importing a trusted local JSON manifest.
 Click Download or Install local archive to explicitly begin a background
 install. Downloads use the Linux curl provider over HTTPS with normal
 certificate verification; the Rust core checks the declared size and
-SHA-256 before extracting tar, tar.gz or tar.xz to an immutable version
-directory. Installation stages components only; it does not execute an archive's contents or automatically enable DXVK. To explicitly select an installed DXVK version, open an environment's Graphics settings. Its exact version and archive digest are stored per environment and applied only on the next launch. The managed activation verifies PE architecture and per-DLL integrity, backs up and restores original prefix DLL files or symbolic links, and sets native Wine DLL overrides only for that application's launch. Select Wine builtin/original to restore the original files on the next launch. A crash journal protects interrupted switches; changed external files fail closed. Current DXVK implementation supports x86-64 Wine prefixes containing system32/syswow64.
+SHA-256 before extracting tar, tar.gz, tar.xz or tar.zst to an immutable version
+directory. Installation stages components only; it does not execute an archive's contents or automatically enable DXVK. To explicitly select an installed DXVK version, open an environment's Graphics settings. Its exact version and archive digest are stored per environment and applied only on the next launch. The managed activation verifies PE architecture and per-DLL integrity, backs up and restores original prefix DLL files or symbolic links, and sets native Wine DLL overrides only for that application's launch. Select Wine builtin/original to restore the original files on the next launch. A crash journal protects interrupted switches; changed external files fail closed. DXVK and VKD3D-Proton both support x86-64 Wine prefixes containing system32/syswow64. VKD3D-Proton uses DXVK 2.1 or newer for DXGI; DirectX 12 selection offers an installed compatible DXVK version if needed. The two layers retain only their own DLL backups (10 for DXVK, 4 for VKD3D-Proton); switching them never creates a full prefix snapshot.
 
-For managed Wine, install a Wine 10.0 or 11.0 WoW64 runner from Components, then choose it in the EXE launch dialog for a fresh environment. Versions coexist independently; the exact component key and artifact SHA-256 determine the runtime ID. The immutable payload is reverified at launch and the matching loader/server must pass version probes. Existing prefixes are not silently upgraded or downgraded: a managed prefix remains bound to its first chosen version. Use the explicit migration task or create a separate environment to try another Wine version. System Wine remains available. Only Linux x86-64 glibc WoW64 archives with the supported relocatable layout are currently supported; host library/graphics compatibility is not guaranteed. Other component kinds remain staged only.
+For managed Wine, install a Wine 10.0 or 11.0 WoW64 runner from Components, then choose it in the EXE launch dialog for a fresh environment. Versions coexist independently; the exact component key and artifact SHA-256 determine the runtime ID. The immutable payload is reverified at launch and the matching loader/server must pass version probes. Existing prefixes are not silently upgraded or downgraded: a managed prefix remains bound to its first chosen version. Use Switch Wine runner to change that binding directly, without a full snapshot. The next launch updates the prefix with the new Wine version. System Wine remains available. Only Linux x86-64 glibc WoW64 archives with the supported relocatable layout are currently supported; host library/graphics compatibility is not guaranteed. Other component kinds remain staged only.
 See [the protocol](docs/PROTOCOL.md) for limits and [validation](docs/DEVELOPMENT.md).
 
+VKD3D-Proton is independently licensed under [LGPL-2.1-or-later](https://github.com/HansKristian-Work/vkd3d-proton).
 DXVK is independently licensed under [Zlib](https://github.com/doitsujin/dxvk/blob/v3.1/LICENSE).
 Wine itself is licensed under the LGPL-2.1-or-later; its [Kron4ek builds](https://github.com/Kron4ek/Wine-Builds) also retain the licenses of included dependencies. The catalog contains upstream release metadata, not a redistributed runtime.
 
@@ -100,9 +102,9 @@ Wine itself is licensed under the LGPL-2.1-or-later; its [Kron4ek builds](https:
 
 Use **Snapshots** on a stopped, initialized environment. Give a snapshot a
 name; the background task copies and verifies its prefix, managed Wine binding,
-and graphics activation/backup state. It records the desired DXVK selection.
-Restoring requires the recorded runner to be available and the same desired DXVK
-version, verifies the snapshot, and atomically exchanges the complete environment
+and graphics activation/backup state. It records the desired DXVK and VKD3D-Proton selections.
+Restoring requires the recorded runner to be available and the same desired graphics
+versions, verifies the snapshot, and atomically exchanges the complete environment
 data directories, including the recorded managed runner binding.
 The old directory remains as a separate recovery snapshot. Both versions keep
 their file contents, ordinary modes, modification times, owned group metadata,
@@ -118,12 +120,18 @@ is not pinned. Managed Wine snapshots can restore their recorded installed runne
 
 ### Switch managed Wine versions
 
-In **Snapshots**, choose another installed managed runner and confirm **Migrate
-Wine**. Requires the system Linux `bubblewrap` package and working
+For routine version changes, select **Switch Wine runner** on a stopped
+environment. Selection changes only its binding; on the next launch Wine
+updates the prefix and Cellar reapplies the selected graphics layers. No
+full snapshot is created. You can select the old installed runner again,
+although that does not reverse registry or file changes Wine may have made.
+
+For optional verified migration and a complete rollback, open **Snapshots**,
+choose another installed managed runner and confirm **Migrate Wine**. Requires the system Linux `bubblewrap` package and working
 unprivileged user/mount/PID/network namespaces. The task copies the stopped
 prefix, verifies the copy, runs the target Wine's update and 64-bit/32-bit
 console probes inside a private mount and network namespace, reapplies the
-selected DXVK (if any), then atomically switches the prefix and its exact
+selected DXVK and VKD3D-Proton (if any), then atomically switches the prefix and its exact
 runner binding. The prior prefix/runner remain as a recovery snapshot. The
 original path is backed only by the temporary staged copy during Wine update;
 system libraries and runner packages are read-only and the real home and
@@ -132,9 +140,9 @@ Normal application launches are not sandboxed by this migration provider.
 
 To roll back, select the pre-migration snapshot and confirm Restore. Its
 recorded managed runner must still be installed and intact; keep the same
-desired DXVK selection or explicitly reselect it first. Managed application
+desired graphics selections or explicitly reselect them first. Managed application
 shortcuts follow the current environment binding, so moving a prefix between
 versions does not require editing each shortcut. Direct launch requests still
 must match the bound runner. Wine's own update and 32/64-bit console tests
 are not proof that every application works; attempting a downgrade can fail,
-in which case the original remains active. No automatic migration is performed.
+in which case the original remains active. No isolated migration or full snapshot is performed automatically.

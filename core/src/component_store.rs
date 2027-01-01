@@ -174,7 +174,15 @@ fn builtin_catalog() -> Result<Vec<ComponentManifest>> {
     let wine11 = serde_json::from_str(include_str!(
         "../../catalog/wine-11.0-linux-x86_64-wow64.json"
     ))?;
+    let vk32 = serde_json::from_str(include_str!(
+        "../../catalog/vkd3d-proton-3.2-linux-x86_64.json"
+    ))?;
+    let vk30 = serde_json::from_str(include_str!(
+        "../../catalog/vkd3d-proton-3.0.1-linux-x86_64.json"
+    ))?;
     Ok(vec![
+        validate(vk32)?,
+        validate(vk30)?,
         validate(manifest)?,
         validate(older)?,
         validate(wine10)?,
@@ -441,8 +449,9 @@ impl Store {
             if let Some(installed) = Self::installed(&root, manifest)? {
                 let payload = Path::new(&installed.payload_path);
                 match manifest.kind {
-                    ComponentKind::Dxvk => {
-                        if crate::dxvk_integrity::index_path(payload).exists() {
+                    ComponentKind::Dxvk | ComponentKind::Vkd3d => {
+                        let layer = GraphicsLayer::from_kind(manifest.kind).unwrap();
+                        if crate::dxvk_integrity::graphics_index_path(payload, layer).exists() {
                             crate::dxvk_integrity::resolve(payload, manifest)?;
                             return Ok(installed);
                         }
@@ -561,10 +570,10 @@ impl Store {
             &payload,
             task,
         )?;
-        let dxvk_index = if manifest.kind == ComponentKind::Dxvk {
+        let graphics_index = if let Some(layer) = GraphicsLayer::from_kind(manifest.kind) {
             let index = crate::dxvk_integrity::build_index(&payload, manifest)?;
             crate::dxvk_integrity::write_json(
-                &crate::dxvk_integrity::index_path(&payload),
+                &crate::dxvk_integrity::graphics_index_path(&payload, layer),
                 &index,
             )?;
             Some(index)
@@ -590,15 +599,16 @@ impl Store {
         let catalog = Self::load(&root)?;
         Self::relations(&root, &catalog, manifest)?;
         if let Some(installed) = Self::installed(&root, manifest)? {
-            if let Some(index) = dxvk_index {
+            if let Some(index) = graphics_index {
+                let layer = GraphicsLayer::from_kind(manifest.kind).unwrap();
                 let existing = Path::new(&installed.payload_path);
                 if crate::dxvk_integrity::build_index(existing, manifest)? != index {
                     return Err(error(
                         "component_modified",
-                        "Existing DXVK payload differs from verified archive",
+                        "Existing graphics payload differs from verified archive",
                     ));
                 }
-                let path = crate::dxvk_integrity::index_path(existing);
+                let path = crate::dxvk_integrity::graphics_index_path(existing, layer);
                 if path.exists() {
                     crate::dxvk_integrity::resolve(existing, manifest)?;
                 } else {
@@ -898,6 +908,11 @@ fn extract(file: File, format: ArchiveFormat, payload: &Path, task: &SharedTask)
     let read: Box<dyn Read> = match format {
         ArchiveFormat::Tar => Box::new(file),
         ArchiveFormat::TarGz => Box::new(GzDecoder::new(file)),
+        ArchiveFormat::TarZst => {
+            let mut decoder = zstd::stream::read::Decoder::new(file)?;
+            decoder.window_log_max(27)?;
+            Box::new(decoder)
+        }
         ArchiveFormat::TarXz => Box::new(XzDecoder::new_stream(
             file,
             xz2::stream::Stream::new_stream_decoder(128 * 1024 * 1024, 0)
@@ -1207,6 +1222,25 @@ impl ComponentService for ComponentManager {
             error(
                 "component_not_installed",
                 "Install this DXVK version before selecting it",
+            )
+        })?;
+        crate::dxvk_integrity::resolve(Path::new(&installed.payload_path), &manifest)
+    }
+    fn resolve_vkd3d(&self, key: &ComponentKey) -> Result<Vkd3dBundle> {
+        let manifest = self.store.manifest_for(key)?;
+        if manifest.kind != ComponentKind::Vkd3d || key.abi != "windows-pe" || key.arch != "x86_64"
+        {
+            return Err(error(
+                "unsupported_component",
+                "Select an x86-64 Windows-PE VKD3D-Proton component",
+            ));
+        }
+        let root = self.store.root()?;
+        let _guard = Store::lock(&root)?;
+        let installed = Store::installed(&root, &manifest)?.ok_or_else(|| {
+            error(
+                "component_not_installed",
+                "Install this VKD3D-Proton version first",
             )
         })?;
         crate::dxvk_integrity::resolve(Path::new(&installed.payload_path), &manifest)

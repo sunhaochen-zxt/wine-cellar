@@ -5,6 +5,12 @@ use crate::{components::ComponentService, domain::*, launch::SessionPlan};
 use std::path::PathBuf;
 
 pub trait RuntimeService: Send + Sync {
+    fn switch_runner(&self, _prefix: &std::path::Path, _target: &str) -> Result<()> {
+        Err(CellarError::new(
+            "unsupported",
+            "Managed runner switching is unsupported",
+        ))
+    }
     fn migration_available(&self) -> bool {
         false
     }
@@ -52,6 +58,27 @@ pub trait StorageService: Send + Sync {
         Err(CellarError::new(
             "unsupported",
             "Environment component selection is not supported",
+        ))
+    }
+    fn set_graphics(
+        &self,
+        _environment_id: &str,
+        _dxvk: Option<crate::components::LockedDxvk>,
+        _vkd3d: Option<crate::components::LockedVkd3d>,
+    ) -> Result<Environment> {
+        Err(CellarError::new(
+            "unsupported",
+            "Combined graphics selection is not supported",
+        ))
+    }
+    fn set_vkd3d(
+        &self,
+        _environment_id: &str,
+        _lock: Option<crate::components::LockedVkd3d>,
+    ) -> Result<Environment> {
+        Err(CellarError::new(
+            "unsupported",
+            "VKD3D-Proton selection is not supported",
         ))
     }
     fn applications(&self) -> Result<Vec<Application>> {

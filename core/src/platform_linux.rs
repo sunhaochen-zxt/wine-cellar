@@ -20,6 +20,14 @@ struct LinuxRuntime {
 }
 impl LinuxRuntime {
     fn resolve_pair(&self, runtime_id: &str) -> Result<(PathBuf, PathBuf)> {
+        let pair = self.resolve_pair_unprobed(runtime_id)?;
+        if runtime_id.starts_with("managed-") {
+            probe_version(&pair.0)?;
+            probe_version(&pair.1)?;
+        }
+        Ok(pair)
+    }
+    fn resolve_pair_unprobed(&self, runtime_id: &str) -> Result<(PathBuf, PathBuf)> {
         let managed = runtime_id.starts_with("managed-");
         let runtime = if managed {
             crate::component_store::ComponentManager::new(self.root.clone())
@@ -47,14 +55,36 @@ impl LinuxRuntime {
                     "Matching wineserver was not found next to the selected Wine executable",
                 )
             })?;
-        if managed {
-            probe_version(&wine)?;
-            probe_version(&server)?;
-        }
         Ok((wine, server))
     }
 }
 impl RuntimeService for LinuxRuntime {
+    fn switch_runner(&self, prefix: &Path, target: &str) -> Result<()> {
+        let _lock = crate::prefix_lock::acquire(prefix)?;
+        let parent = prefix
+            .parent()
+            .ok_or_else(|| CellarError::new("invalid_prefix", "Prefix has no parent"))?;
+        let current = crate::runner_binding::read(parent)?.ok_or_else(|| {
+            CellarError::new(
+                "runner_mismatch",
+                "Select Wine on first launch to bind a fresh environment",
+            )
+        })?;
+        if current == target {
+            return Ok(());
+        }
+        self.validate_managed(target)?;
+        // A broken/missing current loader must not prevent switching back.
+        // Still require no active manager session or external wineserver.
+        if let Err(e) = self.check_stopped(prefix, Some(&current)) {
+            if e.code == "environment_busy" {
+                return Err(e);
+            }
+            self.check_stopped(prefix, Some(target))?;
+        }
+        crate::runner_binding::switch_direct(parent, &current, target)
+    }
+
     fn migration_available(&self) -> bool {
         crate::runner_migration_linux::sandbox().is_some()
     }
@@ -118,7 +148,7 @@ impl RuntimeService for LinuxRuntime {
                     )
                 })?,
         };
-        let (_, server) = self.resolve_pair(&chosen)?;
+        let (_, server) = self.resolve_pair_unprobed(&chosen)?;
         let spec = CommandSpec {
             program: server,
             args: vec!["-w".into()],
@@ -286,6 +316,7 @@ impl RuntimeService for LinuxRuntime {
             prefix: prefix.clone(),
             windows_probe: probe,
             dxvk: None,
+            vkd3d: None,
             init: Some(init),
             launch: build(
                 wine.clone(),

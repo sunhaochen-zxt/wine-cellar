@@ -470,6 +470,35 @@ impl<'a> Supervisor<'a> {
     fn run_inner(&mut self) -> Result<Option<i32>> {
         let mut exit_code = None;
         let mut initialized = false;
+        let parent = self
+            .plan
+            .prefix
+            .parent()
+            .ok_or_else(|| CellarError::new("invalid_prefix", "Prefix has no parent"))?;
+        let pending = crate::runner_binding::pending_update(parent)?;
+        if pending
+            && self.shared.stop.load(Ordering::Acquire) == 0
+            && self.plan.prefix.join("system.reg").is_file()
+            && self.plan.prefix.join("user.reg").is_file()
+        {
+            // A lightweight switch intentionally takes no full snapshot. Remove
+            // only managed DLL layers before Wine updates its builtin DLLs;
+            // desired component selections are reapplied afterwards.
+            crate::dxvk_activation::apply_vkd3d(&self.plan.prefix, None)?;
+            crate::dxvk_activation::apply(&self.plan.prefix, None)?;
+            let mut update = self.plan.init.clone().ok_or_else(|| {
+                CellarError::new("runner_update_failed", "Wine update command unavailable")
+            })?;
+            update.args = vec!["wineboot.exe".into(), "--update".into()];
+            let status = self.stage(&update, "wine-update")?;
+            initialized = status.success();
+            if !initialized && self.shared.stop.load(Ordering::Acquire) == 0 {
+                return Err(CellarError::new(
+                    "runner_update_failed",
+                    format!("wineboot update: {status}; you can switch back to the earlier runner"),
+                ));
+            }
+        }
         if self.shared.stop.load(Ordering::Acquire) == 0
             && let Some(init) = &self.plan.init
             && (!self.plan.prefix.join("system.reg").is_file()
@@ -493,8 +522,33 @@ impl<'a> Supervisor<'a> {
                 ));
             }
         }
+        if pending && initialized && self.shared.stop.load(Ordering::Acquire) == 0 {
+            let status = self.stage(&self.plan.wait, "runner-update-ready")?;
+            if !status.success() {
+                return Err(CellarError::new(
+                    "runner_update_failed",
+                    format!("Wine update wait: {status}"),
+                ));
+            }
+            if !self.plan.prefix.join("system.reg").is_file()
+                || !self.plan.prefix.join("user.reg").is_file()
+            {
+                return Err(CellarError::new(
+                    "runner_update_failed",
+                    "Wine update did not leave an initialized prefix",
+                ));
+            }
+            if self.shared.stop.load(Ordering::Acquire) == 0 {
+                crate::runner_binding::mark_updated(parent)?;
+                initialized = false;
+            }
+        }
         if self.shared.stop.load(Ordering::Acquire) == 0
-            && crate::dxvk_activation::needed(&self.plan.prefix, self.plan.dxvk.as_ref())
+            && (crate::dxvk_activation::needed(&self.plan.prefix, self.plan.dxvk.as_ref())
+                || crate::dxvk_activation::vkd3d_needed(
+                    &self.plan.prefix,
+                    self.plan.vkd3d.as_ref(),
+                ))
         {
             if initialized {
                 let status = self.stage(&self.plan.wait, "prefix-ready")?;
@@ -507,6 +561,17 @@ impl<'a> Supervisor<'a> {
             }
             if self.shared.stop.load(Ordering::Acquire) == 0 {
                 crate::dxvk_activation::apply(&self.plan.prefix, self.plan.dxvk.as_ref())?;
+                crate::dxvk_activation::apply_vkd3d(&self.plan.prefix, self.plan.vkd3d.as_ref())?;
+                if let Some(bundle) = &self.plan.vkd3d {
+                    self.shared.log(
+                        "vkd3d",
+                        "core",
+                        format!(
+                            "Activated VKD3D-Proton {} ({})",
+                            bundle.locked.key.version, bundle.locked.artifact_sha256
+                        ),
+                    );
+                }
                 self.shared.log(
                     "dxvk",
                     "core",

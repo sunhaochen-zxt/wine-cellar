@@ -17,12 +17,14 @@ class CellarEnvironment {
     this.name,
     this.template, {
     this.dxvk,
+    this.vkd3d,
     this.managedRuntimeId,
   });
   final String id;
   final String name;
   final EnvironmentTemplate template;
   final LockedDxvk? dxvk;
+  final LockedDxvk? vkd3d;
   final String? managedRuntimeId;
 
   factory CellarEnvironment.fromJson(Map<String, dynamic> json) =>
@@ -31,6 +33,9 @@ class CellarEnvironment {
         json['name'] as String,
         EnvironmentTemplate.values.byName(json['template'] as String),
         managedRuntimeId: json['managed_runtime_id'] as String?,
+        vkd3d: json['vkd3d'] == null
+            ? null
+            : LockedDxvk.fromJson(json['vkd3d'] as Map<String, dynamic>),
         dxvk: json['dxvk'] == null
             ? null
             : LockedDxvk.fromJson(json['dxvk'] as Map<String, dynamic>),
@@ -373,12 +378,14 @@ class PrefixSnapshot {
     required this.treeSha256,
     this.managedRuntimeId,
     this.dxvk,
+    this.vkd3d,
     this.pendingRecovery = false,
   });
   final String id, environmentId, name, treeSha256;
   final int createdUnixMs, logicalBytes;
   final String? managedRuntimeId;
   final LockedDxvk? dxvk;
+  final LockedDxvk? vkd3d;
   final bool pendingRecovery;
   factory PrefixSnapshot.fromJson(Map<String, dynamic> json) => PrefixSnapshot(
     id: json['id'] as String,
@@ -388,6 +395,9 @@ class PrefixSnapshot {
     logicalBytes: json['logical_bytes'] as int,
     treeSha256: json['tree_sha256'] as String,
     managedRuntimeId: json['managed_runtime_id'] as String?,
+    vkd3d: json['vkd3d'] == null
+        ? null
+        : LockedDxvk.fromJson(json['vkd3d'] as Map<String, dynamic>),
     dxvk: json['dxvk'] == null
         ? null
         : LockedDxvk.fromJson(json['dxvk'] as Map<String, dynamic>),

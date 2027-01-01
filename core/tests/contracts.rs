@@ -27,6 +27,7 @@ impl StorageService for MockStorage {
             name: name.into(),
             template,
             dxvk: None,
+            vkd3d: None,
             managed_runtime_id: None,
         };
         records.push(env.clone());

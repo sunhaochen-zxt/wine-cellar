@@ -134,6 +134,8 @@ class StdioCellarClient implements CellarClient {
                 method == "windows_processes" ||
                     method == "terminate_windows_process"
                 ? 25
+                : method == 'switch_runner'
+                ? 90
                 : 10,
           ),
         ),
@@ -247,6 +249,39 @@ class StdioCellarClient implements CellarClient {
     await _call('select_dxvk', {
       'environment_id': environmentId,
       'key': key?.toJson(),
+    }) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<CellarEnvironment> selectVkd3d(
+    String environmentId,
+    ComponentKey? key,
+  ) async => CellarEnvironment.fromJson(
+    await _call('select_vkd3d', {
+      'environment_id': environmentId,
+      'key': key?.toJson(),
+    }) as Map<String, dynamic>,
+  );
+  @override
+  Future<CellarEnvironment> selectGraphics(
+    String environmentId,
+    ComponentKey? dxvkKey,
+    ComponentKey? vkd3dKey,
+  ) async => CellarEnvironment.fromJson(
+    await _call('select_graphics', {
+      'environment_id': environmentId,
+      'dxvk_key': dxvkKey?.toJson(),
+      'vkd3d_key': vkd3dKey?.toJson(),
+    }) as Map<String, dynamic>,
+  );
+  @override
+  Future<CellarEnvironment> switchRunner(
+    String environmentId,
+    String runtimeId,
+  ) async => CellarEnvironment.fromJson(
+    await _call('switch_runner', {
+      'environment_id': environmentId,
+      'runtime_id': runtimeId,
     }) as Map<String, dynamic>,
   );
 

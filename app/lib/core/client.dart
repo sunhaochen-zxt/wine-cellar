@@ -28,6 +28,19 @@ abstract interface class CellarClient {
     String creationTime,
   );
   Future<CellarEnvironment> selectDxvk(String environmentId, ComponentKey? key);
+  Future<CellarEnvironment> selectVkd3d(
+    String environmentId,
+    ComponentKey? key,
+  );
+  Future<CellarEnvironment> selectGraphics(
+    String environmentId,
+    ComponentKey? dxvkKey,
+    ComponentKey? vkd3dKey,
+  );
+  Future<CellarEnvironment> switchRunner(
+    String environmentId,
+    String runtimeId,
+  );
   Future<List<ComponentEntry>> listComponents();
   Future<void> importComponent(String manifestPath);
   Future<ComponentTask> installComponent(

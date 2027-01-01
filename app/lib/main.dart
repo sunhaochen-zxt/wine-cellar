@@ -214,6 +214,135 @@ class _CellarHomeState extends State<CellarHome> {
     }
   }
 
+  bool _dxvkSupportsD3d12(ComponentKey? key) {
+    if (key == null) return false;
+    final parts = key.version.split('.');
+    if (parts.length < 2) return false;
+    final major = int.tryParse(parts[0]), minor = int.tryParse(parts[1]);
+    return major != null &&
+        minor != null &&
+        (major > 2 || (major == 2 && minor >= 1));
+  }
+
+  Future<void> _selectD3d12(CellarEnvironment environment) async {
+    final installed = _components
+        .where((c) => c.installed && c.hostCompatible && c.kind == 'vkd3d')
+        .toList();
+    final compatibleDxvk =
+        _components
+            .where(
+              (c) =>
+                  c.installed &&
+                  c.hostCompatible &&
+                  c.kind == 'dxvk' &&
+                  _dxvkSupportsD3d12(c.key),
+            )
+            .toList()
+          ..sort((a, b) => b.key.version.compareTo(a.key.version));
+    final dxvk = _dxvkSupportsD3d12(environment.dxvk?.key)
+        ? environment.dxvk!.key
+        : compatibleDxvk.firstOrNull?.key;
+    final choice = await showDialog<_GraphicsChoice>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text('DirectX 12 · ${environment.name}'),
+        children: [
+          const Padding(
+            padding: EdgeInsets.all(16),
+            child: Text(
+              'VKD3D-Proton uses DXVK for DXGI. Changes apply next launch; only the selected DLLs are backed up and restored.',
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () =>
+                Navigator.pop(context, const _GraphicsChoice(null)),
+            child: Text(
+              environment.vkd3d == null
+                  ? '✓ Wine D3D12 builtin'
+                  : 'Wine D3D12 builtin',
+            ),
+          ),
+          if (dxvk == null)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('Install DXVK 2.1 or newer to enable VKD3D-Proton.'),
+            ),
+          for (final component in installed)
+            SimpleDialogOption(
+              onPressed: dxvk == null
+                  ? null
+                  : () =>
+                        Navigator.pop(context, _GraphicsChoice(component.key)),
+              child: Text(
+                '${environment.vkd3d?.key == component.key ? '✓ ' : ''}${component.name}${dxvk != null && dxvk != environment.dxvk?.key ? ' + DXVK ${dxvk.version}' : ''}',
+              ),
+            ),
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return;
+    try {
+      if (choice.key != null && dxvk != environment.dxvk?.key) {
+        await widget.client.selectGraphics(environment.id, dxvk, choice.key);
+      } else {
+        await widget.client.selectVkd3d(environment.id, choice.key);
+      }
+      final environments = await widget.client.listEnvironments();
+      if (mounted) setState(() => _environments = environments);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
+  Future<void> _switchWine(CellarEnvironment environment) async {
+    final selected = await showDialog<RuntimeInfo>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text('Wine runner · ${environment.name}'),
+        children: [
+          const Padding(
+            padding: EdgeInsets.all(16),
+            child: Text(
+              'Switch without a full snapshot. Wine updates the prefix when you next launch. Switch back whenever Wine is stopped; a runner switch does not revert registry or app data.',
+            ),
+          ),
+          for (final runtime in _runtimes.where(
+            (r) => r.id.startsWith('managed-'),
+          ))
+            SimpleDialogOption(
+              onPressed: runtime.id == environment.managedRuntimeId
+                  ? null
+                  : () => Navigator.pop(context, runtime),
+              child: Text(
+                '${runtime.id == environment.managedRuntimeId ? '✓ ' : ''}${runtime.name}',
+              ),
+            ),
+        ],
+      ),
+    );
+    if (selected == null || !mounted) return;
+    setState(() => _loading = true);
+    try {
+      await widget.client.switchRunner(environment.id, selected.id);
+      if (mounted) await _refresh();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${selected.name} selected for next launch')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
   Future<void> _selectGraphics(CellarEnvironment environment) async {
     final installed = _components
         .where((c) => c.installed && c.hostCompatible && c.kind == 'dxvk')
@@ -233,7 +362,11 @@ class _CellarHomeState extends State<CellarHome> {
             onPressed: () =>
                 Navigator.pop(context, const _GraphicsChoice(null)),
             child: Text(
-              environment.dxvk == null ? '✓ Wine builtin' : 'Wine builtin',
+              environment.dxvk == null
+                  ? '✓ Wine builtin'
+                  : environment.vkd3d != null
+                  ? 'Wine builtin (disable VKD3D-Proton too)'
+                  : 'Wine builtin',
             ),
           ),
           for (final component in installed)
@@ -241,7 +374,7 @@ class _CellarHomeState extends State<CellarHome> {
               onPressed: () =>
                   Navigator.pop(context, _GraphicsChoice(component.key)),
               child: Text(
-                '${environment.dxvk?.key == component.key ? '✓ ' : ''}${component.name}',
+                '${environment.dxvk?.key == component.key ? '✓ ' : ''}${component.name}${environment.vkd3d != null && !_dxvkSupportsD3d12(component.key) ? ' (disable VKD3D-Proton)' : ''}',
               ),
             ),
         ],
@@ -249,7 +382,11 @@ class _CellarHomeState extends State<CellarHome> {
     );
     if (choice == null || !mounted) return;
     try {
-      await widget.client.selectDxvk(environment.id, choice.key);
+      if (environment.vkd3d != null && !_dxvkSupportsD3d12(choice.key)) {
+        await widget.client.selectGraphics(environment.id, choice.key, null);
+      } else {
+        await widget.client.selectDxvk(environment.id, choice.key);
+      }
       final environments = await widget.client.listEnvironments();
       if (mounted) {
         setState(() => _environments = environments);
@@ -666,7 +803,7 @@ class _CellarHomeState extends State<CellarHome> {
           leading: const Icon(Icons.folder_outlined),
           title: Text(environment.name),
           subtitle: Text(
-            '${environment.template.label} · ${environment.dxvk == null ? "Wine builtin" : "DXVK ${environment.dxvk!.key.version}"} (next launch) · ${_runnerLabel(environment)}',
+            '${environment.template.label} · ${environment.dxvk == null ? "Wine builtin" : "DXVK ${environment.dxvk!.key.version}"} (next launch) · ${environment.vkd3d == null ? "D3D12 builtin" : "VKD3D-Proton ${environment.vkd3d!.key.version}"} · ${_runnerLabel(environment)}',
           ),
           trailing: Wrap(
             spacing: 8,
@@ -688,6 +825,25 @@ class _CellarHomeState extends State<CellarHome> {
                       : () => _snapshots(environment),
                   icon: const Icon(Icons.history),
                 ),
+              if (environment.managedRuntimeId != null)
+                IconButton(
+                  tooltip: 'Switch Wine runner',
+                  icon: const Icon(Icons.swap_horiz),
+                  onPressed:
+                      _loading ||
+                          _sessions.any(
+                            (s) =>
+                                s.environmentId == environment.id &&
+                                !s.state.terminal,
+                          )
+                      ? null
+                      : () => _switchWine(environment),
+                ),
+              IconButton(
+                tooltip: 'DirectX 12',
+                icon: const Icon(Icons.gamepad_outlined),
+                onPressed: _loading ? null : () => _selectD3d12(environment),
+              ),
               IconButton(
                 tooltip: 'Graphics',
                 onPressed: _loading ? null : () => _selectGraphics(environment),
@@ -716,7 +872,7 @@ class _CellarHomeState extends State<CellarHome> {
   List<Widget> _componentPanel() => [
     const _Notice(
       'Verified component catalog',
-      'Downloads stay in immutable version directories. Choose DXVK in Graphics, or a managed Wine runner when launching a fresh environment.',
+      'Downloads stay in immutable version directories. Choose DXVK in Graphics, VKD3D-Proton in DirectX 12, or a managed Wine runner. Small graphics changes never create a full prefix snapshot.',
     ),
     Align(
       alignment: Alignment.centerLeft,
@@ -744,7 +900,9 @@ class _CellarHomeState extends State<CellarHome> {
                 ),
               if (entry.installed) ...[
                 const Text('Verified · staged'),
-                if (entry.kind == 'dxvk' || entry.kind == 'runner')
+                if (entry.kind == 'dxvk' ||
+                    entry.kind == 'vkd3d' ||
+                    entry.kind == 'runner')
                   Wrap(
                     spacing: 8,
                     children: [

@@ -103,10 +103,53 @@ class MockCellar implements CellarClient {
       old.name,
       old.template,
       dxvk: key == null ? null : LockedDxvk(key, '0' * 64),
+      vkd3d: old.vkd3d,
       managedRuntimeId: old.managedRuntimeId,
     );
     environments[i] = updated;
     return updated;
+  }
+
+  @override
+  Future<CellarEnvironment> selectVkd3d(String id, ComponentKey? key) async {
+    final old = environments.singleWhere((e) => e.id == id);
+    return selectGraphics(id, old.dxvk?.key, key);
+  }
+
+  @override
+  Future<CellarEnvironment> selectGraphics(
+    String id,
+    ComponentKey? dxvkKey,
+    ComponentKey? vkKey,
+  ) async {
+    final index = environments.indexWhere((e) => e.id == id);
+    final old = environments[index];
+    final env = CellarEnvironment(
+      old.id,
+      old.name,
+      old.template,
+      managedRuntimeId: old.managedRuntimeId,
+      dxvk: dxvkKey == null ? null : LockedDxvk(dxvkKey, '0' * 64),
+      vkd3d: vkKey == null ? null : LockedDxvk(vkKey, '1' * 64),
+    );
+    environments[index] = env;
+    return env;
+  }
+
+  @override
+  Future<CellarEnvironment> switchRunner(String id, String runtimeId) async {
+    final index = environments.indexWhere((e) => e.id == id);
+    final old = environments[index];
+    final env = CellarEnvironment(
+      old.id,
+      old.name,
+      old.template,
+      managedRuntimeId: runtimeId,
+      dxvk: old.dxvk,
+      vkd3d: old.vkd3d,
+    );
+    environments[index] = env;
+    return env;
   }
 
   @override
@@ -229,6 +272,7 @@ class MockCellar implements CellarClient {
       treeSha256: '2' * 64,
       managedRuntimeId: old.managedRuntimeId,
       dxvk: old.dxvk,
+      vkd3d: old.vkd3d,
     );
     snapshots.add(record);
     environments[index] = CellarEnvironment(
@@ -497,4 +541,92 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('VKD3D selects its installed DXVK dependency without snapshots', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar();
+    await mock.createEnvironment('Gaming', EnvironmentTemplate.gaming);
+    mock.components.addAll([
+      ComponentEntry(
+        key: const ComponentKey('dxvk', '3.1', 'linux', 'x86_64', 'windows-pe'),
+        name: 'DXVK 3.1',
+        kind: 'dxvk',
+        provider: 'Fixture',
+        license: 'Zlib',
+        sourceUrl: 'https://example.com',
+        artifactUrl: 'https://example.com',
+        sha256: '0' * 64,
+        hostCompatible: true,
+        installed: true,
+      ),
+      ComponentEntry(
+        key: const ComponentKey(
+          'vkd3d-proton',
+          '3.2',
+          'linux',
+          'x86_64',
+          'windows-pe',
+        ),
+        name: 'VKD3D-Proton 3.2',
+        kind: 'vkd3d',
+        provider: 'Fixture',
+        license: 'LGPL',
+        sourceUrl: 'https://example.com',
+        artifactUrl: 'https://example.com',
+        sha256: '1' * 64,
+        hostCompatible: true,
+        installed: true,
+      ),
+    ]);
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('DirectX 12'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('VKD3D-Proton 3.2 + DXVK 3.1'));
+    await tester.pumpAndSettle();
+    expect(mock.environments.single.dxvk?.key.version, '3.1');
+    expect(mock.environments.single.vkd3d?.key.version, '3.2');
+    expect(mock.snapshots, isEmpty);
+    expect(mock.snapshotTasks, isEmpty);
+    await tester.tap(find.byTooltip('Graphics'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Wine builtin (disable VKD3D-Proton too)'));
+    await tester.pumpAndSettle();
+    expect(mock.environments.single.dxvk, isNull);
+    expect(mock.environments.single.vkd3d, isNull);
+    expect(mock.snapshots, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets(
+    'direct runner switch does not create snapshot or migration task',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final mock = MockCellar();
+      mock.runtimes.addAll([
+        const RuntimeInfo('managed-a', 'Wine A', '/runner/a/bin/wine'),
+        const RuntimeInfo('managed-b', 'Wine B', '/runner/b/bin/wine'),
+      ]);
+      mock.environments.add(
+        const CellarEnvironment(
+          'env-one',
+          'Daily Wine',
+          EnvironmentTemplate.custom,
+          managedRuntimeId: 'managed-a',
+        ),
+      );
+      await tester.pumpWidget(CellarApp(client: mock));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Switch Wine runner'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Wine B'));
+      await tester.pumpAndSettle();
+      expect(mock.environments.single.managedRuntimeId, 'managed-b');
+      expect(mock.snapshots, isEmpty);
+      expect(mock.snapshotTasks, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

@@ -373,3 +373,53 @@ target/release/examples/linux_migration_smoke "$PWD/target/release/wine-cellar-c
 
 Install the two managed Wine runner archives into that fresh test data
 directory with `component_install_smoke` before using the migration smoke.
+
+## VKD3D-Proton and lightweight runner changes
+
+The Linux core and Flutter UI expose direct runner switching as the ordinary
+operation and retain snapshot-based migration as an explicit alternative.
+DXVK and VKD3D-Proton are two independent DLL activation layers; no full
+prefix snapshot is created during ordinary switching. The tests cover
+combined DXGI selection, independent layer rollback, pinned zstd archive and
+PE-machine integrity checks, and direct binding changes with no snapshot.
+35 Rust tests, 13 Flutter tests, Clippy, Dart analysis and a native Linux
+release build passed. The final standalone and bundled core SHA-256 match:
+`4a7bb43aa327eeb3cff7484ff8f358529e1d1e2bb3101a2f00fb3674d34fc171`.
+
+The real fixture `linux_vkd3d_smoke` reuses the disposable managed migration
+guest (Wine 10.0 and 11.0 installed). It checks that selecting Wine 11.0
+does not alter the registry or create a snapshot; the next saved shortcut
+invokes the new Wine's in-place update successfully and prints
+`ORIGINAL_VERSION_DATA` (exit 0). The guest then installs the official
+pinned DXVK 3.1 and VKD3D-Proton 3.0.1 and 3.2 packages. Under the Debian
+13 x86-64 QEMU guest, Xvfb and Mesa lavapipe software Vulkan, each version
+loads both native d3d12.dll and d3d12core.dll and successfully calls
+D3D12CreateDevice (HRESULT 0, `D3D12_DEVICE_OK`). The probe compares the
+four selected VKD3D DLLs and all ten DXVK DLLs against the staged hashes.
+Disabling VKD3D restores its original files while leaving DXVK active;
+disabling DXVK then restores its originals. Both subsequent saved
+shortcut runs exit 0 and retain the data marker. Switching directly back
+to Wine 10.0 invokes its own wineboot update successfully, the same saved
+shortcut still prints the original data and exits 0, and the snapshot list
+remains unchanged across the entire sequence.
+`REAL_VKD3D_AND_DIRECT_RUNNER_SWITCH_PASS`, `MIGRATION_GUEST_EXIT=0`.
+This validates device
+creation, not rendering throughput, a game, physical GPU, or Android.
+The guest core differs from the final standalone core only by the updated
+runner mismatch diagnostic (guest SHA-256
+`1c8910b0ed92a45ffc6f1f912d50249b125c68ecc49f16902fb329a372ef179a`).
+No hosted workflows were triggered.
+
+To repeat, install both Wine runners and run the preceding migration smoke
+in a disposable test data directory. Compile the Windows PE fixture with
+a suitable MinGW-w64 compiler and run:
+
+```sh
+cd core
+cargo build --release --locked --example linux_vkd3d_smoke --bin wine-cellar-core
+x86_64-w64-mingw32-gcc -O2 tests/fixtures/d3d12_probe.c -o /absolute/d3d12_probe.exe
+target/release/examples/linux_vkd3d_smoke "$PWD/target/release/wine-cellar-core" /absolute/d3d12_probe.exe /absolute/test-data \
+  ../catalog/dxvk-3.1-linux-x86_64.json /absolute/dxvk-3.1.tar.gz \
+  ../catalog/vkd3d-proton-3.0.1-linux-x86_64.json /absolute/vkd3d-proton-3.0.1.tar.zst \
+  ../catalog/vkd3d-proton-3.2-linux-x86_64.json /absolute/vkd3d-proton-3.2.tar.zst
+```

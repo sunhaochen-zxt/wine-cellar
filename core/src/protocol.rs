@@ -20,6 +20,10 @@ pub enum Action {
         template: Template,
     },
     ListRuntimes,
+    SwitchRunner {
+        environment_id: String,
+        runtime_id: String,
+    },
     ListSnapshots {
         environment_id: String,
     },
@@ -41,6 +45,15 @@ pub enum Action {
     },
     ListComponents,
     SelectDxvk {
+        environment_id: String,
+        key: Option<ComponentKey>,
+    },
+    SelectGraphics {
+        environment_id: String,
+        dxvk_key: Option<ComponentKey>,
+        vkd3d_key: Option<ComponentKey>,
+    },
+    SelectVkd3d {
         environment_id: String,
         key: Option<ComponentKey>,
     },
@@ -183,6 +196,14 @@ impl Core {
         self.services
             .display
             .configure(request.display, &mut plan)?;
+        if environment.vkd3d.is_some()
+            && !environment.dxvk.as_ref().is_some_and(dxvk_supports_vkd3d)
+        {
+            return Err(CellarError::new(
+                "graphics_dependency",
+                "VKD3D-Proton requires DXVK 2.1 or newer",
+            ));
+        }
         if let Some(locked) = environment.dxvk {
             let bundle = self.services.components.resolve_dxvk(&locked.key)?;
             if bundle.locked != locked {
@@ -204,6 +225,25 @@ impl Core {
                 .environment
                 .insert("DXVK_LOG_LEVEL".into(), "info".into());
             plan.dxvk = Some(bundle);
+        }
+        if let Some(locked) = environment.vkd3d {
+            let bundle = self.services.components.resolve_vkd3d(&locked.key)?;
+            if bundle.locked != locked {
+                return Err(CellarError::new(
+                    "component_lock_mismatch",
+                    "Selected VKD3D-Proton digest differs from the environment lock",
+                ));
+            }
+            plan.launch
+                .environment
+                .entry("WINEDLLOVERRIDES".into())
+                .and_modify(|v| v.push_str(";d3d12,d3d12core=n"))
+                .or_insert_with(|| "d3d12,d3d12core=n".into());
+            plan.launch
+                .environment
+                .insert("VKD3D_DEBUG".into(), "info".into());
+            plan.launch.unset_environment.push("VKD3D_LOG_FILE".into());
+            plan.vkd3d = Some(bundle);
         }
         Ok(json!(self.services.process.start(request, plan)?))
     }
@@ -251,6 +291,24 @@ impl Core {
                 })
             }
             Action::ListRuntimes => json!(self.services.runtime.discover()?),
+            Action::SwitchRunner {
+                environment_id,
+                runtime_id,
+            } => {
+                let prefix = self.services.storage.prefix(&environment_id)?;
+                self.services.runtime.switch_runner(&prefix, &runtime_id)?;
+                json!(
+                    self.services
+                        .storage
+                        .list()?
+                        .into_iter()
+                        .find(|e| e.id == environment_id)
+                        .ok_or_else(|| CellarError::new(
+                            "environment_not_found",
+                            "Unknown environment"
+                        ))?
+                )
+            }
             Action::ListSnapshots { environment_id } => {
                 json!(self.services.snapshots.list(&environment_id)?)
             }
@@ -286,6 +344,33 @@ impl Core {
                     None => None,
                 };
                 json!(self.services.storage.set_dxvk(&environment_id, lock)?)
+            }
+            Action::SelectGraphics {
+                environment_id,
+                dxvk_key,
+                vkd3d_key,
+            } => {
+                let dxvk = dxvk_key
+                    .map(|k| self.services.components.resolve_dxvk(&k).map(|b| b.locked))
+                    .transpose()?;
+                let vkd3d = vkd3d_key
+                    .map(|k| self.services.components.resolve_vkd3d(&k).map(|b| b.locked))
+                    .transpose()?;
+                json!(
+                    self.services
+                        .storage
+                        .set_graphics(&environment_id, dxvk, vkd3d)?
+                )
+            }
+            Action::SelectVkd3d {
+                environment_id,
+                key,
+            } => {
+                let lock = match key {
+                    Some(key) => Some(self.services.components.resolve_vkd3d(&key)?.locked),
+                    None => None,
+                };
+                json!(self.services.storage.set_vkd3d(&environment_id, lock)?)
             }
             Action::RegisterComponent(manifest) => {
                 json!(self.services.components.register(*manifest)?)

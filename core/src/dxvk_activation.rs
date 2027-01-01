@@ -2,7 +2,7 @@
 //! Per-prefix DXVK transaction. All target paths are fixed relative to the
 //! managed Wine prefix, and the caller holds the prefix session lock.
 use crate::{
-    components::{DXVK_DLLS, DxvkBundle, LockedDxvk},
+    components::{DxvkBundle, GraphicsLayer, LockedDxvk},
     domain::{CellarError, Result},
     dxvk_integrity::{hash_file, read_json, regular, write_json},
 };
@@ -44,7 +44,7 @@ struct Journal {
 fn err(code: &str, msg: impl Into<String>) -> CellarError {
     CellarError::new(code, msg)
 }
-fn targets(prefix: &Path) -> Result<Vec<PathBuf>> {
+fn layer_targets(prefix: &Path, layer: GraphicsLayer) -> Result<Vec<PathBuf>> {
     let mut result = Vec::new();
     let root = prefix.canonicalize()?;
     for arch in ["system32", "syswow64"] {
@@ -64,7 +64,7 @@ fn targets(prefix: &Path) -> Result<Vec<PathBuf>> {
                 ));
             }
         }
-        for dll in DXVK_DLLS {
+        for dll in layer.dlls() {
             result.push(parent.join(dll));
         }
     }
@@ -80,27 +80,44 @@ fn directory(path: &Path) -> Result<()> {
     if !meta.is_dir() || meta.file_type().is_symlink() {
         return Err(err(
             "unsafe_activation",
-            "DXVK metadata directory is not a real directory",
+            "Graphics metadata directory is not a real directory",
         ));
     }
     Ok(())
 }
-fn root(prefix: &Path) -> Result<PathBuf> {
+fn layer_root(prefix: &Path, layer: GraphicsLayer) -> Result<PathBuf> {
     let dir = prefix
         .parent()
         .ok_or_else(|| err("invalid_prefix", "Missing environment directory"))?
-        .join(".dxvk");
+        .join(layer.directory());
     directory(&dir)?;
     Ok(dir)
 }
+fn layer_needed(prefix: &Path, bundle: Option<&DxvkBundle>, layer: GraphicsLayer) -> bool {
+    bundle.is_some()
+        || prefix
+            .parent()
+            .is_some_and(|p| p.join(layer.directory()).exists())
+}
 pub fn needed(prefix: &Path, bundle: Option<&DxvkBundle>) -> bool {
-    bundle.is_some() || prefix.parent().is_some_and(|p| p.join(".dxvk").exists())
+    layer_needed(prefix, bundle, GraphicsLayer::Dxvk)
+}
+pub fn vkd3d_needed(prefix: &Path, bundle: Option<&DxvkBundle>) -> bool {
+    layer_needed(prefix, bundle, GraphicsLayer::Vkd3d)
+}
+#[cfg(test)]
+fn targets(prefix: &Path) -> Result<Vec<PathBuf>> {
+    layer_targets(prefix, GraphicsLayer::Dxvk)
+}
+#[cfg(test)]
+fn root(prefix: &Path) -> Result<PathBuf> {
+    layer_root(prefix, GraphicsLayer::Dxvk)
 }
 fn valid_sha(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
-fn validate_snapshots(s: &[Snapshot]) -> Result<()> {
-    if s.len() != 10
+fn validate_snapshots(s: &[Snapshot], count: usize) -> Result<()> {
+    if s.len() != count
         || s.iter().any(|item| match item {
             Snapshot::File { sha256, mode } => !valid_sha(sha256) || *mode > 0o777,
             Snapshot::Symlink { target } => {
@@ -111,37 +128,41 @@ fn validate_snapshots(s: &[Snapshot]) -> Result<()> {
     {
         return Err(err(
             "invalid_activation_metadata",
-            "Invalid DXVK backup metadata",
+            "Invalid graphics backup metadata",
         ));
     }
     Ok(())
 }
-fn validate_state(state: &State) -> Result<()> {
+fn validate_state(state: &State, count: usize) -> Result<()> {
     if let Some(active) = &state.active {
-        validate_snapshots(&active.originals)?;
-        if active.hashes.len() != 10
+        validate_snapshots(&active.originals, count)?;
+        if active.hashes.len() != count
             || !active.hashes.iter().all(|s| valid_sha(s))
             || !valid_sha(&active.locked.artifact_sha256)
         {
             return Err(err(
                 "invalid_activation_metadata",
-                "Invalid DXVK active-file records",
+                "Invalid graphics active-file records",
             ));
         }
     }
     Ok(())
 }
-fn read_state(dir: &Path) -> Result<State> {
+fn read_state_count(dir: &Path, count: usize) -> Result<State> {
     let path = dir.join("state.json");
     match fs::symlink_metadata(&path) {
         Ok(_) => {
             let state = read_json(&path)?;
-            validate_state(&state)?;
+            validate_state(&state, count)?;
             Ok(state)
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(State::default()),
         Err(e) => Err(e.into()),
     }
+}
+#[cfg(test)]
+fn read_state(dir: &Path) -> Result<State> {
+    read_state_count(dir, 10)
 }
 fn file_backup(dir: &Path, index: usize) -> PathBuf {
     dir.join(format!("{index}.bin"))
@@ -274,8 +295,8 @@ fn restore(dest: &Path, source_dir: &Path, index: usize, snapshot: &Snapshot) ->
     File::open(parent)?.sync_all()?;
     Ok(())
 }
-fn verify_backups(dir: &Path, snapshots: &[Snapshot]) -> Result<()> {
-    validate_snapshots(snapshots)?;
+fn verify_backups(dir: &Path, snapshots: &[Snapshot], count: usize) -> Result<()> {
+    validate_snapshots(snapshots, count)?;
     let meta = fs::symlink_metadata(dir)?;
     if !meta.is_dir() || meta.file_type().is_symlink() {
         return Err(err("unsafe_activation", "Original DLL backups are unsafe"));
@@ -297,13 +318,16 @@ fn verify_active(paths: &[PathBuf], active: &Active) -> Result<()> {
         if hash_file(path).ok().as_ref() != Some(sha) {
             return Err(err(
                 "prefix_modified",
-                format!("DXVK-managed file changed externally: {}", path.display()),
+                format!(
+                    "Graphics-managed file changed externally: {}",
+                    path.display()
+                ),
             ));
         }
     }
     Ok(())
 }
-fn discard_originals(dir: &Path) -> Result<()> {
+fn discard_originals(dir: &Path, count: usize) -> Result<()> {
     match fs::symlink_metadata(dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
@@ -313,7 +337,7 @@ fn discard_originals(dir: &Path) -> Result<()> {
         _ => (),
     }
     // Delete only the ten known backup names. An unexpected file is preserved.
-    for i in 0..10 {
+    for i in 0..count {
         match fs::remove_file(file_backup(dir, i)) {
             Ok(()) => (),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
@@ -323,15 +347,16 @@ fn discard_originals(dir: &Path) -> Result<()> {
     fs::remove_dir(dir)?;
     Ok(())
 }
-fn cleanup_committed(dir: &Path, journal: &Journal) -> Result<()> {
+fn cleanup_committed(dir: &Path, journal: &Journal, count: usize) -> Result<()> {
     if journal.after.active.is_none() {
-        discard_originals(&dir.join("originals"))?;
+        discard_originals(&dir.join("originals"), count)?;
     }
     fs::remove_dir_all(dir.join("transaction"))?;
     File::open(dir)?.sync_all()?;
     Ok(())
 }
 fn recover(dir: &Path, paths: &[PathBuf]) -> Result<()> {
+    let count = paths.len();
     let txn = dir.join("transaction");
     let meta = match fs::symlink_metadata(&txn) {
         Ok(m) => m,
@@ -345,12 +370,12 @@ fn recover(dir: &Path, paths: &[PathBuf]) -> Result<()> {
         ));
     }
     let journal: Journal = read_json(&txn.join("journal.json"))?;
-    validate_state(&journal.before)?;
-    validate_state(&journal.after)?;
-    validate_snapshots(&journal.rollback)?;
-    let state = read_state(dir)?;
+    validate_state(&journal.before, count)?;
+    validate_state(&journal.after, count)?;
+    validate_snapshots(&journal.rollback, count)?;
+    let state = read_state_count(dir, count)?;
     if state == journal.after {
-        return cleanup_committed(dir, &journal);
+        return cleanup_committed(dir, &journal, count);
     }
     if state != journal.before {
         return Err(err(
@@ -359,13 +384,13 @@ fn recover(dir: &Path, paths: &[PathBuf]) -> Result<()> {
         ));
     }
     let backup = txn.join("rollback");
-    verify_backups(&backup, &journal.rollback)?;
+    verify_backups(&backup, &journal.rollback, count)?;
     for (i, (path, s)) in paths.iter().zip(&journal.rollback).enumerate() {
         restore(path, &backup, i, s)?;
     }
     write_json(&dir.join("state.json"), &journal.before)?;
     if journal.create_originals {
-        discard_originals(&dir.join("originals"))?;
+        discard_originals(&dir.join("originals"), count)?;
     }
     fs::remove_dir_all(&txn)?;
     File::open(dir)?.sync_all()?;
@@ -377,9 +402,10 @@ fn prepare(
     before: State,
     bundle: Option<&DxvkBundle>,
 ) -> Result<Journal> {
+    let count = paths.len();
     if let Some(active) = &before.active {
         verify_active(paths, active)?;
-        verify_backups(&dir.join("originals"), &active.originals)?;
+        verify_backups(&dir.join("originals"), &active.originals, count)?;
     } else if dir.join("originals").exists() {
         return Err(err(
             "recovery_required",
@@ -395,7 +421,7 @@ fn prepare(
     for (i, path) in paths.iter().enumerate() {
         rollback.push(snapshot(path, &rollback_dir, i)?);
     }
-    validate_snapshots(&rollback)?;
+    validate_snapshots(&rollback, count)?;
     if let Some(active) = &before.active {
         for (s, expected) in rollback.iter().zip(&active.hashes) {
             if !matches!(s,Snapshot::File {sha256,..} if sha256==expected) {
@@ -437,7 +463,7 @@ fn prepare(
                 .map_or_else(|| rollback.clone(), |a| a.originals.clone()),
         }),
     };
-    validate_state(&after)?;
+    validate_state(&after, count)?;
     let journal = Journal {
         before,
         after,
@@ -453,22 +479,32 @@ fn prepare(
 }
 
 pub fn apply(prefix: &Path, bundle: Option<&DxvkBundle>) -> Result<()> {
-    if !needed(prefix, bundle) {
+    apply_layer(prefix, bundle, GraphicsLayer::Dxvk)
+}
+pub fn apply_vkd3d(prefix: &Path, bundle: Option<&DxvkBundle>) -> Result<()> {
+    apply_layer(prefix, bundle, GraphicsLayer::Vkd3d)
+}
+fn apply_layer(prefix: &Path, bundle: Option<&DxvkBundle>, layer: GraphicsLayer) -> Result<()> {
+    if !layer_needed(prefix, bundle, layer) {
         return Ok(());
     }
-    let dir = root(prefix)?;
-    let paths = targets(prefix)?;
+    let dir = layer_root(prefix, layer)?;
+    let paths = layer_targets(prefix, layer)?;
+    let count = paths.len();
     recover(&dir, &paths)?;
-    let before = read_state(&dir)?;
+    let before = read_state_count(&dir, count)?;
     if let Some(b) = bundle {
         if b.files.len() != paths.len() {
-            return Err(err("invalid_dxvk_layout", "Incorrect number of DXVK files"));
+            return Err(err(
+                "invalid_dxvk_layout",
+                "Incorrect number of graphics DLL files",
+            ));
         }
         if let Some(active) = &before.active
             && active.locked == b.locked
         {
             verify_active(&paths, active)?;
-            verify_backups(&dir.join("originals"), &active.originals)?;
+            verify_backups(&dir.join("originals"), &active.originals, count)?;
             return Ok(());
         }
     } else if before.active.is_none() {
@@ -497,7 +533,7 @@ pub fn apply(prefix: &Path, bundle: Option<&DxvkBundle>) -> Result<()> {
             }
         }
         write_json(&dir.join("state.json"), &journal.after)?;
-        cleanup_committed(&dir, &journal)?;
+        cleanup_committed(&dir, &journal, count)?;
         Ok(())
     })();
     if let Err(cause) = result {
@@ -635,5 +671,52 @@ mod tests {
         verify_bundle(&p, &v2);
         apply(&p, None).unwrap();
         verify_original(&p);
+    }
+    #[test]
+    fn vkd3d_and_dxvk_are_independent_small_transactions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = fixture(tmp.path(), "both");
+        let dx = bundle(tmp.path(), "dx");
+        let mut vk = bundle(tmp.path(), "vk1");
+        vk.files.truncate(4);
+        vk.locked.key.id = "vkd3d-proton".into();
+        let mut vk2 = bundle(tmp.path(), "vk2");
+        vk2.files.truncate(4);
+        vk2.locked.key.id = "vkd3d-proton".into();
+        let vpaths = layer_targets(&p, GraphicsLayer::Vkd3d).unwrap();
+        fs::write(&vpaths[0], b"original d3d12").unwrap();
+        symlink("../original-d3d12core.dll", &vpaths[1]).unwrap();
+        apply(&p, Some(&dx)).unwrap();
+        apply_vkd3d(&p, Some(&vk)).unwrap();
+        verify_bundle(&p, &dx);
+        for (path, file) in vpaths.iter().zip(&vk.files) {
+            assert_eq!(hash_file(path).unwrap(), file.sha256);
+        }
+        apply_vkd3d(&p, Some(&vk2)).unwrap();
+        verify_bundle(&p, &dx);
+        for (path, file) in vpaths.iter().zip(&vk2.files) {
+            assert_eq!(hash_file(path).unwrap(), file.sha256);
+        }
+        let mut bad = vk.clone();
+        bad.files[3].sha256 = "0".repeat(64);
+        assert_eq!(
+            apply_vkd3d(&p, Some(&bad)).unwrap_err().code,
+            "component_modified"
+        );
+        for (path, file) in vpaths.iter().zip(&vk2.files) {
+            assert_eq!(hash_file(path).unwrap(), file.sha256);
+        }
+        apply_vkd3d(&p, None).unwrap();
+        assert_eq!(fs::read(&vpaths[0]).unwrap(), b"original d3d12");
+        assert_eq!(
+            fs::read_link(&vpaths[1]).unwrap(),
+            PathBuf::from("../original-d3d12core.dll")
+        );
+        assert!(!vpaths[2].exists() && !vpaths[3].exists());
+        verify_bundle(&p, &dx);
+        apply(&p, None).unwrap();
+        verify_original(&p);
+        // Only targeted backup metadata; no complete-prefix snapshot.
+        assert!(!tmp.path().join("snapshots").exists());
     }
 }

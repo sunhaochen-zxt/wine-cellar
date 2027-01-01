@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -65,6 +65,8 @@ pub struct Environment {
     pub template: Template,
     #[serde(default)]
     pub dxvk: Option<crate::components::LockedDxvk>,
+    #[serde(default)]
+    pub vkd3d: Option<crate::components::LockedVkd3d>,
     /// Read-only binding derived from the prefix metadata, never trusted from catalog JSON.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub managed_runtime_id: Option<String>,

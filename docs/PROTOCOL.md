@@ -56,7 +56,7 @@ prefix, at most eight concurrent sessions and 32 retained records. A normal UI d
 
 ## Application shortcuts (catalog schema 3)
 
-The core migrates schema 1 and 2 environment catalogs on read, saving schema 3 on the next mutation. Schema 3 adds optional per-environment DXVK version locks. The application list is local-only and contains the chosen absolute
+The core migrates schema 1, 2 and 3 environment catalogs on read, saving schema 4 on the next mutation. Schema 4 adds optional per-environment VKD3D-Proton version locks alongside the existing DXVK locks. The application list is local-only and contains the chosen absolute
 path and launch parameters; removing an entry does not touch application files.
 
 ```json
@@ -147,7 +147,7 @@ and hardlinks. Absolute/traversal paths, special files, escaping/dangling
 links, duplicate files, PAX extensions, malformed/duplicate/orphaned GNU long-path metadata and oversized XZ dictionaries are rejected (128 MiB decoder memory limit). GNU long pathname/link records are bounded to 4,097 bytes including the NUL terminator and undergo the same path/link safety checks as normal tar entries.
 Setuid/setgid permissions are discarded. Extraction uses a private staging
 directory, verifies and syncs its files before atomic rename under the store
-lock. Installation alone never executes or activates a component. DXVK has an explicit, separate per-environment activation provider. Managed Wine runners have a separate Linux runtime provider. Component removal and other activation providers remain later work.
+lock. Installation alone never executes or activates a component. DXVK and VKD3D-Proton have explicit, separate per-environment activation providers. Managed Wine runners have a separate Linux runtime provider. Component removal and dependency activation remain later work.
 
 
 ## Per-environment DXVK version lock and activation
@@ -218,10 +218,10 @@ loader/server, and preserves the existing explicit DXVK activation pipeline.
 The first managed launch of a **fresh, empty** prefix writes a schema-versioned
 binding beside the prefix under its existing exclusive session lock.
 `list_environments` includes the read-only optional `managed_runtime_id`
-for bound prefixes. The same ID must be used for later direct launches, including across core restarts. A different ID (including system Wine) fails with `runner_locked` before any prefix operation; managed saved shortcuts resolve the current environment binding after an explicit migration or rollback; adopting a
+for bound prefixes. The same ID must be used for later direct launches, including across core restarts. A different ID (including system Wine) fails with `runner_locked` before any prefix operation; managed saved shortcuts resolve the current environment binding after an explicit direct switch, migration or rollback; adopting a
 previously initialized or interrupted unmanaged prefix fails with
 `runner_migration_required`. A failed first initialization conservatively
-retains the binding. Create a new environment for a different version or explicitly use the isolated migration/rollback operation below; no automatic registry migration/downgrade takes place.
+retains the binding. Select another installed managed runner with switch_runner for normal in-place updates, or explicitly use the optional isolated migration/rollback operation below.
 System-Wine-only prefixes keep their existing behavior. Only explicitly
 trusted runner archives and Windows programs should be executed; this is not
 a security sandbox.
@@ -245,7 +245,7 @@ daemon running if the UI disconnects. Cancellation is effective until the
 publication step; once publication starts the task reports its real outcome.
 
 An environment must have initialized regular registry files and no unfinished
-session or DXVK transaction marker. Both operations acquire the *same* advisory
+session or graphics transaction marker. Both operations acquire the *same* advisory
 session lock as Wine launch, use the matching runner's `wineserver -w` preflight
 without stopping external processes, and repeat the stopped check before
 publication. Do not modify the prefix from tools outside Cellar during
@@ -254,11 +254,11 @@ external writers. A system Wine prefix uses the discovered system wineserver;
 its package version is not immutable as a managed runner is.
 
 The tracked environment data are the prefix, `.runner-binding.json` if present,
-and `.dxvk` including original DLL backups and applied state. The metadata
-records the desired DXVK version and immutable managed runner ID. Application
+and `.dxvk` / `.vkd3d` including original DLL backups and applied state. The metadata
+records the desired graphics versions and immutable managed runner ID. Application
 shortcuts, current environment name/template, component installation caches,
 and external drive contents are not restored. Prefix-local caches are copied,
-not automatically excluded. Cross-version restore is allowed only between managed Wine prefixes, with the recorded target runner installed, its artifact verified and loader/server checked. A different system/managed binding is rejected (`runner_mismatch`); a different desired DXVK selection is rejected (`graphics_mismatch`). The user can select the recorded graphics setting separately before restoring. The restore exchanges the binding and prefix together under the session lock, never silently invokes Wine to downgrade the registry.
+not automatically excluded. Cross-version restore is allowed only between managed Wine prefixes, with the recorded target runner installed, its artifact verified and loader/server checked. A different system/managed binding is rejected (`runner_mismatch`); a different desired graphics selection is rejected (`graphics_mismatch`). The user can select the recorded graphics setting separately before restoring. The restore exchanges the binding and prefix together under the session lock, never silently invokes Wine to downgrade the registry.
 
 Snapshot copies walk owned directory descriptors without following symbolic
 links, preserve regular files, ordinary mode bits, modification times,
@@ -308,7 +308,7 @@ on the live prefix.
 
 The snapshot provider verifies the source, checks that Wine stopped, copies
 and verifies the whole owned prefix and component state, and removes the
-active DXVK DLL layer in the staging tree only. The Linux runtime provider
+active VKD3D-Proton and DXVK DLL layers in the staging tree only. The Linux runtime provider
 resolves the exact installed managed source and target loaders and servers.
 It runs a fixed Wine boot/update and 64-bit/32-bit cmd.exe console-probe
 sequence within bubblewrap, with a 240-second bound and cancellation.
@@ -322,7 +322,7 @@ exit before the staged copy can be committed. Normal Wine sessions remain
 unsandboxed.
 
 On success the snapshot provider changes the binding in the staged copy,
-reapplies the exact selected DXVK against the new builtin DLLs, syncs and
+reapplies the exact selected graphics layers against the new builtin DLLs, syncs and
 validates the migrated tree, checks the original was unchanged and stopped,
 and uses the same atomic directory exchange as snapshot restore. The
 result contains the retained pre-migration recovery snapshot with its
@@ -335,3 +335,40 @@ applications, graphics drivers or downgraded Wine registry features work;
 roll back by restoring the exact pre-migration snapshot. Managed shortcuts
 follow an explicit environment binding change; direct launch requests
 require the exact bound runtime.
+
+## VKD3D-Proton and paired graphics selection
+
+VKD3D-Proton 3.0.1 and 3.2 are pinned in the built-in catalog. The tar.zst
+decoder has a bounded 128 MiB window and the same extraction limits as other
+archives. PE32 and PE32+ d3d12.dll/d3d12core.dll are independently checked
+and indexed. No upstream setup script is executed. The activation uses its
+own .vkd3d journal and original-DLL backups, separate from .dxvk.
+VKD3D-Proton requires a selected DXVK version >=2.1 for shared DXGI.
+
+```json
+{"api_version":1,"id":28,"method":"select_vkd3d","params":{"environment_id":"env-...","key":{"id":"vkd3d-proton","version":"3.2","os":"linux","arch":"x86_64","abi":"windows-pe"}}}
+{"api_version":1,"id":29,"method":"select_graphics","params":{"environment_id":"env-...","dxvk_key":null,"vkd3d_key":null}}
+```
+
+The second operation sets both desired locks atomically; supply installed
+keys to enable both together. Removing DXVK while leaving VKD3D-Proton
+selected is rejected. Selection is applied at the next launch under the
+prefix lock, with native DLL overrides for that launch only. No environment
+snapshot is created. Small DLL transactions restore only their own files.
+
+## Direct managed runner switch (default)
+
+```json
+{"api_version":1,"id":30,"method":"switch_runner","params":{"environment_id":"env-...","runtime_id":"managed-..."}}
+```
+
+The prefix must be stopped and already bound to a managed runner. The
+target must be installed and verified; selection atomically records the
+new binding and pending_update without copying the prefix. The next
+launch removes managed graphics DLLs, runs the new Wine version's
+wineboot --update, waits for its wineserver, checks the registries and
+reapplies the desired graphics components. A failed update retains the
+pending flag; the user may select another installed runner and retry.
+Selecting the previous runner is not a restoration of registry or file
+changes made by Wine. Full snapshots and isolated migration remain
+explicit optional operations.

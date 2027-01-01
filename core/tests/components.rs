@@ -96,6 +96,9 @@ fn fixture(path: &Path, format: ArchiveFormat) {
             e.write_all(&tar).unwrap();
             e.finish().unwrap();
         }
+        ArchiveFormat::TarZst => {
+            fs::write(path, zstd::stream::encode_all(Cursor::new(tar), 3).unwrap()).unwrap();
+        }
         ArchiveFormat::TarXz => {
             use std::io::Write;
             let mut e = xz2::write::XzEncoder::new(fs::File::create(path).unwrap(), 1);
@@ -547,4 +550,66 @@ fn runner_versions_verified_and_tampering_detected() {
         "component_modified"
     );
     assert!(manager.resolve_runner(&runtimes[1].id).is_ok());
+}
+
+#[test]
+fn vkd3d_zstandard_archive_checks_exact_pe_machines_and_integrity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("vkd3d.tar.zst");
+    let make = |path: &Path, wrong: bool| {
+        let mut bytes = Vec::new();
+        let mut tar = tar::Builder::new(&mut bytes);
+        for (arch, machine) in [
+            ("x64", 0x8664u16),
+            ("x86", if wrong { 0x8664u16 } else { 0x014cu16 }),
+        ] {
+            for dll in VKD3D_DLLS {
+                let mut pe = vec![0u8; 128];
+                pe[..2].copy_from_slice(b"MZ");
+                pe[60..64].copy_from_slice(&64u32.to_le_bytes());
+                pe[64..68].copy_from_slice(b"PE\0\0");
+                pe[68..70].copy_from_slice(&machine.to_le_bytes());
+                let mut h = tar::Header::new_gnu();
+                h.set_mode(0o644);
+                h.set_size(pe.len() as u64);
+                tar.append_data(&mut h, format!("vkd3d/{arch}/{dll}"), Cursor::new(pe))
+                    .unwrap();
+            }
+        }
+        tar.finish().unwrap();
+        drop(tar);
+        fs::write(
+            path,
+            zstd::stream::encode_all(Cursor::new(bytes), 3).unwrap(),
+        )
+        .unwrap();
+    };
+    make(&archive, false);
+    let manager = ComponentManager::new(tmp.path().join("data"));
+    let mut m = manifest("vkd3d-test", "3.2", &archive, ArchiveFormat::TarZst);
+    m.kind = ComponentKind::Vkd3d;
+    m.key.abi = "windows-pe".into();
+    manager.register(m.clone()).unwrap();
+    let task = install(&manager, &m, &archive);
+    assert_eq!(task.status, TaskStatus::Succeeded, "{task:?}");
+    let bundle = manager.resolve_vkd3d(&m.key).unwrap();
+    assert_eq!(bundle.files.len(), 4);
+    assert!(manager.resolve_dxvk(&m.key).is_err());
+    let mut tampered = fs::read(&bundle.files[0].source).unwrap();
+    tampered[100] ^= 1;
+    fs::write(&bundle.files[0].source, tampered).unwrap();
+    assert_eq!(
+        manager.resolve_vkd3d(&m.key).unwrap_err().code,
+        "component_modified"
+    );
+    let bad_archive = tmp.path().join("bad.tar.zst");
+    make(&bad_archive, true);
+    let mut bad = manifest("vkd3d-test", "bad", &bad_archive, ArchiveFormat::TarZst);
+    bad.kind = ComponentKind::Vkd3d;
+    bad.key.abi = "windows-pe".into();
+    manager.register(bad.clone()).unwrap();
+    assert_eq!(
+        install(&manager, &bad, &bad_archive).status,
+        TaskStatus::Failed
+    );
 }

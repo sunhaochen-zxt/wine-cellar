@@ -2,7 +2,7 @@
 //! Derive the exact DXVK DLL index from a verified archive extraction and
 //! recheck it before use. Never executes a downloaded DLL.
 use crate::{
-    components::{ComponentManifest, DXVK_DLLS, DxvkBundle, DxvkFile, LockedDxvk},
+    components::{ComponentManifest, DxvkBundle, DxvkFile, GraphicsLayer, LockedDxvk},
     domain::{CellarError, Result},
 };
 use serde::{Deserialize, Serialize};
@@ -101,6 +101,8 @@ fn pe_machine(path: &Path, machine: u16) -> Result<()> {
     Ok(())
 }
 pub fn build_index(payload: &Path, manifest: &ComponentManifest) -> Result<DllIndex> {
+    let layer = GraphicsLayer::from_kind(manifest.kind)
+        .ok_or_else(|| failure("unsupported_component", "Not a graphics DLL component"))?;
     let root = payload.canonicalize()?;
     let mut candidates = vec![root.clone()];
     for entry in fs::read_dir(&root)? {
@@ -109,17 +111,17 @@ pub fn build_index(payload: &Path, manifest: &ComponentManifest) -> Result<DllIn
             candidates.push(entry.path());
         }
     }
-    candidates.retain(|dir| dir.join("x64").is_dir() && dir.join("x32").is_dir());
+    candidates.retain(|dir| dir.join("x64").is_dir() && dir.join(layer.arch32()).is_dir());
     if candidates.len() != 1 {
         return Err(failure(
             "invalid_dxvk_layout",
-            "Expected exactly one DXVK x64/x32 directory pair",
+            "Expected exactly one graphics DLL architecture pair",
         ));
     }
     let layout = &candidates[0];
     let mut files = Vec::new();
-    for (arch, machine) in [("x64", 0x8664), ("x32", 0x014c)] {
-        for dll in DXVK_DLLS {
+    for (arch, machine) in [("x64", 0x8664), (layer.arch32(), 0x014c)] {
+        for dll in layer.dlls() {
             let canonical = layout
                 .join(arch)
                 .join(dll)
@@ -128,12 +130,15 @@ pub fn build_index(payload: &Path, manifest: &ComponentManifest) -> Result<DllIn
             if !canonical.starts_with(&root) {
                 return Err(failure(
                     "unsafe_dxvk_dll",
-                    "DXVK DLL escapes installed payload",
+                    "Graphics DLL escapes installed payload",
                 ));
             }
             pe_machine(&canonical, machine)?;
             if canonical.metadata()?.len() > 128 * 1024 * 1024 {
-                return Err(failure("invalid_dxvk_dll", "DXVK DLL exceeds size limit"));
+                return Err(failure(
+                    "invalid_dxvk_dll",
+                    "Graphics DLL exceeds size limit",
+                ));
             }
             let relative = canonical
                 .strip_prefix(&root)
@@ -153,20 +158,25 @@ pub fn build_index(payload: &Path, manifest: &ComponentManifest) -> Result<DllIn
     })
 }
 pub fn index_path(payload: &Path) -> PathBuf {
-    payload.parent().unwrap().join("dxvk-integrity.json")
+    graphics_index_path(payload, GraphicsLayer::Dxvk)
+}
+pub fn graphics_index_path(payload: &Path, layer: GraphicsLayer) -> PathBuf {
+    payload.parent().unwrap().join(layer.index_name())
 }
 pub fn resolve(payload: &Path, manifest: &ComponentManifest) -> Result<DxvkBundle> {
-    let stored: DllIndex = read_json(&index_path(payload)).map_err(|_| {
+    let layer = GraphicsLayer::from_kind(manifest.kind)
+        .ok_or_else(|| failure("unsupported_component", "Not a graphics DLL component"))?;
+    let stored: DllIndex = read_json(&graphics_index_path(payload, layer)).map_err(|_| {
         failure(
             "integrity_index_missing",
-            "Reverify this DXVK version from its pinned archive before selecting it",
+            "Reverify this graphics component version from its pinned archive before selecting it",
         )
     })?;
     let actual = build_index(payload, manifest)?;
     if stored != actual {
         return Err(failure(
             "component_modified",
-            "DXVK DLLs no longer match verified installation",
+            "Graphics DLLs no longer match verified installation",
         ));
     }
     Ok(DxvkBundle {

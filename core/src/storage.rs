@@ -75,7 +75,8 @@ impl JsonStorage {
             Err(error) => return Err(error.into()),
         };
         let mut catalog: Catalog = serde_json::from_slice(&content)?;
-        if catalog.schema_version == 1 || catalog.schema_version == 2 {
+        if catalog.schema_version == 1 || catalog.schema_version == 2 || catalog.schema_version == 3
+        {
             catalog.schema_version = SCHEMA_VERSION;
         }
         if catalog.schema_version != SCHEMA_VERSION {
@@ -201,7 +202,76 @@ impl StorageService for JsonStorage {
             .iter_mut()
             .find(|e| e.id == environment_id)
             .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
+        if env.vkd3d.is_some()
+            && !lock
+                .as_ref()
+                .is_some_and(crate::components::dxvk_supports_vkd3d)
+        {
+            return Err(CellarError::new(
+                "graphics_dependency",
+                "Disable VKD3D-Proton first or select DXVK 2.1 or newer",
+            ));
+        }
         env.dxvk = lock;
+        let mut result = env.clone();
+        self.save(&catalog)?;
+        self.describe_binding(&mut result)?;
+        Ok(result)
+    }
+    fn set_graphics(
+        &self,
+        environment_id: &str,
+        dxvk: Option<crate::components::LockedDxvk>,
+        vkd3d: Option<crate::components::LockedVkd3d>,
+    ) -> Result<Environment> {
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        let env = catalog
+            .environments
+            .iter_mut()
+            .find(|e| e.id == environment_id)
+            .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
+        if vkd3d.is_some()
+            && !dxvk
+                .as_ref()
+                .is_some_and(crate::components::dxvk_supports_vkd3d)
+        {
+            return Err(CellarError::new(
+                "graphics_dependency",
+                "VKD3D-Proton requires DXVK 2.1 or newer",
+            ));
+        }
+        env.dxvk = dxvk;
+        env.vkd3d = vkd3d;
+        let mut result = env.clone();
+        self.save(&catalog)?;
+        self.describe_binding(&mut result)?;
+        Ok(result)
+    }
+    fn set_vkd3d(
+        &self,
+        environment_id: &str,
+        lock: Option<crate::components::LockedVkd3d>,
+    ) -> Result<Environment> {
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        let env = catalog
+            .environments
+            .iter_mut()
+            .find(|e| e.id == environment_id)
+            .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
+        if lock.is_some()
+            && !env
+                .dxvk
+                .as_ref()
+                .is_some_and(crate::components::dxvk_supports_vkd3d)
+        {
+            return Err(CellarError::new(
+                "graphics_dependency",
+                "VKD3D-Proton needs a selected DXVK version 2.1 or newer for DXGI",
+            ));
+        }
+        env.vkd3d = lock;
         let mut result = env.clone();
         self.save(&catalog)?;
         self.describe_binding(&mut result)?;
@@ -316,6 +386,7 @@ impl StorageService for JsonStorage {
             name: name.into(),
             template,
             dxvk: None,
+            vkd3d: None,
             managed_runtime_id: None,
         };
         catalog.environments.push(environment.clone());
@@ -336,4 +407,46 @@ pub fn default_root() -> Result<PathBuf> {
         .filter(|p| p.is_absolute())
         .map(|p| p.join(Path::new(".local/share/wine-cellar")))
         .ok_or_else(|| CellarError::new("storage_unavailable", "No absolute HOME or XDG_DATA_HOME"))
+}
+
+#[cfg(test)]
+mod graphics_selection_tests {
+    use super::*;
+    use crate::components::{ComponentKey, LockedGraphics};
+    fn lock(id: &str, version: &str) -> LockedGraphics {
+        LockedGraphics {
+            key: ComponentKey {
+                id: id.into(),
+                version: version.into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                abi: "windows-pe".into(),
+            },
+            artifact_sha256: "a".repeat(64),
+        }
+    }
+    #[test]
+    fn combined_graphics_selection_resolves_dxgi_dependency_without_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = JsonStorage::new(tmp.path().to_path_buf());
+        let e = s.create("Graphics", Template::Gaming).unwrap();
+        let vk = lock("vkd3d-proton", "3.2");
+        let dx = lock("dxvk", "3.1");
+        assert_eq!(
+            s.set_vkd3d(&e.id, Some(vk.clone())).unwrap_err().code,
+            "graphics_dependency"
+        );
+        let e = s
+            .set_graphics(&e.id, Some(dx.clone()), Some(vk.clone()))
+            .unwrap();
+        assert_eq!(e.dxvk, Some(dx));
+        assert_eq!(e.vkd3d, Some(vk));
+        assert_eq!(
+            s.set_dxvk(&e.id, None).unwrap_err().code,
+            "graphics_dependency"
+        );
+        let e = s.set_graphics(&e.id, None, None).unwrap();
+        assert!(e.dxvk.is_none() && e.vkd3d.is_none());
+        assert!(!tmp.path().join("snapshots").exists());
+    }
 }

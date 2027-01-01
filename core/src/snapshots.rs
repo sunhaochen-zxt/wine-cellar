@@ -17,6 +17,8 @@ pub struct PrefixSnapshot {
     pub created_unix_ms: u64,
     pub managed_runtime_id: Option<String>,
     pub dxvk: Option<LockedDxvk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vkd3d: Option<crate::components::LockedVkd3d>,
     pub tree_sha256: String,
     pub logical_bytes: u64,
     pub objects: u64,
