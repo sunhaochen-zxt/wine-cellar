@@ -5,6 +5,28 @@ use crate::{components::ComponentService, domain::*, launch::SessionPlan};
 use std::path::PathBuf;
 
 pub trait RuntimeService: Send + Sync {
+    fn migration_available(&self) -> bool {
+        false
+    }
+    fn validate_managed(&self, _runtime_id: &str) -> Result<()> {
+        Err(CellarError::new(
+            "unsupported",
+            "Managed runtime validation is unsupported",
+        ))
+    }
+    fn migrate_copy(
+        &self,
+        _live: &std::path::Path,
+        _staged: &std::path::Path,
+        _source: &str,
+        _target: &str,
+        _check: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        Err(CellarError::new(
+            "unsupported",
+            "Isolated runtime migration is unsupported",
+        ))
+    }
     fn discover(&self) -> Result<Vec<Runtime>>;
     fn check_stopped(&self, _prefix: &std::path::Path, _managed_id: Option<&str>) -> Result<()> {
         Err(CellarError::new(

@@ -79,6 +79,24 @@ pub fn bind(prefix: &Path, requested: &str) -> Result<()> {
     )
 }
 
+/// Replace a binding only in an isolated verified migration staging tree.
+/// The caller still holds the live prefix lock and has not published the copy.
+pub(crate) fn rebind_staged(parent: &Path, expected: &str, target: &str) -> Result<()> {
+    if !valid(target) || read(parent)?.as_deref() != Some(expected) || target == expected {
+        return Err(CellarError::new(
+            "runner_mismatch",
+            "Invalid staged runner binding",
+        ));
+    }
+    write_json(
+        &parent.join(".runner-binding.json"),
+        &Binding {
+            schema_version: 1,
+            runtime_id: target.into(),
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

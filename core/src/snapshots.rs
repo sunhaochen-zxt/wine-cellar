@@ -31,6 +31,7 @@ pub struct PrefixSnapshot {
 pub enum SnapshotOperation {
     Create,
     Restore,
+    Migrate,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +59,12 @@ pub trait SnapshotService: Send + Sync {
     }
     fn restore(&self, _environment_id: &str, _snapshot_id: &str) -> Result<SnapshotTask> {
         unsupported()
+    }
+    fn migrate(&self, _environment_id: &str, _runtime_id: &str) -> Result<SnapshotTask> {
+        unsupported()
+    }
+    fn migration_available(&self) -> bool {
+        false
     }
     fn tasks(&self) -> Result<Vec<SnapshotTask>> {
         Ok(vec![])

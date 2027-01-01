@@ -55,6 +55,48 @@ impl LinuxRuntime {
     }
 }
 impl RuntimeService for LinuxRuntime {
+    fn migration_available(&self) -> bool {
+        crate::runner_migration_linux::sandbox().is_some()
+    }
+
+    fn validate_managed(&self, runtime_id: &str) -> Result<()> {
+        if !runtime_id.starts_with("managed-") {
+            return Err(CellarError::new(
+                "unsupported_runner",
+                "Select an installed managed Wine runner",
+            ));
+        }
+        self.resolve_pair(runtime_id)?;
+        Ok(())
+    }
+
+    fn migrate_copy(
+        &self,
+        live: &Path,
+        staged: &Path,
+        source: &str,
+        target: &str,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        if !source.starts_with("managed-") || !target.starts_with("managed-") || source == target {
+            return Err(CellarError::new(
+                "unsupported_runner",
+                "Migration requires different managed Wine versions",
+            ));
+        }
+        let (old_wine, _) = self.resolve_pair(source)?;
+        check()?;
+        let (new_wine, new_server) = self.resolve_pair(target)?;
+        crate::runner_migration_linux::migrate(
+            live,
+            staged,
+            &old_wine,
+            &new_wine,
+            &new_server,
+            check,
+        )
+    }
+
     fn discover(&self) -> Result<Vec<Runtime>> {
         let mut runtimes = system_runtimes();
         runtimes.extend(

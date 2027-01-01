@@ -11,6 +11,7 @@ class MockCellar implements CellarClient {
   Future<HostInfo> hello() async => const HostInfo('mock', 'test', [
     Capability('runtime_discovery', true, 'Mock host capability'),
     Capability('snapshots', true, 'Snapshot capability'),
+    Capability('runner_migration', true, 'Migration capability'),
   ]);
   @override
   Future<List<CellarEnvironment>> listEnvironments() async => [...environments];
@@ -203,6 +204,44 @@ class MockCellar implements CellarClient {
       id: 'task-${snapshotTasks.length}',
       environmentId: environmentId,
       operation: SnapshotOperation.restore,
+      status: InstallStatus.succeeded,
+      phase: 'complete',
+      bytesProcessed: 2048,
+      snapshot: record,
+    );
+    snapshotTasks.add(task);
+    return task;
+  }
+
+  @override
+  Future<SnapshotTask> migrateRunner(
+    String environmentId,
+    String runtimeId,
+  ) async {
+    final index = environments.indexWhere((e) => e.id == environmentId);
+    final old = environments[index];
+    final record = PrefixSnapshot(
+      id: 'snapshot-${snapshots.length}',
+      environmentId: environmentId,
+      name: 'Before Wine version migration',
+      createdUnixMs: 3,
+      logicalBytes: 2048,
+      treeSha256: '2' * 64,
+      managedRuntimeId: old.managedRuntimeId,
+      dxvk: old.dxvk,
+    );
+    snapshots.add(record);
+    environments[index] = CellarEnvironment(
+      old.id,
+      old.name,
+      old.template,
+      dxvk: old.dxvk,
+      managedRuntimeId: runtimeId,
+    );
+    final task = SnapshotTask(
+      id: 'task-${snapshotTasks.length}',
+      environmentId: environmentId,
+      operation: SnapshotOperation.migrate,
       status: InstallStatus.succeeded,
       phase: 'complete',
       bytesProcessed: 2048,
@@ -416,6 +455,44 @@ void main() {
     await tester.pumpAndSettle();
     expect(mock.snapshotTasks.last.operation, SnapshotOperation.restore);
     expect(find.text('Recovery'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('confirms managed runner migration and exposes recovery', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar();
+    mock.runtimes.addAll([
+      const RuntimeInfo('managed-a', 'Wine A (WoW64)', '/runner/a/bin/wine'),
+      const RuntimeInfo('managed-b', 'Wine B (WoW64)', '/runner/b/bin/wine'),
+    ]);
+    mock.environments.add(
+      const CellarEnvironment(
+        'env-1',
+        'Migratable',
+        EnvironmentTemplate.custom,
+        managedRuntimeId: 'managed-a',
+      ),
+    );
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Snapshots'));
+    await tester.pumpAndSettle();
+    expect(find.text('Current runner: Wine A (WoW64)'), findsOneWidget);
+    await tester.tap(find.text('Migrate Wine'));
+    await tester.pumpAndSettle();
+    expect(find.text('Migrate and keep recovery'), findsOneWidget);
+    expect(mock.snapshotTasks, isEmpty);
+    await tester.tap(find.text('Migrate and keep recovery'));
+    await tester.pumpAndSettle();
+    expect(mock.snapshotTasks.single.operation, SnapshotOperation.migrate);
+    expect(mock.environments.single.managedRuntimeId, 'managed-b');
+    expect(mock.snapshots.single.managedRuntimeId, 'managed-a');
+    expect(find.text('Current runner: Wine B (WoW64)'), findsOneWidget);
+    expect(find.text('Before Wine version migration'), findsOneWidget);
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());

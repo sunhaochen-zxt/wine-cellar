@@ -3,7 +3,7 @@
 //! environment directory becomes a recovery snapshot through RENAME_EXCHANGE;
 //! no original data is discarded, even if the process dies after the swap.
 use crate::{
-    components::TaskStatus,
+    components::{ComponentService, TaskStatus},
     contracts::{RuntimeService, StorageService},
     domain::{CellarError, Environment, Result},
     dxvk_integrity::{read_json, write_json},
@@ -237,9 +237,12 @@ impl Work {
     }
     fn tree(&self, root: &Path, dest: Option<&Path>, phase: &str) -> Result<TreeDigest> {
         self.phase(phase);
-        walk_tree(root, dest, phase == "checking_original", &mut |b| {
-            self.progress(b)
-        })
+        walk_tree(
+            root,
+            dest,
+            phase == "checking_original" || phase == "checking_migrated",
+            &mut |b| self.progress(b),
+        )
     }
     fn complete(&self, result: Result<PrefixSnapshot>) {
         let mut s = self.state.lock().unwrap();
@@ -264,6 +267,65 @@ impl Work {
 enum Request {
     Create(String),
     Restore(String),
+    Migrate(String),
+}
+
+/// Both restore and migration publish an independently validated stage using
+/// the identical recovery-directory exchange. The live lock inode survives.
+fn publish_exchange(
+    prefix: &Path,
+    lock: &File,
+    records: &Path,
+    stage: &tempfile::TempDir,
+    recovery: PrefixSnapshot,
+    work: &Work,
+) -> Result<PrefixSnapshot> {
+    let parent = prefix.parent().unwrap();
+    let data = stage.path().join("data");
+    fs::hard_link(parent.join(".session.lock"), data.join(".session.lock"))?;
+    let linked = fs::symlink_metadata(data.join(".session.lock"))?;
+    let held = lock.metadata()?;
+    if !linked.is_file() || linked.dev() != held.dev() || linked.ino() != held.ino() {
+        return Err(err("unsafe_prefix", "Session lock changed before exchange"));
+    }
+    sync_dir(&data)?;
+    let mut recovery = recovery;
+    recovery.pending_recovery = true;
+    write_json(&stage.path().join("snapshot.json"), &recovery)?;
+    File::create(stage.path().join(".pending"))?.sync_all()?;
+    sync_dir(stage.path())?;
+    let mut state = work.state.lock().unwrap();
+    work.check()?;
+    state.phase = "publishing_recovery".into();
+    let recovery_path = records.join(&recovery.id);
+    // The pending record exists before the exchange. On interruption after
+    // exchange it contains the original tree; before exchange it cannot
+    // pass the original-tree digest unless both contents were identical.
+    rename_flags(stage.path(), &recovery_path, libc::RENAME_NOREPLACE)?;
+    state.snapshot = Some(recovery.clone());
+    sync_dir(records)?;
+    let backup = recovery_path.join("data");
+    rename_flags(parent, &backup, libc::RENAME_EXCHANGE)?;
+    if let Err(e) = (|| -> Result<()> {
+        sync_dir(parent.parent().unwrap())?;
+        sync_dir(&recovery_path)?;
+        fs::remove_file(recovery_path.join(".pending"))?;
+        sync_dir(&recovery_path)?;
+        Ok(())
+    })() {
+        return Err(err(
+            "restore_recovery_pending",
+            format!(
+                "Directory exchange succeeded; recovery {} is retained. Final sync failed: {}",
+                recovery.id, e.message
+            ),
+        ));
+    }
+    recovery.pending_recovery = false;
+    state.status = TaskStatus::Succeeded;
+    state.snapshot = Some(recovery.clone());
+    state.phase = "complete".into();
+    Ok(recovery)
 }
 
 fn perform(
@@ -328,10 +390,21 @@ fn perform(
             let source = records.join(&snap_id);
             let snapshot = read_record(&source, env_id, &snap_id)?;
             if snapshot.managed_runtime_id != environment.managed_runtime_id {
-                return Err(err(
-                    "runner_mismatch",
-                    "Snapshot is bound to a different Wine runner",
-                ));
+                match (
+                    &environment.managed_runtime_id,
+                    &snapshot.managed_runtime_id,
+                ) {
+                    (Some(_), Some(target)) => {
+                        work.phase("checking_snapshot_runner");
+                        runtime.validate_managed(target)?;
+                    }
+                    _ => {
+                        return Err(err(
+                            "runner_mismatch",
+                            "Cannot restore across system and managed Wine prefixes",
+                        ));
+                    }
+                }
             }
             if snapshot.dxvk != environment.dxvk {
                 return Err(err(
@@ -366,58 +439,91 @@ fn perform(
                     "Environment settings changed during restore",
                 ));
             }
-            // Lock inode must survive the exchange. This also protects a
-            // manager that opened the lock just before the atomic swap.
-            fs::hard_link(parent.join(".session.lock"), data.join(".session.lock"))?;
-            let linked = fs::symlink_metadata(data.join(".session.lock"))?;
-            let held = lock.metadata()?;
-            if !linked.is_file() || linked.dev() != held.dev() || linked.ino() != held.ino() {
-                return Err(err("unsafe_prefix", "Session lock changed before restore"));
-            }
-            sync_dir(&data)?;
-            let mut recovery = info(
+            let recovery = info(
                 &environment,
                 format!("Before restore {}", snapshot.id),
                 original,
             )?;
-            recovery.pending_recovery = true;
-            write_json(&stage.path().join("snapshot.json"), &recovery)?;
-            File::create(stage.path().join(".pending"))?.sync_all()?;
-            sync_dir(stage.path())?;
-            let mut state = work.state.lock().unwrap();
-            work.check()?;
-            state.phase = "publishing_recovery".into();
-            // Publish the recovery record before the exchange. If interrupted
-            // before the swap, its digest will not match the staged copy; if
-            // interrupted afterwards, it contains the intact original prefix.
-            let recovery_path = records.join(&recovery.id);
-            rename_flags(stage.path(), &recovery_path, libc::RENAME_NOREPLACE)?;
-            state.snapshot = Some(recovery.clone());
-            sync_dir(&records)?;
-            let backup = recovery_path.join("data");
-            // Keep the pending directory on every error after publication.
-            // TempDir still references the vanished staging name, never backup.
-            rename_flags(parent, &backup, libc::RENAME_EXCHANGE)?;
-            if let Err(e) = (|| -> Result<()> {
-                sync_dir(parent.parent().unwrap())?;
-                sync_dir(&recovery_path)?;
-                fs::remove_file(recovery_path.join(".pending"))?;
-                sync_dir(&recovery_path)?;
-                Ok(())
-            })() {
+            publish_exchange(&prefix, &lock, &records, &stage, recovery, work)
+        }
+        Request::Migrate(target) => {
+            let source = environment.managed_runtime_id.as_deref().ok_or_else(|| {
+                err(
+                    "runner_mismatch",
+                    "Only initialized managed Wine prefixes support migration",
+                )
+            })?;
+            if target == source || !target.starts_with("managed-") {
                 return Err(err(
-                    "restore_recovery_pending",
-                    format!(
-                        "Directory exchange succeeded; recovery {} is retained. Final sync failed: {}",
-                        recovery.id, e.message
-                    ),
+                    "invalid_runtime",
+                    "Select a different managed Wine version",
                 ));
             }
-            recovery.pending_recovery = false;
-            state.status = TaskStatus::Succeeded;
-            state.snapshot = Some(recovery.clone());
-            state.phase = "complete".into();
-            Ok(recovery)
+            if !runtime.migration_available() {
+                return Err(err(
+                    "migration_sandbox_unavailable",
+                    "Install Linux bubblewrap to migrate Wine safely",
+                ));
+            }
+            work.phase("checking_target_runner");
+            runtime.validate_managed(&target)?;
+            work.check()?;
+            let initial = work.tree(parent, Some(&data), "copying_prefix")?;
+            if initial != work.tree(&data, None, "verifying_copy")? {
+                return Err(err(
+                    "prefix_changed",
+                    "Copied prefix does not match its source",
+                ));
+            }
+            let staged_prefix = data.join("prefix");
+            quiescent(&staged_prefix)?;
+            if crate::runner_binding::read(&data)?.as_deref() != Some(source) {
+                return Err(err(
+                    "runner_mismatch",
+                    "Staged prefix binding differs from source",
+                ));
+            }
+            // Remove active DXVK from the clone before Wine changes builtin
+            // DLLs. Only rebuild the desired component against the new runner.
+            work.phase("restoring_graphics_builtins");
+            crate::dxvk_activation::apply(&staged_prefix, None)?;
+            work.check()?;
+            work.phase("migrating_runner");
+            runtime.migrate_copy(&prefix, &staged_prefix, source, &target, &|| work.check())?;
+            quiescent(&staged_prefix)?;
+            crate::runner_binding::rebind_staged(&data, source, &target)?;
+            if let Some(selected) = &environment.dxvk {
+                work.phase("reapplying_graphics");
+                let bundle = crate::component_store::ComponentManager::new(root.to_path_buf())
+                    .resolve_dxvk(&selected.key)?;
+                if &bundle.locked != selected {
+                    return Err(err(
+                        "component_lock_mismatch",
+                        "Selected DXVK digest changed",
+                    ));
+                }
+                crate::dxvk_activation::apply(&staged_prefix, Some(&bundle))?;
+            }
+            // Sync the migrated copy; all Wine processes inside the isolated
+            // namespace have exited before it can be published.
+            work.tree(&data, None, "checking_migrated")?;
+            quiescent(&prefix)?;
+            work.phase("checking_stopped");
+            runtime.check_stopped(&prefix, Some(source))?;
+            let original = work.tree(parent, None, "checking_original")?;
+            if original != initial || env(&storage, env_id)? != environment {
+                return Err(err(
+                    "prefix_changed",
+                    "Live prefix or its settings changed during migration; no switch committed",
+                ));
+            }
+            quiescent(&prefix)?;
+            let recovery = info(
+                &environment,
+                "Before Wine version migration".into(),
+                original,
+            )?;
+            publish_exchange(&prefix, &lock, &records, &stage, recovery, work)
         }
     }
 }
@@ -452,6 +558,7 @@ impl LinuxSnapshots {
         let operation = match request {
             Request::Create(_) => SnapshotOperation::Create,
             Request::Restore(_) => SnapshotOperation::Restore,
+            Request::Migrate(_) => SnapshotOperation::Migrate,
         };
         let state = SnapshotTask {
             id: id("snapshot-task")?,
@@ -505,6 +612,19 @@ impl SnapshotService for LinuxSnapshots {
         }
         self.start(environment_id, Request::Restore(snapshot_id.to_owned()))
     }
+    fn migration_available(&self) -> bool {
+        self.runtime.migration_available()
+    }
+    fn migrate(&self, environment_id: &str, runtime_id: &str) -> Result<SnapshotTask> {
+        if !runtime_id.strip_prefix("managed-").is_some_and(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        }) {
+            return Err(err("invalid_runtime", "Select a managed Wine runner"));
+        }
+        self.start(environment_id, Request::Migrate(runtime_id.into()))
+    }
     fn tasks(&self) -> Result<Vec<SnapshotTask>> {
         Ok(self
             .tasks
@@ -532,5 +652,197 @@ impl SnapshotService for LinuxSnapshots {
             .unwrap()
             .iter()
             .any(|t| !t.state.lock().unwrap().status.terminal())
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+    use crate::{
+        domain::{Runtime, Template},
+        runner_binding,
+    };
+    use std::time::{Duration, Instant};
+
+    struct FixtureRuntime {
+        available: bool,
+    }
+    impl RuntimeService for FixtureRuntime {
+        fn discover(&self) -> Result<Vec<Runtime>> {
+            Ok(vec![])
+        }
+        fn migration_available(&self) -> bool {
+            self.available
+        }
+        fn validate_managed(&self, runner: &str) -> Result<()> {
+            if runner == managed('a') || runner == managed('b') || runner == managed('c') {
+                Ok(())
+            } else {
+                Err(err("runtime_not_found", "Fixture runner missing"))
+            }
+        }
+        fn check_stopped(&self, prefix: &Path, _managed_id: Option<&str>) -> Result<()> {
+            if !prefix.join("system.reg").is_file() {
+                return Err(err("invalid_prefix", "Fixture registry missing"));
+            }
+            Ok(())
+        }
+        fn migrate_copy(
+            &self,
+            live: &Path,
+            staged: &Path,
+            source: &str,
+            target: &str,
+            check: &dyn Fn() -> Result<()>,
+        ) -> Result<()> {
+            check()?;
+            assert_ne!(live, staged);
+            assert_eq!(
+                runner_binding::read(staged.parent().unwrap())?.as_deref(),
+                Some(source)
+            );
+            let original = fs::read(live.join("system.reg"))?;
+            fs::write(staged.join("system.reg"), format!("registry-{target}"))?;
+            fs::write(staged.join("migration-marker"), target)?;
+            assert_eq!(fs::read(live.join("system.reg"))?, original);
+            if target == managed('c') {
+                return Err(err(
+                    "migration_failed",
+                    "Injected migration failure after staged write",
+                ));
+            }
+            check()
+        }
+    }
+    fn managed(c: char) -> String {
+        format!("managed-{}", c.to_string().repeat(64))
+    }
+    fn wait(manager: &LinuxSnapshots, task: &SnapshotTask) -> SnapshotTask {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let current = manager
+                .tasks()
+                .unwrap()
+                .into_iter()
+                .find(|t| t.id == task.id)
+                .unwrap();
+            if current.status.terminal() {
+                return current;
+            }
+            assert!(Instant::now() < deadline, "{current:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    fn fixture(root: &Path) -> (String, PathBuf) {
+        let s = JsonStorage::new(root.to_path_buf());
+        let env = s.create("Migration", Template::Gaming).unwrap();
+        let prefix = s.prefix(&env.id).unwrap();
+        runner_binding::bind(&prefix, &managed('a')).unwrap();
+        fs::write(prefix.join("system.reg"), b"original-registry").unwrap();
+        fs::write(prefix.join("user.reg"), b"original-user").unwrap();
+        fs::write(prefix.join("user-data"), b"precious").unwrap();
+        (env.id, prefix)
+    }
+    #[test]
+    fn staged_migration_and_cross_version_restore_are_reversible() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (env_id, prefix) = fixture(tmp.path());
+        let manager = LinuxSnapshots::new(
+            tmp.path().to_path_buf(),
+            Arc::new(FixtureRuntime { available: true }),
+        );
+        let lock = crate::prefix_lock::acquire(&prefix).unwrap();
+        let inode = lock.metadata().unwrap().ino();
+        drop(lock);
+        let task = manager.migrate(&env_id, &managed('b')).unwrap();
+        let result = wait(&manager, &task);
+        assert_eq!(result.status, TaskStatus::Succeeded, "{result:?}");
+        assert_eq!(
+            runner_binding::read(prefix.parent().unwrap()).unwrap(),
+            Some(managed('b'))
+        );
+        let recovery = result.snapshot.unwrap();
+        assert_eq!(recovery.managed_runtime_id, Some(managed('a')));
+        assert_eq!(
+            fs::read(prefix.join("migration-marker")).unwrap(),
+            managed('b').as_bytes()
+        );
+        assert_eq!(fs::read(prefix.join("user-data")).unwrap(), b"precious");
+        assert_eq!(
+            fs::metadata(prefix.parent().unwrap().join(".session.lock"))
+                .unwrap()
+                .ino(),
+            inode
+        );
+        fs::write(prefix.join("user-data"), b"newer").unwrap();
+        let task = manager.restore(&env_id, &recovery.id).unwrap();
+        let result = wait(&manager, &task);
+        assert_eq!(result.status, TaskStatus::Succeeded, "{result:?}");
+        let newer = result.snapshot.unwrap();
+        assert_eq!(newer.managed_runtime_id, Some(managed('b')));
+        assert_eq!(
+            runner_binding::read(prefix.parent().unwrap()).unwrap(),
+            Some(managed('a'))
+        );
+        assert_eq!(
+            fs::read(prefix.join("system.reg")).unwrap(),
+            b"original-registry"
+        );
+        assert_eq!(fs::read(prefix.join("user-data")).unwrap(), b"precious");
+        assert!(!prefix.join("migration-marker").exists());
+        let retained = tmp
+            .path()
+            .join("snapshots")
+            .join(&env_id)
+            .join(newer.id)
+            .join("data/prefix/user-data");
+        assert_eq!(fs::read(retained).unwrap(), b"newer");
+    }
+    #[test]
+    fn failed_migration_and_missing_sandbox_never_publish() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (env_id, prefix) = fixture(tmp.path());
+        let manager = LinuxSnapshots::new(
+            tmp.path().to_path_buf(),
+            Arc::new(FixtureRuntime { available: true }),
+        );
+        let task = manager.migrate(&env_id, &managed('c')).unwrap();
+        assert_eq!(
+            wait(&manager, &task).error.unwrap().code,
+            "migration_failed"
+        );
+        assert!(manager.list(&env_id).unwrap().is_empty());
+        assert_eq!(
+            fs::read(prefix.join("system.reg")).unwrap(),
+            b"original-registry"
+        );
+        assert_eq!(
+            runner_binding::read(prefix.parent().unwrap()).unwrap(),
+            Some(managed('a'))
+        );
+        assert!(!prefix.join("migration-marker").exists());
+        let task = manager.migrate(&env_id, &managed('d')).unwrap();
+        assert_eq!(
+            wait(&manager, &task).error.unwrap().code,
+            "runtime_not_found"
+        );
+        let manager = LinuxSnapshots::new(
+            tmp.path().to_path_buf(),
+            Arc::new(FixtureRuntime { available: false }),
+        );
+        let task = manager.migrate(&env_id, &managed('b')).unwrap();
+        assert_eq!(
+            wait(&manager, &task).error.unwrap().code,
+            "migration_sandbox_unavailable"
+        );
+        assert!(manager.list(&env_id).unwrap().is_empty());
+        assert_eq!(
+            fs::read(prefix.join("system.reg")).unwrap(),
+            b"original-registry"
+        );
+        assert_eq!(
+            runner_binding::read(prefix.parent().unwrap()).unwrap(),
+            Some(managed('a'))
+        );
     }
 }

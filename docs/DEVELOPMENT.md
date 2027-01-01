@@ -319,3 +319,57 @@ modified test data are intact and retry restore. Allow free space for two
 additional full copies (snapshot and staged restoration). This validates
 local prefix data and lifecycle, not portable exports or automatic Wine
 version migration.
+
+## Managed Wine migration and version rollback
+
+Local regression: 31 Rust tests and 11 Flutter tests pass, including the new
+staged migration/rollback fixture, failure injected after writing the copy,
+missing target/sandbox, retained external mapping links, rejection of a real
+file replacing a mapping, and explicit UI confirmation. Managed shortcuts
+follow the current runner binding after a migration or cross-version restore;
+the normal session binding guard still rejects an inconsistent direct launch.
+Rust Clippy, Dart analysis and native Linux release passed. The independently
+compiled final core and the bundled core have identical SHA-256:
+`b4033fd37f25f3cbe435301f2bcb8707d5a896b10eb6b4b6b98473dfa74590a7`.
+
+Real testing uses the exact pinned Wine 10.0 and 11.0 WoW64 artifacts from
+the catalog, reinstalled in the local Debian 13 x86-64 QEMU guest. The guest
+runs Cellar and Wine as a non-root test user. An unprivileged bubblewrap
+user/PID/network namespace smoke passed (`BWRAP_NAMESPACE_TEST_PASS`),
+and actual Wine 10.0 initialized a fresh prefix, printed
+`INITIAL_WINE_OK` and exited 0. The migration example creates a saved
+shortcut, a prefix-local data marker and an external drive mapping before
+requesting migration.
+
+The verified-copy bubblewrap migration to Wine 11.0 passed both internal 64-
+and 32-bit console probes, then atomically switched the live binding. The
+pre-migration recovery snapshot retained 561,371,716 bytes and the exact old
+registry. The original external drive mapping and external file remained
+unchanged. A normal launch of the already saved shortcut used the new
+Wine 11.0 runtime ID, printed the preserved `ORIGINAL_VERSION_DATA` and
+exited 0. After modifying that file in the new prefix, restoring the
+pre-migration snapshot switched the binding back to Wine 10.0, restored
+the original registry and data, and preserved the newer file in a separate
+563,639,643-byte recovery copy. The same saved shortcut then ran through
+Wine 10.0, printed the original data and exited 0.
+
+`REAL_MANAGED_WINE_MIGRATION_ROLLBACK_PASS`, `MIGRATION_GUEST_EXIT=0`.
+The guest ran the feature build before the final Clippy-only rewrite of an
+output-draining loop (guest core SHA-256
+`0a7642c2d745b31a70050638e073fffc45f89eaca13971aba490c3bb9c4296da`).
+The final core passed the regression suite and release build noted above.
+No GitHub Actions ran. This is real upgrade and snapshot rollback testing,
+not a claim that arbitrary application compatibility or reverse in-place
+Wine updates are guaranteed.
+
+To reproduce in a disposable Linux guest with both installed managed runners,
+bubblewrap and working host Wine dependencies:
+
+```sh
+cd core
+cargo build --release --locked --examples --bin wine-cellar-core
+target/release/examples/linux_migration_smoke "$PWD/target/release/wine-cellar-core" /absolute/fresh-test-data
+```
+
+Install the two managed Wine runner archives into that fresh test data
+directory with `component_install_smoke` before using the migration smoke.

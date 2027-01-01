@@ -395,7 +395,7 @@ class PrefixSnapshot {
   );
 }
 
-enum SnapshotOperation { create, restore }
+enum SnapshotOperation { create, restore, migrate }
 
 class SnapshotTask {
   const SnapshotTask({

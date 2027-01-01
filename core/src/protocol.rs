@@ -31,6 +31,10 @@ pub enum Action {
         environment_id: String,
         snapshot_id: String,
     },
+    MigrateRunner {
+        environment_id: String,
+        runtime_id: String,
+    },
     ListSnapshotTasks,
     CancelSnapshot {
         task_id: String,
@@ -215,6 +219,11 @@ impl Core {
                     ),
                     self.services.storage.prefix_capability(),
                     Capability::new(
+                        Feature::RunnerMigration,
+                        self.services.snapshots.migration_available(),
+                        "Isolated managed Wine version migration (Linux bubblewrap required)",
+                    ),
+                    Capability::new(
                         Feature::Snapshots,
                         self.services.snapshots.available(),
                         "Stopped-prefix verified snapshots and retained recovery copies",
@@ -257,6 +266,14 @@ impl Core {
                     .snapshots
                     .restore(&environment_id, &snapshot_id)?
             ),
+            Action::MigrateRunner {
+                environment_id,
+                runtime_id,
+            } => json!(
+                self.services
+                    .snapshots
+                    .migrate(&environment_id, &runtime_id)?
+            ),
             Action::ListSnapshotTasks => json!(self.services.snapshots.tasks()?),
             Action::CancelSnapshot { task_id } => json!(self.services.snapshots.cancel(&task_id)?),
             Action::ListComponents => json!(self.services.components.catalog()?),
@@ -298,7 +315,22 @@ impl Core {
                     .ok_or_else(|| {
                         CellarError::new("application_not_found", "Unknown application shortcut")
                     })?;
-                self.launch(app.launch)?
+                let mut request = app.launch;
+                // Once a prefix is bound, managed shortcuts follow an explicit
+                // environment migration/rollback. Direct StartSession requests
+                // still require the exact selected runtime ID.
+                if request.runtime_id.starts_with("managed-")
+                    && let Some(bound) = self
+                        .services
+                        .storage
+                        .list()?
+                        .into_iter()
+                        .find(|e| e.id == request.environment_id)
+                        .and_then(|e| e.managed_runtime_id)
+                {
+                    request.runtime_id = bound;
+                }
+                self.launch(request)?
             }
             Action::WindowsProcesses { session_id } => {
                 json!(self.services.process.windows_processes(&session_id)?)

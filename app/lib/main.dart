@@ -270,8 +270,15 @@ class _CellarHomeState extends State<CellarHome> {
   Future<void> _snapshots(CellarEnvironment environment) async {
     await showDialog<void>(
       context: context,
-      builder: (_) =>
-          _SnapshotDialog(client: widget.client, environment: environment),
+      builder: (_) => _SnapshotDialog(
+        client: widget.client,
+        environment: environment,
+        migrationAvailable:
+            _host?.capabilities.any(
+              (c) => c.feature == 'runner_migration' && c.available,
+            ) ==
+            true,
+      ),
     );
     if (mounted) await _refresh();
   }
@@ -1380,9 +1387,14 @@ class _GraphicsChoice {
 }
 
 class _SnapshotDialog extends StatefulWidget {
-  const _SnapshotDialog({required this.client, required this.environment});
+  const _SnapshotDialog({
+    required this.client,
+    required this.environment,
+    required this.migrationAvailable,
+  });
   final CellarClient client;
   final CellarEnvironment environment;
+  final bool migrationAvailable;
   @override
   State<_SnapshotDialog> createState() => _SnapshotDialogState();
 }
@@ -1392,6 +1404,22 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
   Timer? _timer;
   List<PrefixSnapshot> _snapshots = [];
   List<SnapshotTask> _tasks = [];
+  late CellarEnvironment _environment = widget.environment;
+  List<RuntimeInfo> _runtimes = [];
+  String? _targetRuntime;
+  List<RuntimeInfo> get _migrationTargets => _runtimes
+      .where(
+        (r) =>
+            r.id.startsWith('managed-') &&
+            r.id != _environment.managedRuntimeId,
+      )
+      .toList();
+  String _runtimeName(String? id) {
+    if (id == null) return 'System Wine';
+    return _runtimes.where((r) => r.id == id).firstOrNull?.name ??
+        'Unavailable managed runner';
+  }
+
   bool _requesting = false, _refreshing = false, _initial = true;
   String? _error;
   bool get _busy => _requesting || _tasks.any((task) => !task.status.terminal);
@@ -1421,10 +1449,21 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
       final snapshots = await widget.client.listSnapshots(
         widget.environment.id,
       );
+      final environments = await widget.client.listEnvironments();
+      final runtimes = await widget.client.listRuntimes();
       if (mounted) {
         setState(() {
           _tasks = tasks;
           _snapshots = snapshots;
+          _environment =
+              environments
+                  .where((e) => e.id == widget.environment.id)
+                  .firstOrNull ??
+              _environment;
+          _runtimes = runtimes;
+          if (!_migrationTargets.any((r) => r.id == _targetRuntime)) {
+            _targetRuntime = _migrationTargets.firstOrNull?.id;
+          }
           _initial = false;
         });
       }
@@ -1469,8 +1508,10 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
       context: context,
       builder: (context) => AlertDialog(
         title: Text('Restore ${snapshot.name}?'),
-        content: const Text(
-          'The stopped prefix is replaced only after verification. Its current contents are retained as a separate recovery snapshot. External drive targets are not restored.',
+        content: Text(
+          'The stopped prefix is replaced only after verification. Its current contents are retained as a separate recovery snapshot. External drive targets are not restored.'
+          '\n\nRecorded runner: ${_runtimeName(snapshot.managedRuntimeId)}'
+          '${snapshot.managedRuntimeId != _environment.managedRuntimeId ? ' (the runner will also roll back)' : ''}',
         ),
         actions: [
           TextButton(
@@ -1487,6 +1528,35 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
     if (confirmed == true && mounted) {
       await _submit(
         () => widget.client.restoreSnapshot(widget.environment.id, snapshot.id),
+      );
+    }
+  }
+
+  Future<void> _migrate() async {
+    final target = _targetRuntime;
+    if (target == null || _busy) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Migrate to ${_runtimeName(target)}?'),
+        content: const Text(
+          'Wine updates and tests the isolated prefix copy first. The old version and data remain as a recovery snapshot. Application compatibility is not guaranteed, especially when downgrading; use Restore to roll back. Linux bubblewrap is required.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Migrate and keep recovery'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await _submit(
+        () => widget.client.migrateRunner(widget.environment.id, target),
       );
     }
   }
@@ -1539,6 +1609,45 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
                 icon: const Icon(Icons.save_outlined),
                 label: const Text('Create snapshot'),
               ),
+              if (_environment.managedRuntimeId != null) ...[
+                const Divider(),
+                Text(
+                  'Current runner: ${_runtimeName(_environment.managedRuntimeId)}',
+                ),
+                if (!widget.migrationAvailable)
+                  const Text(
+                    'Install Linux bubblewrap to enable safe runner migration.',
+                  )
+                else if (_migrationTargets.isEmpty)
+                  const Text('Install another managed runner to migrate.')
+                else ...[
+                  DropdownButtonFormField<String>(
+                    key: ValueKey(_environment.managedRuntimeId),
+                    initialValue: _targetRuntime,
+                    decoration: const InputDecoration(
+                      labelText: 'Target Wine version',
+                    ),
+                    items: _migrationTargets
+                        .map(
+                          (r) => DropdownMenuItem(
+                            value: r.id,
+                            child: Text(r.name),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: _busy
+                        ? null
+                        : (value) => setState(() => _targetRuntime = value),
+                  ),
+                  FilledButton.tonalIcon(
+                    onPressed: _busy || _targetRuntime == null
+                        ? null
+                        : _migrate,
+                    icon: const Icon(Icons.swap_horiz),
+                    label: const Text('Migrate Wine'),
+                  ),
+                ],
+              ],
               if (_initial || _busy) const LinearProgressIndicator(),
               if (_error != null)
                 Text(
@@ -1573,7 +1682,7 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
                   title: Text(snapshot.name),
                   subtitle: Text(
                     '${_size(snapshot.logicalBytes)} · ${DateTime.fromMillisecondsSinceEpoch(snapshot.createdUnixMs).toLocal()}\n'
-                    '${snapshot.dxvk == null ? 'Wine builtin' : 'DXVK ${snapshot.dxvk!.key.version}'}'
+                    '${_runtimeName(snapshot.managedRuntimeId)} · ${snapshot.dxvk == null ? 'Wine builtin' : 'DXVK ${snapshot.dxvk!.key.version}'}'
                     '${snapshot.pendingRecovery ? ' · interrupted recovery, verify before use' : ''}',
                   ),
                   trailing: TextButton(

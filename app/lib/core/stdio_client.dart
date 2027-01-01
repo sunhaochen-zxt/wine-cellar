@@ -276,6 +276,17 @@ class StdioCellarClient implements CellarClient {
     }) as Map<String, dynamic>,
   );
   @override
+  Future<SnapshotTask> migrateRunner(
+    String environmentId,
+    String runtimeId,
+  ) async => SnapshotTask.fromJson(
+    await _call('migrate_runner', {
+      'environment_id': environmentId,
+      'runtime_id': runtimeId,
+    }) as Map<String, dynamic>,
+  );
+
+  @override
   Future<List<SnapshotTask>> listSnapshotTasks() async =>
       (await _call('list_snapshot_tasks') as List)
           .map((e) => SnapshotTask.fromJson(e as Map<String, dynamic>))

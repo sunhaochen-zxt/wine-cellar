@@ -10,6 +10,7 @@ pub enum Feature {
     RuntimeDiscovery,
     PrefixStorage,
     Snapshots,
+    RunnerMigration,
     Wayland,
     X11,
     Input,

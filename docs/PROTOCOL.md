@@ -218,13 +218,10 @@ loader/server, and preserves the existing explicit DXVK activation pipeline.
 The first managed launch of a **fresh, empty** prefix writes a schema-versioned
 binding beside the prefix under its existing exclusive session lock.
 `list_environments` includes the read-only optional `managed_runtime_id`
-for bound prefixes. The same ID must be used for later launches or saved
-shortcuts, including across core restarts. A different ID (including system
-Wine) fails with `runner_locked` before any prefix operation; adopting a
+for bound prefixes. The same ID must be used for later direct launches, including across core restarts. A different ID (including system Wine) fails with `runner_locked` before any prefix operation; managed saved shortcuts resolve the current environment binding after an explicit migration or rollback; adopting a
 previously initialized or interrupted unmanaged prefix fails with
 `runner_migration_required`. A failed first initialization conservatively
-retains the binding. Create a new environment for a different version; no
-automatic registry migration/downgrade, cloning or rollback is implemented.
+retains the binding. Create a new environment for a different version or explicitly use the isolated migration/rollback operation below; no automatic registry migration/downgrade takes place.
 System-Wine-only prefixes keep their existing behavior. Only explicitly
 trusted runner archives and Windows programs should be executed; this is not
 a security sandbox.
@@ -261,10 +258,7 @@ and `.dxvk` including original DLL backups and applied state. The metadata
 records the desired DXVK version and immutable managed runner ID. Application
 shortcuts, current environment name/template, component installation caches,
 and external drive contents are not restored. Prefix-local caches are copied,
-not automatically excluded. A different managed binding or desired DXVK
-selection is rejected before restore (`runner_mismatch` or `graphics_mismatch`).
-User can select the recorded graphics setting separately before restoring.
-No automatic version migration/downgrade has been added.
+not automatically excluded. Cross-version restore is allowed only between managed Wine prefixes, with the recorded target runner installed, its artifact verified and loader/server checked. A different system/managed binding is rejected (`runner_mismatch`); a different desired DXVK selection is rejected (`graphics_mismatch`). The user can select the recorded graphics setting separately before restoring. The restore exchanges the binding and prefix together under the session lock, never silently invokes Wine to downgrade the registry.
 
 Snapshot copies walk owned directory descriptors without following symbolic
 links, preserve regular files, ordinary mode bits, modification times,
@@ -295,3 +289,49 @@ records of incomplete pre-exchange operations may fail verification but are
 not silently deleted. Unsupported atomic exchange, insufficient space or
 invalid metadata fails without replacing the original. Restoring requires
 space for an additional copy and may retain sizeable recovery data.
+
+
+## Explicit Wine runner migration (Linux)
+
+```json
+{"api_version":1,"id":27,"method":"migrate_runner","params":{"environment_id":"env-...","runtime_id":"managed-..."}}
+```
+
+A host reports `runner_migration` when the Linux system bubblewrap executable
+is present. Unprivileged user, PID, mount, IPC, UTS and network namespaces must
+actually work. The task is asynchronous and appears in the existing
+`list_snapshot_tasks` API with operation `migrate`; cancel before publication
+using `cancel_snapshot`. It rejects unbound or system Wine prefixes, the same
+runner, unavailable target versions, active or interrupted prefixes, and
+unavailable isolation. It never falls back to running the update directly
+on the live prefix.
+
+The snapshot provider verifies the source, checks that Wine stopped, copies
+and verifies the whole owned prefix and component state, and removes the
+active DXVK DLL layer in the staging tree only. The Linux runtime provider
+resolves the exact installed managed source and target loaders and servers.
+It runs a fixed Wine boot/update and 64-bit/32-bit cmd.exe console-probe
+sequence within bubblewrap, with a 240-second bound and cancellation.
+The private mount namespace maps the staged prefix to its usual production
+path instead of the original; system libraries and the two runner packages
+are mounted read-only, the home/tmp/run are private and the inherited
+environment, display and network are not used. Existing external mapping
+symlinks are retained; a mapping replaced with actual data causes safe
+failure rather than silently discarding that data. Wine's processes must
+exit before the staged copy can be committed. Normal Wine sessions remain
+unsandboxed.
+
+On success the snapshot provider changes the binding in the staged copy,
+reapplies the exact selected DXVK against the new builtin DLLs, syncs and
+validates the migrated tree, checks the original was unchanged and stopped,
+and uses the same atomic directory exchange as snapshot restore. The
+result contains the retained pre-migration recovery snapshot with its
+original runner lock. On failed update, incompatible runner, unsupported
+isolation, timeout, cancellation or failed verification, the original
+prefix/binding remain unchanged, with the same pending-transaction safety
+as snapshot restore if publication was interrupted. Existing external data
+are not migrated. A successful console probe does not guarantee that all
+applications, graphics drivers or downgraded Wine registry features work;
+roll back by restoring the exact pre-migration snapshot. Managed shortcuts
+follow an explicit environment binding change; direct launch requests
+require the exact bound runtime.
