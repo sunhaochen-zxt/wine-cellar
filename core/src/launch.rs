@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Typed launch commands are internal. IPC callers cannot supply command specs.
+use std::{collections::BTreeMap, path::PathBuf};
+
+#[derive(Clone, Debug)]
+pub struct CommandSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub environment: BTreeMap<String, String>,
+    pub unset_environment: Vec<String>,
+    pub working_directory: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SessionPlan {
+    pub prefix: PathBuf,
+    pub init: Option<CommandSpec>,
+    pub launch: CommandSpec,
+    pub wait: CommandSpec,
+    pub graceful_stop: CommandSpec,
+    pub force_stop: CommandSpec,
+}
+
+impl SessionPlan {
+    /// Apply a platform display environment overlay to every Wine command.
+    pub fn commands_mut(&mut self) -> impl Iterator<Item = &mut CommandSpec> {
+        self.init.iter_mut().chain([
+            &mut self.launch,
+            &mut self.wait,
+            &mut self.graceful_stop,
+            &mut self.force_stop,
+        ])
+    }
+}

@@ -15,8 +15,22 @@ pub struct Request {
 pub enum Action {
     Hello,
     ListEnvironments,
-    CreateEnvironment { name: String, template: Template },
+    CreateEnvironment {
+        name: String,
+        template: Template,
+    },
     ListRuntimes,
+    StartSession(LaunchRequest),
+    ListSessions,
+    SessionLogs {
+        session_id: String,
+        #[serde(default)]
+        after: u64,
+    },
+    StopSession {
+        session_id: String,
+        mode: StopMode,
+    },
 }
 #[derive(Debug, Serialize)]
 pub struct Response {
@@ -86,11 +100,7 @@ impl Core {
                         true,
                         "Discover executables on host PATH (not yet launched)",
                     ),
-                    Capability::new(
-                        Feature::PrefixStorage,
-                        false,
-                        "Environment metadata storage is implemented; Wine prefix initialization pending",
-                    ),
+                    self.services.storage.prefix_capability(),
                 ];
                 capabilities.extend(self.services.display.capabilities());
                 capabilities.extend([
@@ -106,6 +116,21 @@ impl Core {
                 })
             }
             Action::ListRuntimes => json!(self.services.runtime.discover()?),
+            Action::StartSession(request) => {
+                let prefix = self.services.storage.prefix(&request.environment_id)?;
+                let mut plan = self.services.runtime.plan(&request, prefix)?;
+                self.services
+                    .display
+                    .configure(request.display, &mut plan)?;
+                json!(self.services.process.start(request, plan)?)
+            }
+            Action::ListSessions => json!(self.services.process.list()?),
+            Action::SessionLogs { session_id, after } => {
+                json!(self.services.process.logs(&session_id, after)?)
+            }
+            Action::StopSession { session_id, mode } => {
+                json!(self.services.process.stop(&session_id, mode)?)
+            }
             Action::ListEnvironments => json!(self.services.storage.list()?),
             Action::CreateEnvironment { name, template } => {
                 json!(self.services.storage.create(&name, template)?)

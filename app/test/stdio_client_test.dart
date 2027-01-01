@@ -55,4 +55,80 @@ void main() {
         ? 'Set WINE_CELLAR_TEST_CORE to the built Rust binary'
         : false,
   );
+  test(
+    'real IPC: typed launch, logs and exit via controlled runner',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('wine-cellar-session-');
+      try {
+        final bin = await Directory('${dir.path}/bin').create();
+        Future<void> script(String path, String content) async {
+          await File(path).writeAsString(content);
+          final chmod = await Process.run('chmod', ['700', path]);
+          expect(chmod.exitCode, 0);
+        }
+
+        await script('${bin.path}/wine', r'''#!/bin/sh
+if [ "$1" = wineboot.exe ]; then
+  : > "$WINEPREFIX/system.reg"
+  : > "$WINEPREFIX/user.reg"
+else
+  printf 'dart IPC fixture: %s\n' "$2"
+  exit 7
+fi
+''');
+        await script('${bin.path}/wineserver', '#!/bin/sh\nexit 0\n');
+        // A fixed local wrapper is test infrastructure, not an IPC command.
+        final wrapper = '${dir.path}/core-wrapper';
+        String quote(String value) => "'${value.replaceAll("'", "'\\''")}'";
+        await script(
+          wrapper,
+          '#!/bin/sh\nexport PATH=${quote(bin.path)}:/usr/bin:/bin\nexec ${quote(executable!)} "\$@"\n',
+        );
+        final exe = await File('${dir.path}/test.exe')
+            .writeAsString('MZ fixture');
+        final client = StdioCellarClient(
+          executable: wrapper,
+          dataDirectory: '${dir.path}/data',
+        );
+        try {
+          final env = await client.createEnvironment(
+            'IPC session',
+            EnvironmentTemplate.custom,
+          );
+          final runner = (await client.listRuntimes()).first;
+          final session = await client.startSession(
+            LaunchRequest(
+              environmentId: env.id,
+              runtimeId: runner.id,
+              executable: exe.path,
+              arguments: const ['literal; argument'],
+            ),
+          );
+          final limit = DateTime.now().add(const Duration(seconds: 5));
+          late CellarSession finalSession;
+          do {
+            finalSession = (await client.listSessions()).singleWhere(
+              (s) => s.id == session.id,
+            );
+            if (finalSession.state.terminal) break;
+            await Future<void>.delayed(const Duration(milliseconds: 30));
+          } while (DateTime.now().isBefore(limit));
+          expect(finalSession.state, SessionStatus.exited);
+          expect(finalSession.exitCode, 7);
+          final logs = await client.sessionLogs(session.id);
+          expect(
+            logs.entries.map((e) => e.text).join(),
+            contains('dart IPC fixture: literal; argument'),
+          );
+        } finally {
+          await client.close();
+        }
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    },
+    skip: executable == null
+        ? 'Set WINE_CELLAR_TEST_CORE to the built Rust binary'
+        : false,
+  );
 }

@@ -31,6 +31,31 @@ class MockCellar implements CellarClient {
   Future<List<RuntimeInfo>> listRuntimes() async => [
     const RuntimeInfo('wine', 'System wine', '/usr/bin/wine'),
   ];
+  final sessions = <CellarSession>[];
+  @override
+  Future<List<CellarSession>> listSessions() async => [...sessions];
+  @override
+  Future<CellarSession> startSession(LaunchRequest request) async {
+    final session = CellarSession(
+      id: 'session-1',
+      environmentId: request.environmentId,
+      runtimeId: request.runtimeId,
+      executable: request.executable,
+      state: SessionStatus.exited,
+      exitCode: 0,
+    );
+    sessions.add(session);
+    return session;
+  }
+
+  @override
+  Future<SessionLogs> sessionLogs(String id, {int after = 0}) async =>
+      const SessionLogs([
+        SessionLogEntry(1, 'wine', 'stdout', 'Fixture output'),
+      ], 0);
+  @override
+  Future<CellarSession> stopSession(String id, StopMode mode) async =>
+      sessions.single;
   @override
   Future<void> close() async {}
 }
@@ -51,6 +76,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Office'), findsOneWidget);
     expect(mock.environments.single.name, 'Office');
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('displays runtime and capability data', (tester) async {
@@ -64,5 +90,28 @@ void main() {
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
     expect(find.text('Mock host capability'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('launches a profile and displays typed session logs', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar();
+    await mock.createEnvironment('Office', EnvironmentTemplate.application);
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Run EXE'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextFormField).first,
+      '/test/Office.exe',
+    );
+    await tester.tap(find.text('Launch'));
+    await tester.pumpAndSettle();
+    expect(mock.sessions.single.executable, '/test/Office.exe');
+    expect(find.text('Exit code: 0'), findsOneWidget);
+    expect(find.textContaining('Fixture output'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

@@ -39,7 +39,7 @@ class StdioCellarClient implements CellarClient {
         .transform(utf8.decoder)
         .transform(const LineSplitter())
         .listen(
-          _receive,
+          (line) => _receive(line, process),
           onError: (Object e) =>
               _broken('Invalid core output', source: process),
           onDone: () => _broken('Core output closed', source: process),
@@ -59,7 +59,11 @@ class StdioCellarClient implements CellarClient {
     final process = _process;
     _process = null;
     _starting = null;
-    process?.kill();
+    if (process != null) {
+      unawaited(
+        process.stdin.close().then<void>((_) {}, onError: (Object _) {}),
+      );
+    }
     for (final request in _pending.values) {
       if (!request.isCompleted) {
         request.completeError(CellarException('transport_error', message));
@@ -68,7 +72,8 @@ class StdioCellarClient implements CellarClient {
     _pending.clear();
   }
 
-  void _receive(String line) {
+  void _receive(String line, Process source) {
+    if (_process != source) return;
     try {
       final response = jsonDecode(line) as Map<String, dynamic>;
       if (response['api_version'] != apiVersion) {
@@ -154,12 +159,38 @@ class StdioCellarClient implements CellarClient {
           .toList(growable: false);
 
   @override
+  Future<CellarSession> startSession(LaunchRequest request) async =>
+      CellarSession.fromJson(
+        await _call('start_session', request.toJson()) as Map<String, dynamic>,
+      );
+
+  @override
+  Future<List<CellarSession>> listSessions() async =>
+      (await _call('list_sessions') as List)
+          .map((e) => CellarSession.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false);
+
+  @override
+  Future<SessionLogs> sessionLogs(String id, {int after = 0}) async =>
+      SessionLogs.fromJson(
+        await _call('session_logs', {'session_id': id, 'after': after})
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<CellarSession> stopSession(String id, StopMode mode) async =>
+      CellarSession.fromJson(
+        await _call('stop_session', {'session_id': id, 'mode': mode.name})
+            as Map<String, dynamic>,
+      );
+
+  @override
   Future<void> close() async {
     _closed = true;
-    final process = _process;
+    // EOF makes the core stop accepting requests. It remains alive until
+    // owned Wine sessions finish; closing management UI is not force-stop.
     _broken('Core client closed');
     await _stdout?.cancel();
     await _stderr?.cancel();
-    if (process != null) await process.exitCode;
   }
 }

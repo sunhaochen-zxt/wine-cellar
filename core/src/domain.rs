@@ -91,3 +91,79 @@ impl From<serde_json::Error> for CellarError {
 }
 
 pub type Result<T> = std::result::Result<T, CellarError>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchRequest {
+    pub environment_id: String,
+    pub runtime_id: String,
+    pub executable: String,
+    #[serde(default)]
+    pub arguments: Vec<String>,
+    #[serde(default)]
+    pub wine_debug: Option<String>,
+    #[serde(default)]
+    pub display: DisplayPreference,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayPreference {
+    #[default]
+    Auto,
+    Wayland,
+    X11,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionState {
+    Preparing,
+    Running,
+    Stopping,
+    Exited,
+    Failed,
+}
+impl SessionState {
+    pub fn terminal(self) -> bool {
+        matches!(self, Self::Exited | Self::Failed)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnedProcess {
+    pub pid: u32,
+    pub role: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    pub id: String,
+    pub environment_id: String,
+    pub runtime_id: String,
+    pub executable: String,
+    pub state: SessionState,
+    pub processes: Vec<OwnedProcess>,
+    pub exit_code: Option<i32>,
+    pub error: Option<CellarError>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopMode {
+    Graceful,
+    Force,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogEntry {
+    pub sequence: u64,
+    pub source: String,
+    pub stream: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLogs {
+    pub entries: Vec<LogEntry>,
+    pub dropped_before: u64,
+}

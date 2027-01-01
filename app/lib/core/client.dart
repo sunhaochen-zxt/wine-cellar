@@ -10,5 +10,9 @@ abstract interface class CellarClient {
     EnvironmentTemplate template,
   );
   Future<List<RuntimeInfo>> listRuntimes();
+  Future<CellarSession> startSession(LaunchRequest request);
+  Future<List<CellarSession>> listSessions();
+  Future<SessionLogs> sessionLogs(String id, {int after = 0});
+  Future<CellarSession> stopSession(String id, StopMode mode);
   Future<void> close();
 }

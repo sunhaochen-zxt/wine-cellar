@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use crate::{contracts::*, domain::*, storage::JsonStorage};
+use crate::{
+    contracts::*,
+    domain::*,
+    launch::{CommandSpec, SessionPlan},
+    process_linux::LinuxProcesses,
+    storage::JsonStorage,
+};
 use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::Read,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
@@ -25,6 +34,145 @@ impl RuntimeService for LinuxRuntime {
         }
         Ok(runtimes)
     }
+
+    fn plan(&self, request: &LaunchRequest, prefix: PathBuf) -> Result<SessionPlan> {
+        let runtime = self
+            .discover()?
+            .into_iter()
+            .find(|r| r.id == request.runtime_id)
+            .ok_or_else(|| {
+                CellarError::new("runtime_not_found", "Selected Wine runtime is not on PATH")
+            })?;
+        let wine = PathBuf::from(&runtime.executable);
+        let parent = wine.parent().ok_or_else(|| {
+            CellarError::new("invalid_runtime", "Runtime has no parent directory")
+        })?;
+        // Do not mix an arbitrary PATH wineserver with the selected launcher.
+        let server = ["wineserver", "wineserver64"]
+            .into_iter()
+            .map(|n| parent.join(n))
+            .find(|p| is_executable(p))
+            .ok_or_else(|| {
+                CellarError::new(
+                    "runtime_incomplete",
+                    "Matching wineserver was not found next to the selected Wine executable",
+                )
+            })?;
+        let executable = PathBuf::from(&request.executable);
+        if !executable.is_absolute()
+            || !executable.is_file()
+            || !executable
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        {
+            return Err(CellarError::new(
+                "invalid_executable",
+                "Select an existing absolute .exe path",
+            ));
+        }
+        let executable = executable.canonicalize()?;
+        let mut magic = [0u8; 2];
+        File::open(&executable)?
+            .read_exact(&mut magic)
+            .map_err(|_| CellarError::new("invalid_executable", "Executable is too short"))?;
+        if &magic != b"MZ" {
+            return Err(CellarError::new(
+                "invalid_executable",
+                "File is not a Windows executable (missing MZ header)",
+            ));
+        }
+        if request.arguments.len() > 128
+            || request
+                .arguments
+                .iter()
+                .any(|a| a.len() > 8192 || a.contains('\0'))
+        {
+            return Err(CellarError::new(
+                "invalid_arguments",
+                "Argument limit exceeded or NUL encountered",
+            ));
+        }
+        if request
+            .wine_debug
+            .as_ref()
+            .is_some_and(|d| d.len() > 512 || d.contains('\0') || d.contains('\n'))
+        {
+            return Err(CellarError::new(
+                "invalid_debug",
+                "Invalid WINEDEBUG configuration",
+            ));
+        }
+        let prefix_str = prefix
+            .to_str()
+            .ok_or_else(|| CellarError::new("invalid_prefix", "Prefix path must be UTF-8"))?;
+        let server_str = server
+            .to_str()
+            .ok_or_else(|| CellarError::new("invalid_runtime", "Server path must be UTF-8"))?;
+        let mut env = BTreeMap::from([
+            ("WINEPREFIX".into(), prefix_str.into()),
+            ("WINESERVER".into(), server_str.into()),
+            (
+                "WINEDEBUG".into(),
+                request
+                    .wine_debug
+                    .clone()
+                    .unwrap_or_else(|| "fixme-all".into()),
+            ),
+            // Prevent Wine from requesting interactive Mono/Gecko installation during bootstrap.
+            ("WINEDLLOVERRIDES".into(), "mscoree,mshtml=".into()),
+        ]);
+        // Apply the bootstrap DLL overrides only while initializing. Programs may
+        // legitimately rely on Mono/Gecko installed by the user.
+        // Some distributions expose the 64-bit Wine loader directly rather
+        // than through a wrapper. Match the real binary as Debian's wrapper does.
+        if let Ok(real) = wine.canonicalize()
+            && real.file_name().is_some_and(|name| name == "wine64")
+            && let Some(loader) = real.to_str()
+        {
+            env.insert("WINELOADER".into(), loader.into());
+        }
+        let init_env = env.clone();
+        env.remove("WINEDLLOVERRIDES");
+        let build =
+            |program: PathBuf, args: Vec<String>, working_directory: Option<PathBuf>| CommandSpec {
+                program,
+                args,
+                environment: env.clone(),
+                unset_environment: vec![],
+                working_directory,
+            };
+        let init = CommandSpec {
+            program: wine.clone(),
+            args: vec!["wineboot.exe".into(), "--init".into()],
+            environment: init_env,
+            unset_environment: vec![],
+            working_directory: Some(prefix.clone()),
+        };
+        let exe = executable.to_str().ok_or_else(|| {
+            CellarError::new("invalid_executable", "Executable path must be UTF-8")
+        })?;
+        let mut arguments = vec![exe.to_owned()];
+        arguments.extend(request.arguments.clone());
+        // Initialization is selected again by the supervisor after acquiring
+        // the prefix lock, rather than trusting a stale registry check.
+        Ok(SessionPlan {
+            prefix: prefix.clone(),
+            init: Some(init),
+            launch: build(
+                wine.clone(),
+                arguments,
+                executable.parent().map(Path::to_path_buf),
+            ),
+            wait: build(server.clone(), vec!["-w".into()], Some(prefix.clone())),
+            graceful_stop: build(
+                wine,
+                vec!["wineboot.exe".into(), "--end-session".into()],
+                Some(prefix.clone()),
+            ),
+            force_stop: build(server, vec!["-k".into()], Some(prefix)),
+        })
+    }
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -34,25 +182,61 @@ fn is_executable(path: &Path) -> bool {
 
 struct LinuxDisplay;
 impl DisplayService for LinuxDisplay {
+    fn configure(&self, preference: DisplayPreference, plan: &mut SessionPlan) -> Result<()> {
+        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+        let x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+        let resolved = match preference {
+            DisplayPreference::Auto if wayland => DisplayPreference::Wayland,
+            DisplayPreference::Auto if x11 => DisplayPreference::X11,
+            DisplayPreference::Auto => return Ok(()), // console/headless programs
+            value => value,
+        };
+        match resolved {
+            DisplayPreference::Wayland if !wayland => {
+                return Err(CellarError::new(
+                    "display_unavailable",
+                    "No Wayland session detected",
+                ));
+            }
+            DisplayPreference::X11 if !x11 => {
+                return Err(CellarError::new(
+                    "display_unavailable",
+                    "No X11 session detected",
+                ));
+            }
+            _ => (),
+        }
+        // Wine 10 native Wayland is selected by removing DISPLAY when both
+        // protocols exist. Explicit X11 remains available for older runners.
+        let unset = match resolved {
+            DisplayPreference::Wayland => "DISPLAY",
+            DisplayPreference::X11 => "WAYLAND_DISPLAY",
+            DisplayPreference::Auto => unreachable!(),
+        };
+        for spec in plan.commands_mut() {
+            spec.unset_environment.push(unset.into());
+        }
+        Ok(())
+    }
+
     fn capabilities(&self) -> Vec<Capability> {
-        // Presence of a session variable is only a discovery hint, NOT proof of Wine rendering.
         let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
         let x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
         vec![
             Capability::new(
                 Feature::Wayland,
-                false,
+                wayland,
                 if wayland {
-                    "Host Wayland session detected; Wine display adapter not implemented"
+                    "Host Wayland session detected; native Wine windows use the host compositor (rendering not probed)"
                 } else {
                     "No host Wayland session detected"
                 },
             ),
             Capability::new(
                 Feature::X11,
-                false,
+                x11,
                 if x11 {
-                    "Host X11 session detected; compatibility adapter not implemented"
+                    "Host X11 session detected; optional Wine compatibility path (rendering not probed)"
                 } else {
                     "No host X11 session detected"
                 },
@@ -63,22 +247,20 @@ impl DisplayService for LinuxDisplay {
 struct DeferredInput;
 impl InputService for DeferredInput {
     fn capability(&self) -> Capability {
-        Capability::new(Feature::Input, false, "Runtime input adapter pending")
+        Capability::new(
+            Feature::Input,
+            false,
+            "Explicit input adapter pending; Wine uses host input",
+        )
     }
 }
 struct DeferredAudio;
 impl AudioService for DeferredAudio {
     fn capability(&self) -> Capability {
-        Capability::new(Feature::Audio, false, "Runtime audio adapter pending")
-    }
-}
-struct DeferredProcess;
-impl ProcessService for DeferredProcess {
-    fn capability(&self) -> Capability {
         Capability::new(
-            Feature::ProcessManagement,
+            Feature::Audio,
             false,
-            "Owned session process management pending",
+            "Explicit audio adapter pending; Wine uses host audio",
         )
     }
 }
@@ -88,7 +270,7 @@ impl PlatformLifecycle for DeferredLifecycle {
         Capability::new(
             Feature::Lifecycle,
             false,
-            "Independent runtime session lifecycle pending",
+            "Core supervises sessions independently of the UI widgets; reconnect after manager restart pending",
         )
     }
 }
@@ -105,7 +287,7 @@ pub fn services(root: PathBuf) -> Services {
         display: Box::new(LinuxDisplay),
         input: Box::new(DeferredInput),
         audio: Box::new(DeferredAudio),
-        process: Box::new(DeferredProcess),
+        process: Box::new(LinuxProcesses::default()),
         lifecycle: Box::new(DeferredLifecycle),
         host: Box::new(LinuxHost),
     }

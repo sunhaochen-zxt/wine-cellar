@@ -57,11 +57,21 @@ class _CellarHomeState extends State<CellarHome> {
   HostInfo? _host;
   List<CellarEnvironment> _environments = [];
   List<RuntimeInfo> _runtimes = [];
+  List<CellarSession> _sessions = [];
+  String? _logSession;
+  SessionLogs? _logs;
+  Timer? _pollTimer;
+  bool _polling = false;
 
   @override
   void initState() {
     super.initState();
     unawaited(_refresh());
+    _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_selected == 3 || _sessions.any((s) => !s.state.terminal)) {
+        unawaited(_refreshSessions());
+      }
+    });
   }
 
   Future<void> _refresh() async {
@@ -73,11 +83,13 @@ class _CellarHomeState extends State<CellarHome> {
       final host = await widget.client.hello();
       final environments = await widget.client.listEnvironments();
       final runtimes = await widget.client.listRuntimes();
+      final sessions = await widget.client.listSessions();
       if (!mounted) return;
       setState(() {
         _host = host;
         _environments = environments;
         _runtimes = runtimes;
+        _sessions = sessions;
       });
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
@@ -112,8 +124,108 @@ class _CellarHomeState extends State<CellarHome> {
     }
   }
 
+  Future<void> _refreshSessions() async {
+    if (_polling) return;
+    _polling = true;
+    try {
+      final sessions = await widget.client.listSessions();
+      final selected = _logSession;
+      final previous = _logs;
+      final after = previous == null || previous.entries.isEmpty
+          ? 0
+          : previous.entries.last.sequence;
+      final delta = selected == null
+          ? null
+          : await widget.client.sessionLogs(selected, after: after);
+      final logs = delta == null
+          ? null
+          : SessionLogs([
+              for (final entry in previous?.entries ?? <SessionLogEntry>[])
+                if (entry.sequence > delta.droppedBefore) entry,
+              ...delta.entries,
+            ], delta.droppedBefore);
+      if (!mounted) return;
+      setState(() {
+        _sessions = sessions;
+        _sessionError = null;
+        if (_logSession == selected && _logs == previous) _logs = logs;
+      });
+    } catch (error) {
+      // Background polls must not continually open error dialogs.
+      if (mounted && _selected == 3) {
+        setState(() => _sessionError = error.toString());
+      }
+    } finally {
+      _polling = false;
+    }
+  }
+
+  String? _sessionError;
+  Future<void> _launch(CellarEnvironment environment) async {
+    final request = await showDialog<LaunchRequest>(
+      context: context,
+      builder: (_) => _LaunchDialog(environment, _runtimes),
+    );
+    if (!mounted || request == null) return;
+    setState(() => _loading = true);
+    try {
+      final session = await widget.client.startSession(request);
+      if (!mounted) return;
+      setState(() {
+        _sessions = [..._sessions, session];
+        _selected = 3;
+        _logSession = session.id;
+        _logs = null;
+        _sessionError = null;
+      });
+      await _refreshSessions();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _stop(CellarSession session, StopMode mode) async {
+    if (mode == StopMode.force) {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Force-stop this environment?'),
+          content: const Text(
+            'This terminates the Wine server for this prefix. Unsaved Windows application data may be lost.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Force stop'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || accepted != true) return;
+    }
+    try {
+      await widget.client.stopSession(session.id, mode);
+      await _refreshSessions();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
   @override
   void dispose() {
+    _pollTimer?.cancel();
     unawaited(widget.client.close());
     super.dispose();
   }
@@ -210,17 +322,12 @@ class _CellarHomeState extends State<CellarHome> {
           0 => [
             const _Notice(
               'Application library',
-              'Application registration and Wine launch arrive in M1.',
+              'Registered application shortcuts are planned. Launch an EXE from Environments.',
             ),
           ],
           1 => _environmentPanel(),
           2 => _runtimePanel(),
-          3 => [
-            const _Notice(
-              'No sessions',
-              'Owned process management and Wine logs arrive in M1.',
-            ),
-          ],
+          3 => _sessionPanel(),
           4 => _hostPanel(),
           _ => <Widget>[],
         },
@@ -241,8 +348,8 @@ class _CellarHomeState extends State<CellarHome> {
     ),
     const SizedBox(height: 16),
     const _Notice(
-      'Development preview · M0',
-      'Create and store environment profiles. Wine prefixes and Windows app launch are not implemented yet.',
+      'Development preview · M1',
+      'Wine prefixes initialize on first launch. Wine programs can access host resources; a prefix is not a security sandbox. Only run trusted EXEs.',
     ),
     if (_environments.isEmpty)
       const _Notice(
@@ -254,8 +361,21 @@ class _CellarHomeState extends State<CellarHome> {
         child: ListTile(
           leading: const Icon(Icons.folder_outlined),
           title: Text(environment.name),
-          subtitle: Text('${environment.template.label} · Metadata only'),
-          trailing: const Icon(Icons.info_outline),
+          subtitle: Text(environment.template.label),
+          trailing: FilledButton.tonalIcon(
+            onPressed:
+                _loading ||
+                    _runtimes.isEmpty ||
+                    _sessions.any(
+                      (s) =>
+                          s.environmentId == environment.id &&
+                          !s.state.terminal,
+                    )
+                ? null
+                : () => _launch(environment),
+            icon: const Icon(Icons.play_arrow),
+            label: const Text('Run EXE'),
+          ),
         ),
       ),
   ];
@@ -276,6 +396,71 @@ class _CellarHomeState extends State<CellarHome> {
           leading: const Icon(Icons.terminal),
           title: Text(runtime.name),
           subtitle: SelectableText(runtime.executable),
+        ),
+      ),
+  ];
+
+  List<Widget> _sessionPanel() => [
+    const _Notice(
+      'Wine sessions',
+      'Manage only sessions started by this core. Host helper PIDs are shown, not a full Windows process list. Closing the manager leaves running sessions alive; reconnect is not implemented yet.',
+    ),
+    if (_sessionError != null) Text(_sessionError!),
+    if (_sessions.isEmpty)
+      const _Notice('No sessions', 'Launch an EXE from Environments.'),
+    for (final session in _sessions)
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                session.executable,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              Text('${session.state.name} · ${session.runtimeId}'),
+              if (session.exitCode != null)
+                Text('Exit code: ${session.exitCode}'),
+              if (session.error != null) Text(session.error!),
+              for (final process in session.processes)
+                Text('${process.role} · PID ${process.pid}'),
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: () {
+                      setState(() {
+                        _logSession = session.id;
+                        _logs = null;
+                      });
+                      unawaited(_refreshSessions());
+                    },
+                    child: const Text('View logs'),
+                  ),
+                  if (!session.state.terminal) ...[
+                    TextButton(
+                      onPressed: () => _stop(session, StopMode.graceful),
+                      child: const Text('End session'),
+                    ),
+                    TextButton(
+                      onPressed: () => _stop(session, StopMode.force),
+                      child: const Text('Force stop'),
+                    ),
+                  ],
+                ],
+              ),
+              if (_logSession == session.id && _logs != null) ...[
+                if (_logs!.droppedBefore > 0)
+                  const Text('Earlier log entries were discarded.'),
+                SelectableText(
+                  _logs!.entries
+                      .map((e) => '[${e.source}/${e.stream}] ${e.text}')
+                      .join('\n'),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
   ];
@@ -388,6 +573,137 @@ class _CreateEnvironmentDialogState extends State<_CreateEnvironmentDialog> {
           }
         },
         child: const Text('Create'),
+      ),
+    ],
+  );
+}
+
+class _LaunchDialog extends StatefulWidget {
+  const _LaunchDialog(this.environment, this.runtimes);
+  final CellarEnvironment environment;
+  final List<RuntimeInfo> runtimes;
+  @override
+  State<_LaunchDialog> createState() => _LaunchDialogState();
+}
+
+class _LaunchDialogState extends State<_LaunchDialog> {
+  final _form = GlobalKey<FormState>();
+  final _path = TextEditingController();
+  final _args = TextEditingController();
+  final _debug = TextEditingController();
+  late String _runtime = widget.runtimes.first.id;
+  DisplayPreference _display = DisplayPreference.auto;
+  @override
+  void dispose() {
+    _path.dispose();
+    _args.dispose();
+    _debug.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text('Run EXE · ${widget.environment.name}'),
+    content: SizedBox(
+      width: 460,
+      child: SingleChildScrollView(
+        child: Form(
+          key: _form,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String>(
+                initialValue: _runtime,
+                decoration: const InputDecoration(labelText: 'Wine runtime'),
+                items: [
+                  for (final runtime in widget.runtimes)
+                    DropdownMenuItem(
+                      value: runtime.id,
+                      child: Text(runtime.name),
+                    ),
+                ],
+                onChanged: (value) {
+                  if (value != null) setState(() => _runtime = value);
+                },
+              ),
+              const SizedBox(height: 16),
+              DropdownButtonFormField<DisplayPreference>(
+                initialValue: _display,
+                decoration: const InputDecoration(labelText: 'Display backend'),
+                items: const [
+                  DropdownMenuItem(
+                    value: DisplayPreference.auto,
+                    child: Text('Auto · prefer Wayland'),
+                  ),
+                  DropdownMenuItem(
+                    value: DisplayPreference.wayland,
+                    child: Text('Native Wayland'),
+                  ),
+                  DropdownMenuItem(
+                    value: DisplayPreference.x11,
+                    child: Text('X11 compatibility'),
+                  ),
+                ],
+                onChanged: (value) {
+                  if (value != null) setState(() => _display = value);
+                },
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _path,
+                decoration: const InputDecoration(
+                  labelText: 'Absolute EXE path',
+                ),
+                validator: (value) =>
+                    value != null &&
+                        value.startsWith('/') &&
+                        value.toLowerCase().endsWith('.exe')
+                    ? null
+                    : 'Enter an absolute .exe path',
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _args,
+                minLines: 2,
+                maxLines: 5,
+                decoration: const InputDecoration(
+                  labelText: 'Arguments (one per line)',
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _debug,
+                decoration: const InputDecoration(
+                  labelText: 'WINEDEBUG (optional)',
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () {
+          if (_form.currentState!.validate()) {
+            Navigator.pop(
+              context,
+              LaunchRequest(
+                environmentId: widget.environment.id,
+                runtimeId: _runtime,
+                executable: _path.text,
+                arguments: _args.text.isEmpty ? [] : _args.text.split('\n'),
+                wineDebug: _debug.text.isEmpty ? null : _debug.text,
+                display: _display,
+              ),
+            );
+          }
+        },
+        child: const Text('Launch'),
       ),
     ],
   );

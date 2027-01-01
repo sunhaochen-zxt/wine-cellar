@@ -108,6 +108,57 @@ impl StorageService for JsonStorage {
         Ok(self.load()?.environments)
     }
 
+    fn prefix_capability(&self) -> Capability {
+        Capability::new(
+            Feature::PrefixStorage,
+            true,
+            "Private per-environment Wine prefix location; initialization on first launch",
+        )
+    }
+
+    fn prefix(&self, environment_id: &str) -> Result<PathBuf> {
+        let _guard = self.lock_catalog()?;
+        if !environment_id.starts_with("env-")
+            || environment_id.len() > 120
+            || !environment_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(CellarError::new(
+                "invalid_environment",
+                "Invalid environment ID",
+            ));
+        }
+        if !self
+            .load()?
+            .environments
+            .iter()
+            .any(|e| e.id == environment_id)
+        {
+            return Err(CellarError::new(
+                "environment_not_found",
+                "Unknown environment",
+            ));
+        }
+        let mut path = self.root.canonicalize()?;
+        for part in ["environments", environment_id, "prefix"] {
+            path.push(part);
+            match fs::create_dir(&path) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+                Err(e) => return Err(e.into()),
+            };
+            let metadata = fs::symlink_metadata(&path)?;
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                return Err(CellarError::new(
+                    "unsafe_prefix",
+                    "Prefix path contains a symlink or non-directory",
+                ));
+            }
+        }
+        Ok(path)
+    }
+
     fn create(&self, name: &str, template: Template) -> Result<Environment> {
         let name = validate_name(name)?;
         let _guard = self.lock_catalog()?;

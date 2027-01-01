@@ -4,7 +4,7 @@ An open-source, cross-platform Wine environment manager for Android and Linux, b
 
 > Wine Cellar 是一个面向 Android 和 Linux 的跨平台 Wine 环境管理器。核心理念是像 Bottles 一样管理相互独立的 Windows 应用环境，而不是只做游戏启动器。
 
-**Status: M0 Linux development preview.** Flutter and the Rust core are connected through private local IPC. Environment metadata and host runtime discovery work; real Wine execution, Android and bundled runtimes are not implemented. No releases are available.
+**Status: M1 Linux development preview.** Flutter and Rust are connected through private local IPC. Linux can prepare a private Wine prefix, submit an EXE launch, monitor its owned Wine commands, capture bounded logs and send prefix-scoped stop requests. Android, managed runtimes, application shortcuts and complete Windows process enumeration are not implemented. Wine compatibility depends on the installed runtime and display; see [validation](docs/DEVELOPMENT.md). No releases are available.
 
 ## Goals
 
@@ -33,7 +33,8 @@ Existing open-source projects (Wine, Box64, DXVK, VKD3D-Proton and others) may b
 - [x] Linux environment profile creation, listing and persistence
 - [x] Discover system Wine binaries and report host capabilities
 - [ ] Environment configuration model, create/list/edit/delete containers
-- [ ] Linux backend: select a runner and launch an executable with logs
+- [x] Linux launch pipeline: select system Wine, initialize a prefix, launch an EXE, capture logs and request scoped stop
+- [ ] Linux runtime compatibility matrix, persistent reconnect, Windows process enumeration and per-application management
 - [ ] Android backend: runtime packaging, display, input and audio integration
 - [ ] Runner/component downloads with verified checksums
 - [ ] Dependency management, export/import and snapshots
@@ -54,7 +55,23 @@ flutter run -d linux
 The native build compiles the Rust core and places it next to the Flutter
 executable. The release bundle is at `app/build/linux/x64/release/bundle/`.
 For formatting, static analysis, Rust and Flutter tests and a release build,
-run `scripts/check-linux.sh` from the repository root.
+run `scripts/check-linux.sh` from the repository root. Hosted GitHub Actions
+are manual-only to preserve runner minutes.
+
+Install a supported system Wine distribution including its matching wineserver.
+From Environments, create a profile, choose **Run EXE**, enter an absolute path
+to a trusted executable and select the runtime/display. Arguments are provided
+one per line (no shell expansion). The first launch initializes the prefix.
+Auto display prefers native Wayland when detected; explicit X11 is available
+for compatibility. The Sessions screen lists owned host commands and their
+PIDs, exit status and logs; the Windows app opens its own native window.
+
+**Isolation and lifecycle:** a Wine prefix is not a security sandbox. Run
+trusted applications only. The manager allows one active session per prefix
+and uses Wine's prefix-scoped shutdown or explicit force stop. Closing the
+management UI does not force-stop the application; reconnecting to that
+already-running core after manager restart is not implemented yet. Logs are
+bounded in memory, not persisted/exported automatically.
 
 ## License
 

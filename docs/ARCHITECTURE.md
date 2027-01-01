@@ -1,6 +1,6 @@
 # Wine Cellar — architecture
 
-**Status:** M0 Linux scaffold implemented. See [local protocol](PROTOCOL.md). The remaining architecture describes the intended design; actual Wine execution and other platform compatibility are not yet validated.
+**Status:** M0 and the first M1 Linux launch/supervision slice implemented. See [local protocol](PROTOCOL.md) and [validation](DEVELOPMENT.md). Remaining architecture describes intended design; Android and full process enumeration/reconnection are not implemented.
 
 ## 1. Principles
 
