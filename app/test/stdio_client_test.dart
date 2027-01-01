@@ -43,6 +43,9 @@ void main() {
             ),
           );
           expect((await client.listEnvironments()).single.id, env.id);
+          final renamed = await client.renameEnvironment(env.id, '重命名');
+          expect(renamed.id, env.id);
+          expect(renamed.name, '重命名');
         } finally {
           await client.close();
         }
@@ -51,7 +54,7 @@ void main() {
           dataDirectory: dir.path,
         );
         try {
-          expect((await reopened.listEnvironments()).single.name, '测试环境');
+          expect((await reopened.listEnvironments()).single.name, '重命名');
         } finally {
           await reopened.close();
         }
@@ -114,6 +117,18 @@ fi
             ),
           );
           expect((await client.listApplications()).single.id, saved.id);
+          final edited = await client.updateApplication(
+            saved.id,
+            ApplicationEdit(
+              name: 'Edited fixture',
+              executable: exe.path,
+              arguments: const ['updated; argument', ''],
+              display: DisplayPreference.auto,
+            ),
+          );
+          expect(edited.id, saved.id);
+          expect(edited.launch.arguments, ['updated; argument', '']);
+          expect(edited.launch.runtimeId, saved.launch.runtimeId);
           final session = await client.launchApplication(saved.id);
           final limit = DateTime.now().add(const Duration(seconds: 5));
           late CellarSession finalSession;
@@ -129,7 +144,7 @@ fi
           final logs = await client.sessionLogs(session.id);
           expect(
             logs.entries.map((e) => e.text).join(),
-            contains('dart IPC fixture: literal; argument'),
+            contains('dart IPC fixture: updated; argument'),
           );
           await client.removeApplication(saved.id);
           expect(await client.listApplications(), isEmpty);

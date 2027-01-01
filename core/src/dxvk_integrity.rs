@@ -111,7 +111,12 @@ pub fn build_index(payload: &Path, manifest: &ComponentManifest) -> Result<DllIn
             candidates.push(entry.path());
         }
     }
-    candidates.retain(|dir| dir.join("x64").is_dir() && dir.join(layer.arch32()).is_dir());
+    candidates.retain(|dir| {
+        layer
+            .layout()
+            .iter()
+            .all(|arch| dir.join(arch.archive_dir).is_dir())
+    });
     if candidates.len() != 1 {
         return Err(failure(
             "invalid_dxvk_layout",
@@ -120,8 +125,10 @@ pub fn build_index(payload: &Path, manifest: &ComponentManifest) -> Result<DllIn
     }
     let layout = &candidates[0];
     let mut files = Vec::new();
-    for (arch, machine) in [("x64", 0x8664), (layer.arch32(), 0x014c)] {
-        for dll in layer.dlls() {
+    for spec in layer.layout() {
+        let arch = spec.archive_dir;
+        let machine = spec.pe_machine;
+        for dll in spec.dlls {
             let canonical = layout
                 .join(arch)
                 .join(dll)

@@ -9,7 +9,7 @@ use crate::{
 };
 use std::{
     collections::BTreeMap,
-    fs::File,
+    fs::{self, File},
     io::Read,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -19,6 +19,33 @@ struct LinuxRuntime {
     root: PathBuf,
 }
 impl LinuxRuntime {
+    fn check_server_stopped(prefix: &Path, server: PathBuf) -> Result<()> {
+        let spec = CommandSpec {
+            program: server,
+            args: vec!["-w".into()],
+            environment: BTreeMap::from([(
+                "WINEPREFIX".into(),
+                prefix
+                    .to_str()
+                    .ok_or_else(|| CellarError::new("invalid_prefix", "Prefix path must be UTF-8"))?
+                    .into(),
+            )]),
+            unset_environment: [
+                "WINELOADER",
+                "WINESERVER",
+                "WINEDLLPATH",
+                "WINEARCH",
+                "WINELOADERNOEXEC",
+                "LD_PRELOAD",
+                "LD_LIBRARY_PATH",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            working_directory: Some(prefix.to_path_buf()),
+        };
+        crate::process_linux::preflight(&spec)
+    }
     fn resolve_pair(&self, runtime_id: &str) -> Result<(PathBuf, PathBuf)> {
         let pair = self.resolve_pair_unprobed(runtime_id)?;
         if runtime_id.starts_with("managed-") {
@@ -59,6 +86,21 @@ impl LinuxRuntime {
     }
 }
 impl RuntimeService for LinuxRuntime {
+    fn game_tool_capabilities(&self) -> Vec<Capability> {
+        crate::game_tools::HostGameTools::discover().capabilities()
+    }
+    fn configure_game_tools(
+        &self,
+        defaults: &crate::launch_settings::LaunchSettings,
+        overrides: &crate::launch_settings::LaunchSettings,
+        plan: &mut SessionPlan,
+    ) -> Result<()> {
+        crate::game_tools::HostGameTools::discover().configure(
+            defaults,
+            overrides,
+            &mut plan.launch,
+        )
+    }
     fn switch_runner(&self, prefix: &Path, target: &str) -> Result<()> {
         let _lock = crate::prefix_lock::acquire(prefix)?;
         let parent = prefix
@@ -72,6 +114,12 @@ impl RuntimeService for LinuxRuntime {
         })?;
         if current == target {
             return Ok(());
+        }
+        if fs::symlink_metadata(parent.join(".session-active")).is_ok() {
+            return Err(CellarError::new(
+                "recovery_required",
+                "Resolve the interrupted Wine session in Prefix diagnostics before switching runners",
+            ));
         }
         self.validate_managed(target)?;
         // A broken/missing current loader must not prevent switching back.
@@ -149,31 +197,22 @@ impl RuntimeService for LinuxRuntime {
                 })?,
         };
         let (_, server) = self.resolve_pair_unprobed(&chosen)?;
-        let spec = CommandSpec {
-            program: server,
-            args: vec!["-w".into()],
-            environment: BTreeMap::from([(
-                "WINEPREFIX".into(),
-                prefix
-                    .to_str()
-                    .ok_or_else(|| CellarError::new("invalid_prefix", "Prefix path must be UTF-8"))?
-                    .into(),
-            )]),
-            unset_environment: [
-                "WINELOADER",
-                "WINESERVER",
-                "WINEDLLPATH",
-                "WINEARCH",
-                "WINELOADERNOEXEC",
-                "LD_PRELOAD",
-                "LD_LIBRARY_PATH",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-            working_directory: Some(prefix.to_path_buf()),
-        };
-        crate::process_linux::preflight(&spec)
+        Self::check_server_stopped(prefix, server)
+    }
+    fn prefix_diagnostics(&self, prefix: &Path) -> Result<PrefixDiagnostics> {
+        crate::prefix_diagnostics::inspect(prefix)
+    }
+    fn verify_prefix_recovery(&self, prefix: &Path) -> Result<PrefixDiagnostics> {
+        crate::prefix_diagnostics::recover(prefix, |runtime, identity| {
+            let (_, server) = self.resolve_pair_unprobed(runtime)?;
+            if !identity.matches(&server)? {
+                return Err(CellarError::new(
+                    "recovery_required",
+                    "Recorded wineserver identity no longer matches the selected runtime",
+                ));
+            }
+            Self::check_server_stopped(prefix, server)
+        })
     }
 
     fn plan(&self, request: &LaunchRequest, prefix: PathBuf) -> Result<SessionPlan> {
@@ -340,6 +379,7 @@ impl LinuxRuntime {
             windows_probe: probe,
             dxvk: None,
             vkd3d: None,
+            nvapi: None,
             init: Some(init),
             launch: build(wine.clone(), arguments, cwd),
             wait: build(server.clone(), vec!["-w".into()], Some(prefix.clone())),
@@ -539,11 +579,11 @@ pub fn services(root: PathBuf) -> Services {
             root.clone(),
             std::sync::Arc::new(LinuxRuntime { root: root.clone() }),
         )),
-        storage: Box::new(JsonStorage::new(root)),
+        storage: Box::new(JsonStorage::new(root.clone())),
         display: Box::new(LinuxDisplay),
         input: Box::new(DeferredInput),
         audio: Box::new(DeferredAudio),
-        process: Box::new(LinuxProcesses::default()),
+        process: Box::new(LinuxProcesses::new(root)),
         lifecycle: Box::new(DeferredLifecycle),
         host: Box::new(LinuxHost),
     }

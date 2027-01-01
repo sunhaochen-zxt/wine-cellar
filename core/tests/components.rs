@@ -27,12 +27,13 @@ fn manifest(id: &str, version: &str, path: &Path, format: ArchiveFormat) -> Comp
         kind: ComponentKind::Other,
         provider: "Test fixture".into(),
         license: "GPL-3.0-only".into(),
-        source_url: "https://example.com/source".into(),
+        source_url: Some("https://example.com/source".into()),
         dependencies: vec![],
         conflicts: vec![],
         capabilities: vec![],
         artifact: Artifact {
-            url: "https://example.com/component.tar.gz".into(),
+            source: ArtifactSource::Https,
+            url: Some("https://example.com/component.tar.gz".into()),
             sha256: format!("{:x}", Sha256::digest(&bytes)),
             size_bytes: Some(bytes.len() as u64),
             format,
@@ -123,6 +124,27 @@ fn wait(manager: &ComponentManager, id: &str) -> InstallTask {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+// Parallel fixture subprocesses may inherit a CLOEXEC flock briefly between
+// fork and exec. Retry only the fail-closed busy reply when this test owns a
+// known quiescent fixture. Intentional active-prefix blocking is still tested
+// directly over IPC; no reference or other failure is retried.
+fn remove_when_quiescent(
+    manager: &ComponentManager,
+    key: &ComponentKey,
+) -> wine_cellar_core::domain::Result<ComponentRemoval> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let result = manager.remove(key);
+        if !result
+            .as_ref()
+            .is_err_and(|err| err.code == "component_busy")
+            || Instant::now() >= deadline
+        {
+            return result;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
 fn install(manager: &ComponentManager, manifest: &ComponentManifest, path: &Path) -> InstallTask {
     let task = manager
         .install(InstallRequest {
@@ -211,7 +233,7 @@ fn checksum_size_and_unsafe_manifest_reject() {
     assert!(manager.register(unsafe_key).is_err());
     let mut unsafe_url = bad.clone();
     unsafe_url.key.id = "unsafe".into();
-    unsafe_url.artifact.url = "file:///etc/passwd".into();
+    unsafe_url.artifact.url = Some("file:///etc/passwd".into());
     assert!(manager.register(unsafe_url).is_err());
     let mut invalid_arch = bad.clone();
     invalid_arch.key.id = "other".into();
@@ -552,6 +574,76 @@ fn runner_versions_verified_and_tampering_detected() {
     assert!(manager.resolve_runner(&runtimes[1].id).is_ok());
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+fn provider_generic_runner_profile_catalog_and_missing_wow64_rejected() {
+    use wine_cellar_core::runner_integrity::{RunnerProfile, runtime_id};
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = ComponentManager::new(tmp.path().join("data"));
+    let entries = manager.catalog().unwrap();
+    let mut ids = std::collections::HashSet::new();
+    for (brand, version) in [
+        ("kron4ek-wine", "10.0"),
+        ("kron4ek-wine", "11.0"),
+        ("kron4ek-wine-staging", "11.0"),
+        ("kron4ek-wine-staging-tkg", "11.0"),
+        ("bottles-caffe", "10.0"),
+        ("bottles-soda", "11.0-10"),
+    ] {
+        let entry = entries
+            .iter()
+            .find(|e| e.manifest.key.id == brand && e.manifest.key.version == version)
+            .unwrap();
+        assert!(entry.host_compatible);
+        assert!(!entry.installed);
+        assert_eq!(
+            RunnerProfile::for_manifest(&entry.manifest),
+            Some(if brand == "bottles-soda" {
+                RunnerProfile::LinuxX86_64GlibcMultilib
+            } else {
+                RunnerProfile::LinuxX86_64GlibcWow64
+            })
+        );
+        assert!(ids.insert(runtime_id(&entry.manifest).unwrap()));
+    }
+    // A generic, otherwise valid Wine layout that contains only 64-bit DLLs
+    // must not be installed under the WoW64 ABI, regardless of brand.
+    let root = tmp.path().join("tree");
+    fs::create_dir_all(root.join("bin")).unwrap();
+    for name in ["wine", "wineserver"] {
+        fs::copy("/bin/true", root.join("bin").join(name)).unwrap();
+    }
+    for dir in ["x86_64-unix", "x86_64-windows"] {
+        fs::create_dir_all(root.join("lib/wine").join(dir)).unwrap();
+        fs::write(root.join("lib/wine").join(dir).join("fixture"), b"64-only").unwrap();
+    }
+    let archive = tmp.path().join("64only.tar");
+    let mut b = tar::Builder::new(fs::File::create(&archive).unwrap());
+    b.append_dir_all("arbitrary-wine-brand", &root).unwrap();
+    b.finish().unwrap();
+    drop(b);
+    let mut manifest = manifest("unbranded-wine", "1", &archive, ArchiveFormat::Tar);
+    manifest.kind = ComponentKind::Runner;
+    manifest.key.abi = "glibc-wow64".into();
+    manager.register(manifest.clone()).unwrap();
+    let task = install(&manager, &manifest, &archive);
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert_eq!(task.error.unwrap().code, "invalid_runner_layout");
+    assert!(manager.managed_runtimes().unwrap().is_empty());
+    manifest.key.abi = "glibc-wine64".into();
+    assert_eq!(RunnerProfile::for_manifest(&manifest), None);
+    manager.register(manifest.clone()).unwrap();
+    assert!(
+        !manager
+            .catalog()
+            .unwrap()
+            .iter()
+            .find(|e| e.manifest.key == manifest.key)
+            .unwrap()
+            .host_compatible
+    );
+}
+
 #[test]
 fn vkd3d_zstandard_archive_checks_exact_pe_machines_and_integrity() {
     let tmp = tempfile::tempdir().unwrap();
@@ -702,7 +794,7 @@ fn removal_ipc_measures_actual_storage_retains_catalog_and_reinstalls() {
     assert!(!entry.installed);
     assert!(manager.storage().unwrap().is_empty());
     assert_eq!(
-        manager.remove(&m.key).unwrap_err().code,
+        remove_when_quiescent(&manager, &m.key).unwrap_err().code,
         "component_not_installed"
     );
     assert_eq!(
@@ -732,11 +824,11 @@ fn removal_refuses_installed_dependencies() {
         install(&manager, &parent, &archive).status,
         TaskStatus::Succeeded
     );
-    let blocked = manager.remove(&dep.key).unwrap_err();
+    let blocked = remove_when_quiescent(&manager, &dep.key).unwrap_err();
     assert_eq!(blocked.code, "component_in_use");
     assert!(blocked.message.contains(&parent.name));
-    manager.remove(&parent.key).unwrap();
-    manager.remove(&dep.key).unwrap();
+    remove_when_quiescent(&manager, &parent.key).unwrap();
+    remove_when_quiescent(&manager, &dep.key).unwrap();
     assert!(manager.storage().unwrap().is_empty());
 }
 
@@ -768,7 +860,7 @@ fn removal_protects_desired_applied_transaction_snapshot_and_active_prefix() {
         .unwrap();
     let prefix = storage.prefix(&env.id).unwrap();
     let parent = prefix.parent().unwrap();
-    let desired = manager.remove(&m.key).unwrap_err();
+    let desired = remove_when_quiescent(&manager, &m.key).unwrap_err();
     assert_eq!(desired.code, "component_in_use");
     assert!(desired.message.contains("Office removal fixture"));
     storage.set_dxvk(&env.id, None).unwrap();
@@ -778,7 +870,7 @@ fn removal_protects_desired_applied_transaction_snapshot_and_active_prefix() {
     dxvk_activation::apply(&prefix, Some(&bundle)).unwrap();
     let state = parent.join(".dxvk/state.json");
     let active_state = fs::read(&state).unwrap();
-    let applied = manager.remove(&m.key).unwrap_err();
+    let applied = remove_when_quiescent(&manager, &m.key).unwrap_err();
     assert_eq!(applied.code, "component_in_use");
     assert!(applied.message.contains("applied"));
     dxvk_activation::apply(&prefix, None).unwrap();
@@ -799,13 +891,16 @@ fn removal_protects_desired_applied_transaction_snapshot_and_active_prefix() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(manager.remove(&m.key).unwrap_err().code, "component_in_use");
+    assert_eq!(
+        remove_when_quiescent(&manager, &m.key).unwrap_err().code,
+        "component_in_use"
+    );
     fs::remove_dir_all(txn).unwrap();
 
     let originals = parent.join(".dxvk/originals");
     fs::create_dir(&originals).unwrap();
     assert_eq!(
-        manager.remove(&m.key).unwrap_err().code,
+        remove_when_quiescent(&manager, &m.key).unwrap_err().code,
         "component_reference_unknown"
     );
     fs::remove_dir(originals).unwrap();
@@ -824,6 +919,7 @@ fn removal_protects_desired_applied_transaction_snapshot_and_active_prefix() {
         managed_runtime_id: None,
         dxvk: None,
         vkd3d: None,
+        nvapi: None,
         tree_sha256: "0".repeat(64),
         logical_bytes: 0,
         objects: 0,
@@ -834,7 +930,7 @@ fn removal_protects_desired_applied_transaction_snapshot_and_active_prefix() {
         serde_json::to_vec(&snapshot).unwrap(),
     )
     .unwrap();
-    let blocked = manager.remove(&m.key).unwrap_err();
+    let blocked = remove_when_quiescent(&manager, &m.key).unwrap_err();
     assert_eq!(blocked.code, "component_in_use");
     assert!(blocked.message.contains("Recovery fixture"));
     // Even if applied state is gone, the snapshot's desired lock protects it.
@@ -848,7 +944,10 @@ fn removal_protects_desired_applied_transaction_snapshot_and_active_prefix() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(manager.remove(&m.key).unwrap_err().code, "component_in_use");
+    assert_eq!(
+        remove_when_quiescent(&manager, &m.key).unwrap_err().code,
+        "component_in_use"
+    );
     // Delete only our disposable fixture record; production code never
     // deletes snapshots during component removal.
     fs::remove_dir_all(record).unwrap();
@@ -859,7 +958,7 @@ fn removal_protects_desired_applied_transaction_snapshot_and_active_prefix() {
     drop(lock);
     assert!(Path::new(&installed.payload_path).exists());
     fs::write(prefix.join("user-marker"), b"must stay").unwrap();
-    manager.remove(&m.key).unwrap();
+    remove_when_quiescent(&manager, &m.key).unwrap();
     assert_eq!(fs::read(prefix.join("user-marker")).unwrap(), b"must stay");
 }
 
@@ -913,7 +1012,7 @@ fn removal_refuses_live_managed_runner_and_snapshot_binding() {
     let env = storage.create("Bound fixture", Template::Custom).unwrap();
     let prefix = storage.prefix(&env.id).unwrap();
     runner_binding::bind(&prefix, &old_id).unwrap();
-    let blocked = manager.remove(&old.key).unwrap_err();
+    let blocked = remove_when_quiescent(&manager, &old.key).unwrap_err();
     assert_eq!(blocked.code, "component_in_use");
     assert!(blocked.message.contains("Bound fixture"));
     // Emulate explicit switching to the other installed runner; a snapshot
@@ -939,6 +1038,7 @@ fn removal_refuses_live_managed_runner_and_snapshot_binding() {
             managed_runtime_id: Some(old_id.clone()),
             dxvk: None,
             vkd3d: None,
+            nvapi: None,
             tree_sha256: "0".repeat(64),
             logical_bytes: 0,
             objects: 0,
@@ -948,15 +1048,315 @@ fn removal_refuses_live_managed_runner_and_snapshot_binding() {
     )
     .unwrap();
     assert_eq!(
-        manager.remove(&old.key).unwrap_err().code,
+        remove_when_quiescent(&manager, &old.key).unwrap_err().code,
         "component_in_use"
     );
     fs::remove_dir_all(record).unwrap();
-    manager.remove(&old.key).unwrap();
+    remove_when_quiescent(&manager, &old.key).unwrap();
     assert!(manager.resolve_runner(&old_id).is_err());
     assert!(manager.resolve_runner(&new_id).is_ok());
     assert_eq!(
-        manager.remove(&new.key).unwrap_err().code,
+        remove_when_quiescent(&manager, &new.key).unwrap_err().code,
         "component_in_use"
     );
+}
+
+fn nvapi_fixture(path: &Path, wrong_arch: bool) {
+    let mut tar = tar::Builder::new(fs::File::create(path).unwrap());
+    for (name, machine) in [
+        ("x64/nvapi64.dll", 0x8664u16),
+        ("x64/nvofapi64.dll", 0x8664),
+        ("x32/nvapi.dll", if wrong_arch { 0x8664 } else { 0x014c }),
+        // Extra release architecture and non-selected files stay staged,
+        // never activated. Their PE types are not part of the x86/x64 index.
+        ("arm64x/nvapi64.dll", 0xaa64),
+    ] {
+        let mut bytes = vec![0u8; 128];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[60..64].copy_from_slice(&64u32.to_le_bytes());
+        bytes[64..68].copy_from_slice(b"PE\0\0");
+        bytes[68..70].copy_from_slice(&machine.to_le_bytes());
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o644);
+        header.set_size(bytes.len() as u64);
+        tar.append_data(&mut header, name, Cursor::new(bytes))
+            .unwrap();
+    }
+    tar.finish().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn nvapi_asymmetric_dlls_dependency_selection_restoration_and_removal() {
+    use wine_cellar_core::{
+        contracts::StorageService, domain::Template, dxvk_activation, storage::JsonStorage,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let nv_archive = tmp.path().join("nvapi.tar");
+    nvapi_fixture(&nv_archive, false);
+    let dx_archive = tmp.path().join("dxvk.tar");
+    dxvk_fixture(&dx_archive, false);
+    let manager = ComponentManager::new(data.clone());
+    let mut nv = manifest("nvapi-fixture", "0.9.3", &nv_archive, ArchiveFormat::Tar);
+    nv.kind = ComponentKind::Nvapi;
+    nv.key.abi = "windows-pe".into();
+    let mut dx = manifest("dxvk-fixture", "2.7.1", &dx_archive, ArchiveFormat::Tar);
+    dx.kind = ComponentKind::Dxvk;
+    dx.key.abi = "windows-pe".into();
+    manager.register(nv.clone()).unwrap();
+    manager.register(dx.clone()).unwrap();
+    assert_eq!(
+        install(&manager, &nv, &nv_archive).status,
+        TaskStatus::Succeeded
+    );
+    assert_eq!(
+        install(&manager, &dx, &dx_archive).status,
+        TaskStatus::Succeeded
+    );
+    let nv_bundle = manager.resolve_nvapi(&nv.key).unwrap();
+    assert_eq!(nv_bundle.files.len(), 3);
+    assert_eq!(
+        nv_bundle
+            .files
+            .iter()
+            .map(|f| f.relative.as_str())
+            .collect::<Vec<_>>(),
+        ["x64/nvapi64.dll", "x64/nvofapi64.dll", "x32/nvapi.dll"]
+    );
+    let dx_bundle = manager.resolve_dxvk(&dx.key).unwrap();
+    let storage = JsonStorage::new(data.clone());
+    let env = storage.create("NVAPI", Template::Gaming).unwrap();
+    assert_eq!(
+        storage
+            .set_nvapi(&env.id, Some(nv_bundle.locked.clone()))
+            .unwrap_err()
+            .code,
+        "graphics_dependency"
+    );
+    let selection = removal_ipc(
+        &data,
+        "select_graphics_stack",
+        serde_json::json!({
+            "environment_id":env.id, "dxvk_key":dx.key, "vkd3d_key":null, "nvapi_key":nv.key
+        }),
+    );
+    assert_eq!(selection["status"], "ok", "{selection}");
+    assert_eq!(
+        selection["result"]["nvapi"]["key"],
+        serde_json::json!(nv.key)
+    );
+    assert_eq!(
+        storage.set_dxvk(&env.id, None).unwrap_err().code,
+        "graphics_dependency"
+    );
+    let prefix = storage.prefix(&env.id).unwrap();
+    let win64 = prefix.join("drive_c/windows/system32");
+    let win32 = prefix.join("drive_c/windows/syswow64");
+    fs::create_dir_all(&win64).unwrap();
+    fs::create_dir_all(&win32).unwrap();
+    fs::write(win64.join("nvapi64.dll"), b"original").unwrap();
+    std::os::unix::fs::symlink("../original-nvapi.dll", win32.join("nvapi.dll")).unwrap();
+    dxvk_activation::apply(&prefix, Some(&dx_bundle)).unwrap();
+    dxvk_activation::apply_nvapi(&prefix, Some(&nv_bundle)).unwrap();
+    for (target, file) in [
+        win64.join("nvapi64.dll"),
+        win64.join("nvofapi64.dll"),
+        win32.join("nvapi.dll"),
+    ]
+    .into_iter()
+    .zip(&nv_bundle.files)
+    {
+        assert_eq!(
+            wine_cellar_core::dxvk_integrity::hash_file(&target).unwrap(),
+            file.sha256
+        );
+    }
+    assert!(!win64.join("nvapi.dll").exists());
+    assert!(!win32.join("nvapi64.dll").exists());
+    assert_eq!(
+        remove_when_quiescent(&manager, &nv.key).unwrap_err().code,
+        "component_in_use"
+    );
+    let cleared = removal_ipc(
+        &data,
+        "select_nvapi",
+        serde_json::json!({"environment_id":env.id,"key":null}),
+    );
+    assert_eq!(cleared["status"], "ok", "{cleared}");
+    assert!(cleared["result"].get("nvapi").is_none());
+    assert_eq!(
+        remove_when_quiescent(&manager, &nv.key).unwrap_err().code,
+        "component_in_use"
+    );
+    dxvk_activation::apply_nvapi(&prefix, None).unwrap();
+    assert_eq!(fs::read(win64.join("nvapi64.dll")).unwrap(), b"original");
+    assert_eq!(
+        fs::read_link(win32.join("nvapi.dll")).unwrap(),
+        Path::new("../original-nvapi.dll")
+    );
+    assert!(!win64.join("nvofapi64.dll").exists());
+    assert!(win64.join("dxgi.dll").exists()); // DXVK unaffected
+    remove_when_quiescent(&manager, &nv.key).unwrap();
+    nvapi_fixture(&nv_archive, true);
+    let mut wrong = manifest("nvapi-fixture", "wrong", &nv_archive, ArchiveFormat::Tar);
+    wrong.kind = ComponentKind::Nvapi;
+    wrong.key.abi = "windows-pe".into();
+    manager.register(wrong.clone()).unwrap();
+    assert_eq!(
+        install(&manager, &wrong, &nv_archive).status,
+        TaskStatus::Failed
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "set WINE_CELLAR_TEST_NVAPI_ARCHIVE to the pinned upstream 0.9.3 tar.gz"]
+fn actual_pinned_nvapi_release_stages_exact_three_dlls_and_restores() {
+    use wine_cellar_core::dxvk_activation;
+    let archive = std::path::PathBuf::from(
+        std::env::var_os("WINE_CELLAR_TEST_NVAPI_ARCHIVE").expect("pinned release archive"),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = ComponentManager::new(tmp.path().join("data"));
+    let nv = manager
+        .catalog()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.manifest.key.id == "dxvk-nvapi" && e.manifest.key.version == "0.9.3")
+        .unwrap()
+        .manifest;
+    let task = install(&manager, &nv, &archive);
+    assert_eq!(task.status, TaskStatus::Succeeded, "{task:?}");
+    let bundle = manager.resolve_nvapi(&nv.key).unwrap();
+    assert_eq!(bundle.files.len(), 3);
+    let prefix = tmp.path().join("env/prefix");
+    let win64 = prefix.join("drive_c/windows/system32");
+    let win32 = prefix.join("drive_c/windows/syswow64");
+    fs::create_dir_all(&win64).unwrap();
+    fs::create_dir_all(&win32).unwrap();
+    fs::write(win64.join("nvapi64.dll"), b"builtin fixture").unwrap();
+    dxvk_activation::apply_nvapi(&prefix, Some(&bundle)).unwrap();
+    for (target, file) in [
+        win64.join("nvapi64.dll"),
+        win64.join("nvofapi64.dll"),
+        win32.join("nvapi.dll"),
+    ]
+    .into_iter()
+    .zip(&bundle.files)
+    {
+        assert_eq!(
+            wine_cellar_core::dxvk_integrity::hash_file(&target).unwrap(),
+            file.sha256
+        );
+    }
+    dxvk_activation::apply_nvapi(&prefix, None).unwrap();
+    assert_eq!(
+        fs::read(win64.join("nvapi64.dll")).unwrap(),
+        b"builtin fixture"
+    );
+    assert!(!win64.join("nvofapi64.dll").exists() && !win32.join("nvapi.dll").exists());
+    println!("PINNED_NVAPI_ARCHIVE_ACTIVATION_RESTORE_PASS");
+}
+
+#[test]
+fn explicit_environment_and_snapshot_deletion_release_component_references() {
+    use serde_json::json;
+    use wine_cellar_core::{
+        contracts::StorageService, domain::Template, snapshots::PrefixSnapshot,
+        storage::JsonStorage,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let archive = temp.path().join("graphics.tar");
+    dxvk_fixture(&archive, false);
+    let manager = ComponentManager::new(data.clone());
+    let mut m = manifest("delete-refs", "2.7.1", &archive, ArchiveFormat::Tar);
+    m.kind = ComponentKind::Dxvk;
+    m.key.abi = "windows-pe".into();
+    manager.register(m.clone()).unwrap();
+    let payload = install(&manager, &m, &archive)
+        .installed
+        .unwrap()
+        .payload_path;
+    let locked = manager.resolve_dxvk(&m.key).unwrap().locked;
+    let storage = JsonStorage::new(data.clone());
+    let env = storage
+        .create("Graphics reference", Template::Custom)
+        .unwrap();
+    storage.set_dxvk(&env.id, Some(locked.clone())).unwrap();
+    assert_eq!(
+        remove_when_quiescent(&manager, &m.key).unwrap_err().code,
+        "component_in_use"
+    );
+    let snapshot_env = storage
+        .create("Snapshot reference", Template::Custom)
+        .unwrap();
+    let record = data
+        .join("snapshots")
+        .join(&snapshot_env.id)
+        .join("snapshot-test");
+    fs::create_dir_all(record.join("data")).unwrap();
+    let snapshot = PrefixSnapshot {
+        schema_version: 1,
+        id: "snapshot-test".into(),
+        environment_id: snapshot_env.id.clone(),
+        name: "Reference snapshot".into(),
+        created_unix_ms: 1,
+        managed_runtime_id: None,
+        dxvk: Some(locked),
+        vkd3d: None,
+        nvapi: None,
+        tree_sha256: "0".repeat(64),
+        logical_bytes: 0,
+        objects: 0,
+        pending_recovery: false,
+    };
+    fs::write(
+        record.join("snapshot.json"),
+        serde_json::to_vec(&snapshot).unwrap(),
+    )
+    .unwrap();
+    let reply = removal_ipc(
+        &data,
+        "delete_environment",
+        json!({"environment_id":env.id,"confirmed_name":env.name}),
+    );
+    assert_eq!(reply["status"], "ok", "{reply}");
+    let error = remove_when_quiescent(&manager, &m.key).unwrap_err();
+    assert_eq!(error.code, "component_in_use");
+    assert!(error.message.contains("Reference snapshot"));
+    let reply = removal_ipc(
+        &data,
+        "delete_snapshot",
+        json!({"environment_id":snapshot_env.id,"snapshot_id":snapshot.id}),
+    );
+    assert_eq!(reply["status"], "ok", "{reply}");
+    assert!(!record.exists());
+
+    // Model an interrupted staging operation. The retained directory is
+    // not read or discarded without explicit recovery; component removal
+    // is refused even if the live catalog no longer selects the component.
+    let retained = data.join(".deletion-pending").join(&snapshot_env.id);
+    fs::create_dir_all(retained.join("data")).unwrap();
+    fs::write(retained.join("data/retained"), b"keep staged data").unwrap();
+    let prefix = removal_ipc(
+        &data,
+        "prefix_diagnostics",
+        json!({"environment_id":snapshot_env.id}),
+    );
+    assert_eq!(prefix["error"]["code"], "deletion_pending");
+    assert_eq!(
+        remove_when_quiescent(&manager, &m.key).unwrap_err().code,
+        "deletion_pending"
+    );
+    assert_eq!(
+        fs::read(retained.join("data/retained")).unwrap(),
+        b"keep staged data"
+    );
+    // Remove only the test's artificial interruption record.
+    fs::remove_dir_all(retained).unwrap();
+    remove_when_quiescent(&manager, &m.key).unwrap();
+    assert!(!Path::new(&payload).exists());
+    assert_eq!(storage.list().unwrap()[0].id, snapshot_env.id);
 }

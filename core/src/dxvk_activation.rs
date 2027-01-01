@@ -47,9 +47,9 @@ fn err(code: &str, msg: impl Into<String>) -> CellarError {
 fn layer_targets(prefix: &Path, layer: GraphicsLayer) -> Result<Vec<PathBuf>> {
     let mut result = Vec::new();
     let root = prefix.canonicalize()?;
-    for arch in ["system32", "syswow64"] {
+    for spec in layer.layout() {
         let mut parent = root.clone();
-        for part in ["drive_c", "windows", arch] {
+        for part in ["drive_c", "windows", spec.target_dir] {
             parent.push(part);
             let meta = fs::symlink_metadata(&parent).map_err(|_| {
                 err(
@@ -64,7 +64,7 @@ fn layer_targets(prefix: &Path, layer: GraphicsLayer) -> Result<Vec<PathBuf>> {
                 ));
             }
         }
-        for dll in layer.dlls() {
+        for dll in spec.dlls {
             result.push(parent.join(dll));
         }
     }
@@ -104,6 +104,9 @@ pub fn needed(prefix: &Path, bundle: Option<&DxvkBundle>) -> bool {
 }
 pub fn vkd3d_needed(prefix: &Path, bundle: Option<&DxvkBundle>) -> bool {
     layer_needed(prefix, bundle, GraphicsLayer::Vkd3d)
+}
+pub fn nvapi_needed(prefix: &Path, bundle: Option<&DxvkBundle>) -> bool {
+    layer_needed(prefix, bundle, GraphicsLayer::Nvapi)
 }
 #[cfg(test)]
 fn targets(prefix: &Path) -> Result<Vec<PathBuf>> {
@@ -173,7 +176,7 @@ pub(crate) fn references_component(
             .as_ref()
             .is_some_and(|active| &active.locked.key == key)
     };
-    for layer in [GraphicsLayer::Dxvk, GraphicsLayer::Vkd3d] {
+    for layer in GraphicsLayer::ALL {
         let dir = parent.join(layer.directory());
         match fs::symlink_metadata(&dir) {
             Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {}
@@ -186,7 +189,7 @@ pub(crate) fn references_component(
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e.into()),
         }
-        let count = layer.dlls().len() * 2;
+        let count = layer.file_count();
         let state = read_state_count(&dir, count)?;
         if references(&state) {
             return Ok(true);
@@ -554,6 +557,9 @@ pub fn apply(prefix: &Path, bundle: Option<&DxvkBundle>) -> Result<()> {
 }
 pub fn apply_vkd3d(prefix: &Path, bundle: Option<&DxvkBundle>) -> Result<()> {
     apply_layer(prefix, bundle, GraphicsLayer::Vkd3d)
+}
+pub fn apply_nvapi(prefix: &Path, bundle: Option<&DxvkBundle>) -> Result<()> {
+    apply_layer(prefix, bundle, GraphicsLayer::Nvapi)
 }
 fn apply_layer(prefix: &Path, bundle: Option<&DxvkBundle>, layer: GraphicsLayer) -> Result<()> {
     if !layer_needed(prefix, bundle, layer) {

@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "key": {
+    "id": "dxvk-nvapi",
+    "version": "0.9.3",
+    "os": "linux",
+    "arch": "x86_64",
+    "abi": "windows-pe"
+  },
+  "name": "DXVK-NVAPI 0.9.3",
+  "kind": "nvapi",
+  "provider": "jp7677/dxvk-nvapi",
+  "license": "MIT",
+  "source_url": "https://github.com/jp7677/dxvk-nvapi/releases/tag/v0.9.3",
+  "dependencies": [],
+  "conflicts": [],
+  "capabilities": ["nvapi", "nvofapi"],
+  "artifact": {
+    "url": "https://github.com/jp7677/dxvk-nvapi/releases/download/v0.9.3/dxvk-nvapi-v0.9.3.tar.gz",
+    "sha256": "284033c38e463ba31d40466d650d0c411df6f64bbf8ed3d19c9ca0cadf31dfd3",
+    "size_bytes": 6547960,
+    "format": "tar_gz"
+  }
+}

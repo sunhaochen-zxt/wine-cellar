@@ -18,6 +18,7 @@ class CellarEnvironment {
     this.template, {
     this.dxvk,
     this.vkd3d,
+    this.nvapi,
     this.managedRuntimeId,
     this.launchSettings = const LaunchSettings(),
     this.sync = SyncPreference.runnerDefault,
@@ -27,6 +28,7 @@ class CellarEnvironment {
   final EnvironmentTemplate template;
   final LockedDxvk? dxvk;
   final LockedDxvk? vkd3d;
+  final LockedDxvk? nvapi;
   final String? managedRuntimeId;
   final LaunchSettings launchSettings;
   final SyncPreference sync;
@@ -43,6 +45,9 @@ class CellarEnvironment {
         sync: SyncPreference.fromWire(
           json['sync'] as String? ?? 'runner_default',
         ),
+        nvapi: json['nvapi'] == null
+            ? null
+            : LockedDxvk.fromJson(json['nvapi'] as Map<String, dynamic>),
         vkd3d: json['vkd3d'] == null
             ? null
             : LockedDxvk.fromJson(json['vkd3d'] as Map<String, dynamic>),
@@ -106,9 +111,43 @@ enum SessionStatus {
   running,
   stopping,
   exited,
-  failed;
+  failed,
+  interrupted;
 
-  bool get terminal => this == exited || this == failed;
+  bool get terminal => this == exited || this == failed || this == interrupted;
+}
+
+enum PrefixStatus {
+  untracked('untracked', 'Not leased by a manager'),
+  leased('leased', 'Prefix lease held'),
+  recoveryRequired('recovery_required', 'Interrupted session marker'),
+  unknown('unknown', 'Cannot verify prefix state');
+
+  const PrefixStatus(this.wire, this.label);
+  final String wire;
+  final String label;
+  static PrefixStatus fromWire(String wire) =>
+      values.firstWhere((value) => value.wire == wire);
+}
+
+class PrefixDiagnostics {
+  const PrefixDiagnostics(
+    this.status,
+    this.detail, {
+    this.recordedRuntimeId,
+    this.canVerifyRecovery = false,
+  });
+  final PrefixStatus status;
+  final String detail;
+  final String? recordedRuntimeId;
+  final bool canVerifyRecovery;
+  factory PrefixDiagnostics.fromJson(Map<String, dynamic> json) =>
+      PrefixDiagnostics(
+        PrefixStatus.fromWire(json['status'] as String),
+        json['detail'] as String,
+        recordedRuntimeId: json['recorded_runtime_id'] as String?,
+        canVerifyRecovery: json['can_verify_recovery'] as bool,
+      );
 }
 
 enum StopMode { graceful, force }
@@ -160,11 +199,14 @@ class LaunchSettings {
     this.environment = const {},
     this.dllOverrides = const {},
     this.gpu,
+    this.mangohud,
+    this.gamemode,
   });
   final String? workingDirectory;
   final Map<String, String?> environment;
   final Map<String, DllMode?> dllOverrides;
   final GpuPreference? gpu;
+  final bool? mangohud, gamemode;
   factory LaunchSettings.fromJson(Map<String, dynamic> json) => LaunchSettings(
     workingDirectory: json['working_directory'] as String?,
     environment: (json['environment'] as Map<String, dynamic>? ?? {})
@@ -178,6 +220,8 @@ class LaunchSettings {
     gpu: json['gpu'] == null
         ? null
         : GpuPreference.fromWire(json['gpu'] as String),
+    mangohud: json['mangohud'] as bool?,
+    gamemode: json['gamemode'] as bool?,
   );
   Map<String, dynamic> toJson() => {
     'working_directory': workingDirectory,
@@ -186,6 +230,8 @@ class LaunchSettings {
       (name, mode) => MapEntry(name, mode?.wire),
     ),
     'gpu': gpu?.wire,
+    'mangohud': mangohud,
+    'gamemode': gamemode,
   };
 }
 
@@ -316,6 +362,29 @@ class OwnedProcess {
     cpuMillis: json['cpu_millis'] as int?,
     rssBytes: json['rss_bytes'] as int?,
   );
+}
+
+/// Metadata edit intentionally excludes runtime, environment and overrides.
+class ApplicationEdit {
+  const ApplicationEdit({
+    required this.name,
+    required this.executable,
+    required this.arguments,
+    required this.display,
+    this.wineDebug,
+  });
+  final String name;
+  final String executable;
+  final List<String> arguments;
+  final DisplayPreference display;
+  final String? wineDebug;
+  Map<String, dynamic> toJson() => {
+    'name': name,
+    'executable': executable,
+    'arguments': arguments,
+    'display': display.name,
+    'wine_debug': wineDebug,
+  };
 }
 
 class CellarApplication {
@@ -459,11 +528,14 @@ class ComponentEntry {
     required this.hostCompatible,
     required this.installed,
     this.sizeBytes,
+    this.localOnly = false,
+    this.hostDependency,
   });
   final ComponentKey key;
-  final String name, kind, provider, license, sourceUrl, artifactUrl, sha256;
+  final String name, kind, provider, license, sha256;
+  final String? sourceUrl, artifactUrl, hostDependency;
   final int? sizeBytes;
-  final bool hostCompatible, installed;
+  final bool hostCompatible, installed, localOnly;
   factory ComponentEntry.fromJson(Map<String, dynamic> json) {
     final manifest = json['manifest'] as Map<String, dynamic>;
     final artifact = manifest['artifact'] as Map<String, dynamic>;
@@ -473,14 +545,32 @@ class ComponentEntry {
       kind: manifest['kind'] as String,
       provider: manifest['provider'] as String,
       license: manifest['license'] as String,
-      sourceUrl: manifest['source_url'] as String,
-      artifactUrl: artifact['url'] as String,
+      sourceUrl: manifest['source_url'] as String?,
+      artifactUrl: artifact['url'] as String?,
+      localOnly: artifact['source'] == 'local',
       sha256: artifact['sha256'] as String,
       sizeBytes: artifact['size_bytes'] as int?,
       hostCompatible: json['host_compatible'] as bool,
+      hostDependency: json['host_dependency'] as String?,
       installed: json['installed'] as bool,
     );
   }
+}
+
+class LocalRunnerRequest {
+  const LocalRunnerRequest({
+    required this.path,
+    required this.id,
+    required this.version,
+    required this.name,
+  });
+  final String path, id, version, name;
+  Map<String, dynamic> toJson() => {
+    'path': path,
+    'id': id,
+    'version': version,
+    'name': name,
+  };
 }
 
 /// Measured installed version directory, distinct from download size.
@@ -582,6 +672,7 @@ class PrefixSnapshot {
     this.managedRuntimeId,
     this.dxvk,
     this.vkd3d,
+    this.nvapi,
     this.pendingRecovery = false,
   });
   final String id, environmentId, name, treeSha256;
@@ -589,6 +680,7 @@ class PrefixSnapshot {
   final String? managedRuntimeId;
   final LockedDxvk? dxvk;
   final LockedDxvk? vkd3d;
+  final LockedDxvk? nvapi;
   final bool pendingRecovery;
   factory PrefixSnapshot.fromJson(Map<String, dynamic> json) => PrefixSnapshot(
     id: json['id'] as String,
@@ -598,6 +690,9 @@ class PrefixSnapshot {
     logicalBytes: json['logical_bytes'] as int,
     treeSha256: json['tree_sha256'] as String,
     managedRuntimeId: json['managed_runtime_id'] as String?,
+    nvapi: json['nvapi'] == null
+        ? null
+        : LockedDxvk.fromJson(json['nvapi'] as Map<String, dynamic>),
     vkd3d: json['vkd3d'] == null
         ? null
         : LockedDxvk.fromJson(json['vkd3d'] as Map<String, dynamic>),

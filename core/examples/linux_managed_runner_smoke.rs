@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Opt-in real Wine execution smoke. Install both official catalog runners
-//! first. Uses separate fresh prefixes and the actual built-in PE32/PE32+ cmd.
+//! Opt-in real Wine execution smoke. Install two selected official catalog
+//! runners first. Uses separate fresh prefixes and the actual PE32/PE32+ cmd.
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -95,22 +95,38 @@ impl Client {
 }
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    assert_eq!(
-        args.len(),
-        3,
-        "usage: linux_managed_runner_smoke CORE DATA_DIR"
+    assert!(
+        (3..=5).contains(&args.len()),
+        "usage: linux_managed_runner_smoke CORE DATA_DIR [RUNNER_ID_OR_NAME_1 [RUNNER_ID_OR_NAME_2]]"
     );
     let mut client = Client::new(&args[1], &args[2]);
     let available = client.ok("list_runtimes", Value::Null);
-    let runtimes = ["Wine 10.0 (WoW64)", "Wine 11.0 (WoW64)"].map(|name| {
-        available
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|r| r["name"] == name && r["id"].as_str().unwrap().starts_with("managed-"))
-            .unwrap()
-            .clone()
-    });
+    let selected: Vec<&str> = if args.len() >= 4 {
+        args[3..].iter().map(String::as_str).collect()
+    } else {
+        vec!["Wine 10.0 (WoW64)", "Wine 11.0 (WoW64)"]
+    };
+    let runtimes: Vec<_> = selected
+        .into_iter()
+        .map(|selector| {
+            available
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| {
+                    (r["name"] == selector || r["id"] == selector)
+                        && r["id"].as_str().unwrap().starts_with("managed-")
+                })
+                .unwrap()
+                .clone()
+        })
+        .collect();
+    if runtimes.len() == 2 {
+        assert_ne!(
+            runtimes[0]["id"], runtimes[1]["id"],
+            "Select two different managed runners"
+        );
+    }
     let mut bindings = Vec::new();
     for (index, runtime) in runtimes.iter().enumerate() {
         let executable = PathBuf::from(runtime["executable"].as_str().unwrap());
@@ -127,7 +143,7 @@ fn main() {
         );
         let env = client.ok(
             "create_environment",
-            json!({"name":format!("Managed runner smoke {index}"),"template":"custom"}),
+            json!({"name":format!("Managed runner smoke {}",runtime["name"].as_str().unwrap()),"template":"custom"}),
         );
         let id = &env["id"];
         let base = executable
@@ -150,10 +166,12 @@ fn main() {
             .join(id.as_str().unwrap())
             .join("prefix");
         let before = std::fs::read(prefix.join("system.reg")).unwrap();
-        let rejected = client.call("start_session", json!({"environment_id":id,"runtime_id":runtimes[1-index]["id"],
-            "executable":base.join("x86_64-windows/cmd.exe"),"arguments":["/c","echo","WRONG_RUNNER"]}));
-        assert_eq!(rejected["error"]["code"], "runner_locked", "{rejected}");
-        assert_eq!(before, std::fs::read(prefix.join("system.reg")).unwrap());
+        if runtimes.len() == 2 {
+            let rejected = client.call("start_session", json!({"environment_id":id,"runtime_id":runtimes[1-index]["id"],
+                "executable":base.join("x86_64-windows/cmd.exe"),"arguments":["/c","echo","WRONG_RUNNER"]}));
+            assert_eq!(rejected["error"]["code"], "runner_locked", "{rejected}");
+            assert_eq!(before, std::fs::read(prefix.join("system.reg")).unwrap());
+        }
         bindings.push((id.clone(), runtime["id"].clone()));
     }
     client.finish();

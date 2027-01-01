@@ -9,10 +9,14 @@ abstract interface class CellarClient {
     String name,
     EnvironmentTemplate template,
   );
+  Future<CellarEnvironment> renameEnvironment(String id, String name);
+  Future<CellarApplication> updateApplication(String id, ApplicationEdit edit);
   Future<List<RuntimeInfo>> listRuntimes();
   Future<CellarSession> startSession(LaunchRequest request);
   Future<CellarSession> launchTool(NativeToolRequest request);
   Future<List<CellarSession>> listSessions();
+  Future<PrefixDiagnostics> prefixDiagnostics(String environmentId);
+  Future<PrefixDiagnostics> verifyPrefixRecovery(String environmentId);
   Future<SessionLogs> sessionLogs(String id, {int after = 0});
   Future<CellarSession> stopSession(String id, StopMode mode);
   Future<CellarEnvironment> setLaunchSettings(
@@ -47,6 +51,16 @@ abstract interface class CellarClient {
     ComponentKey? dxvkKey,
     ComponentKey? vkd3dKey,
   );
+  Future<CellarEnvironment> selectNvapi(
+    String environmentId,
+    ComponentKey? key,
+  );
+  Future<CellarEnvironment> selectGraphicsStack(
+    String environmentId,
+    ComponentKey? dxvkKey,
+    ComponentKey? vkd3dKey,
+    ComponentKey? nvapiKey,
+  );
   Future<CellarEnvironment> switchRunner(
     String environmentId,
     String runtimeId,
@@ -55,6 +69,7 @@ abstract interface class CellarClient {
   Future<List<ComponentStorageEntry>> listComponentStorage();
   Future<ComponentRemoval> removeComponent(ComponentKey key);
   Future<void> importComponent(String manifestPath);
+  Future<ComponentTask> importLocalRunner(LocalRunnerRequest request);
   Future<ComponentTask> installComponent(
     ComponentKey key, {
     String? localArchive,
@@ -63,6 +78,8 @@ abstract interface class CellarClient {
   Future<ComponentTask> cancelInstall(String taskId);
   Future<List<PrefixSnapshot>> listSnapshots(String environmentId);
   Future<SnapshotTask> createSnapshot(String environmentId, String name);
+  Future<void> deleteEnvironment(String environmentId, String confirmedName);
+  Future<void> deleteSnapshot(String environmentId, String snapshotId);
   Future<SnapshotTask> restoreSnapshot(String environmentId, String snapshotId);
   Future<SnapshotTask> migrateRunner(String environmentId, String runtimeId);
   Future<List<SnapshotTask>> listSnapshotTasks();

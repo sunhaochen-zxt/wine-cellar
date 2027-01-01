@@ -7,12 +7,18 @@ import 'package:wine_cellar/main.dart';
 
 class MockCellar implements CellarClient {
   final environments = <CellarEnvironment>[];
+  bool diagnosticsAvailable = false;
   @override
-  Future<HostInfo> hello() async => const HostInfo('mock', 'test', [
-    Capability('runtime_discovery', true, 'Mock host capability'),
-    Capability('snapshots', true, 'Snapshot capability'),
-    Capability('portable_backups', true, 'Portable backup capability'),
-    Capability('runner_migration', true, 'Migration capability'),
+  Future<HostInfo> hello() async => HostInfo('mock', 'test', [
+    const Capability('runtime_discovery', true, 'Mock host capability'),
+    const Capability('snapshots', true, 'Snapshot capability'),
+    const Capability('managed_deletion', true, 'Managed deletion'),
+    const Capability('portable_backups', true, 'Portable backup capability'),
+    const Capability('runner_migration', true, 'Migration capability'),
+    const Capability('mangohud', true, 'MangoHud found'),
+    const Capability('gamemode', false, 'GameMode unavailable'),
+    if (diagnosticsAvailable)
+      const Capability('session_diagnostics', true, 'Diagnostics capability'),
   ]);
   @override
   Future<List<CellarEnvironment>> listEnvironments() async => [...environments];
@@ -28,6 +34,49 @@ class MockCellar implements CellarClient {
     );
     environments.add(env);
     return env;
+  }
+
+  @override
+  Future<CellarEnvironment> renameEnvironment(String id, String name) async {
+    final index = environments.indexWhere((e) => e.id == id);
+    final old = environments[index];
+    final updated = CellarEnvironment(
+      old.id,
+      name,
+      old.template,
+      dxvk: old.dxvk,
+      vkd3d: old.vkd3d,
+      nvapi: old.nvapi,
+      managedRuntimeId: old.managedRuntimeId,
+      launchSettings: old.launchSettings,
+      sync: old.sync,
+    );
+    environments[index] = updated;
+    return updated;
+  }
+
+  @override
+  Future<CellarApplication> updateApplication(
+    String id,
+    ApplicationEdit edit,
+  ) async {
+    final index = applications.indexWhere((a) => a.id == id);
+    final old = applications[index];
+    final updated = CellarApplication(
+      old.id,
+      edit.name,
+      LaunchRequest(
+        environmentId: old.launch.environmentId,
+        runtimeId: old.launch.runtimeId,
+        executable: edit.executable,
+        arguments: edit.arguments,
+        display: edit.display,
+        wineDebug: edit.wineDebug,
+        launchSettings: old.launch.launchSettings,
+      ),
+    );
+    applications[index] = updated;
+    return updated;
   }
 
   final runtimes = <RuntimeInfo>[
@@ -67,6 +116,21 @@ class MockCellar implements CellarClient {
   }
 
   @override
+  Future<PrefixDiagnostics> prefixDiagnostics(String environmentId) async =>
+      const PrefixDiagnostics(
+        PrefixStatus.recoveryRequired,
+        'A stale marker remains.',
+        recordedRuntimeId: 'wine',
+        canVerifyRecovery: true,
+      );
+  String? recoveredPrefix;
+  @override
+  Future<PrefixDiagnostics> verifyPrefixRecovery(String environmentId) async {
+    recoveredPrefix = environmentId;
+    return const PrefixDiagnostics(PrefixStatus.untracked, 'Verified idle.');
+  }
+
+  @override
   Future<SessionLogs> sessionLogs(String id, {int after = 0}) async =>
       const SessionLogs([
         SessionLogEntry(1, 'wine', 'stdout', 'Fixture output'),
@@ -88,6 +152,7 @@ class MockCellar implements CellarClient {
       old.template,
       dxvk: old.dxvk,
       vkd3d: old.vkd3d,
+      nvapi: old.nvapi,
       managedRuntimeId: old.managedRuntimeId,
       launchSettings: settings,
       sync: sync,
@@ -140,6 +205,25 @@ class MockCellar implements CellarClient {
   }
 
   @override
+  Future<void> deleteEnvironment(String id, String confirmedName) async {
+    final env = environments.singleWhere((e) => e.id == id);
+    if (env.name != confirmedName) throw StateError('Environment changed');
+    if (snapshots.any((s) => s.environmentId == id)) {
+      throw StateError('Delete internal snapshots individually first');
+    }
+    environments.removeWhere((e) => e.id == id);
+    applications.removeWhere((a) => a.launch.environmentId == id);
+  }
+
+  @override
+  Future<void> deleteSnapshot(String environmentId, String id) async {
+    snapshots.removeWhere(
+      (s) =>
+          s.id == id && s.environmentId == environmentId && !s.pendingRecovery,
+    );
+  }
+
+  @override
   Future<CellarSession> launchApplication(String id) =>
       startSession(applications.singleWhere((a) => a.id == id).launch);
   @override
@@ -166,6 +250,7 @@ class MockCellar implements CellarClient {
       old.template,
       dxvk: key == null ? null : LockedDxvk(key, '0' * 64),
       vkd3d: old.vkd3d,
+      nvapi: old.nvapi,
       managedRuntimeId: old.managedRuntimeId,
       launchSettings: old.launchSettings,
       sync: old.sync,
@@ -197,9 +282,40 @@ class MockCellar implements CellarClient {
       sync: old.sync,
       dxvk: dxvkKey == null ? null : LockedDxvk(dxvkKey, '0' * 64),
       vkd3d: vkKey == null ? null : LockedDxvk(vkKey, '1' * 64),
+      nvapi: old.nvapi,
     );
     environments[index] = env;
     return env;
+  }
+
+  @override
+  Future<CellarEnvironment> selectNvapi(String id, ComponentKey? key) async {
+    final old = environments.singleWhere((e) => e.id == id);
+    return selectGraphicsStack(id, old.dxvk?.key, old.vkd3d?.key, key);
+  }
+
+  @override
+  Future<CellarEnvironment> selectGraphicsStack(
+    String id,
+    ComponentKey? dxvk,
+    ComponentKey? vkd3d,
+    ComponentKey? nvapi,
+  ) async {
+    final i = environments.indexWhere((e) => e.id == id);
+    final old = environments[i];
+    final updated = CellarEnvironment(
+      old.id,
+      old.name,
+      old.template,
+      managedRuntimeId: old.managedRuntimeId,
+      launchSettings: old.launchSettings,
+      sync: old.sync,
+      dxvk: dxvk == null ? null : LockedDxvk(dxvk, '0' * 64),
+      vkd3d: vkd3d == null ? null : LockedDxvk(vkd3d, '1' * 64),
+      nvapi: nvapi == null ? null : LockedDxvk(nvapi, '2' * 64),
+    );
+    environments[i] = updated;
+    return updated;
   }
 
   @override
@@ -215,6 +331,7 @@ class MockCellar implements CellarClient {
       sync: old.sync,
       dxvk: old.dxvk,
       vkd3d: old.vkd3d,
+      nvapi: old.nvapi,
     );
     environments[index] = env;
     return env;
@@ -252,6 +369,7 @@ class MockCellar implements CellarClient {
       hostCompatible: c.hostCompatible,
       installed: false,
       sizeBytes: c.sizeBytes,
+      localOnly: c.localOnly,
     );
     removedKey = key;
     return ComponentRemoval(
@@ -284,11 +402,42 @@ class MockCellar implements CellarClient {
     );
   }
 
+  LocalRunnerRequest? importedLocalRunner;
+  String? selectedLocalArchive;
+  @override
+  Future<ComponentTask> importLocalRunner(LocalRunnerRequest request) async {
+    importedLocalRunner = request;
+    final key = ComponentKey(
+      request.id,
+      request.version,
+      'linux',
+      'x86_64',
+      'glibc-wow64',
+    );
+    components.add(
+      ComponentEntry(
+        key: key,
+        name: request.name,
+        kind: 'runner',
+        provider: 'Local archive',
+        license: 'Unspecified (local archive)',
+        sourceUrl: null,
+        artifactUrl: null,
+        sha256: '1' * 64,
+        hostCompatible: true,
+        installed: true,
+        localOnly: true,
+      ),
+    );
+    return installComponent(key, localArchive: request.path);
+  }
+
   @override
   Future<ComponentTask> installComponent(
     ComponentKey key, {
     String? localArchive,
   }) async {
+    selectedLocalArchive = localArchive;
     final task = ComponentTask(
       id: 'install-1',
       key: key,
@@ -379,6 +528,7 @@ class MockCellar implements CellarClient {
       managedRuntimeId: old.managedRuntimeId,
       dxvk: old.dxvk,
       vkd3d: old.vkd3d,
+      nvapi: old.nvapi,
     );
     snapshots.add(record);
     environments[index] = CellarEnvironment(
@@ -450,6 +600,121 @@ class MockCellar implements CellarClient {
 }
 
 void main() {
+  testWidgets(
+    'interrupted session history exposes only explicit idle recovery',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1400, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final mock = MockCellar()..diagnosticsAvailable = true;
+      final env = await mock.createEnvironment(
+        'Recovered',
+        EnvironmentTemplate.custom,
+      );
+      mock.sessions.add(
+        CellarSession(
+          id: 'interrupted-1',
+          environmentId: env.id,
+          runtimeId: 'wine',
+          executable: '/test/lost.exe',
+          state: SessionStatus.interrupted,
+        ),
+      );
+      await tester.pumpWidget(CellarApp(client: mock));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sessions'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('interrupted ·'), findsOneWidget);
+      expect(find.text('Force-stop environment'), findsNothing);
+      await tester.tap(find.text('Prefix diagnostics'));
+      await tester.pumpAndSettle();
+      expect(find.text('A stale marker remains.'), findsOneWidget);
+      expect(mock.recoveredPrefix, isNull);
+      await tester.tap(find.text('Verify idle and clear marker'));
+      await tester.pumpAndSettle();
+      expect(mock.recoveredPrefix, env.id);
+      expect(find.text('Verified idle.'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'optional game launch settings display host support and persist explicit selection',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1400, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final mock = MockCellar();
+      await mock.createEnvironment('Game', EnvironmentTemplate.gaming);
+      await tester.pumpWidget(CellarApp(client: mock));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Launch defaults'));
+      await tester.pumpAndSettle();
+      final hud = find.text('MangoHud');
+      await tester.ensureVisible(hud);
+      await tester.tap(hud);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Enable MangoHud').last);
+      await tester.pumpAndSettle();
+      final mode = find.text('GameMode');
+      await tester.ensureVisible(mode);
+      expect(find.textContaining('Not detected on host'), findsOneWidget);
+      await tester.tap(mode);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Disable GameMode').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save settings'));
+      await tester.pumpAndSettle();
+      final settings = mock.environments.single.launchSettings;
+      expect(settings.mangohud, isTrue);
+      expect(settings.gamemode, isFalse);
+      expect(LaunchSettings.fromJson(settings.toJson()).mangohud, isTrue);
+      expect(LaunchSettings.fromJson(settings.toJson()).gamemode, isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('imports local runner archive and hides download controls', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar();
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Components'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Import local Wine runner'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Absolute archive path'),
+      '/tmp/my-wine.tar.xz',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Display name'),
+      'Local Wine',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Component ID'),
+      'local-wine',
+    );
+    await tester.enterText(find.widgetWithText(TextField, 'Version'), '11.0');
+    await tester.tap(find.text('Import and verify'));
+    await tester.pumpAndSettle();
+    expect(mock.importedLocalRunner?.path, '/tmp/my-wine.tar.xz');
+    expect(mock.importedLocalRunner?.id, 'local-wine');
+    expect(find.text('Local archive only'), findsOneWidget);
+    expect(find.text('Reverify'), findsNothing);
+    expect(find.text('Download'), findsNothing);
+    await tester.tap(find.text('Reverify local archive'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '/tmp/same-wine.tar.xz');
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(mock.selectedLocalArchive, '/tmp/same-wine.tar.xz');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('portable backup import creates a separate environment', (
     tester,
   ) async {
@@ -812,6 +1077,44 @@ void main() {
     expect(mock.sessions.single.runtimeId, 'managed-b');
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('explicitly confirms snapshot and environment deletion', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar();
+    final office = await mock.createEnvironment(
+      'Office',
+      EnvironmentTemplate.application,
+    );
+    await mock.createEnvironment('Keep me', EnvironmentTemplate.custom);
+    await mock.createSnapshot(office.id, 'Before upgrade');
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Delete environment').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Permanently delete Office?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(mock.environments.length, 2);
+    await tester.tap(find.byTooltip('Snapshots').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Delete snapshot'));
+    await tester.pumpAndSettle();
+    expect(find.text('Permanently delete Before upgrade?'), findsOneWidget);
+    await tester.tap(find.text('Permanently delete snapshot'));
+    await tester.pumpAndSettle();
+    expect(mock.snapshots, isEmpty);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Delete environment').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Permanently delete environment'));
+    await tester.pumpAndSettle();
+    expect(mock.environments.single.name, 'Keep me');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('creates and confirms restoration of a prefix snapshot', (
     tester,
   ) async {
@@ -878,6 +1181,55 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('DXVK-NVAPI chooses compatible DXVK and disables atomically', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar();
+    await mock.createEnvironment('NVIDIA test', EnvironmentTemplate.gaming);
+    ComponentEntry component(
+      String id,
+      String version,
+      String kind,
+      String name,
+    ) => ComponentEntry(
+      key: ComponentKey(id, version, 'linux', 'x86_64', 'windows-pe'),
+      name: name,
+      kind: kind,
+      provider: 'Fixture',
+      license: 'MIT',
+      sourceUrl: 'https://example.com',
+      artifactUrl: 'https://example.com',
+      sha256: 'a' * 64,
+      hostCompatible: true,
+      installed: true,
+    );
+    mock.components.addAll([
+      component('dxvk', '3.1', 'dxvk', 'DXVK 3.1'),
+      component('dxvk-nvapi', '0.9.3', 'nvapi', 'DXVK-NVAPI 0.9.3'),
+    ]);
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Graphics'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('DXVK-NVAPI settings (disabled)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('DXVK-NVAPI 0.9.3 + DXVK 3.1'));
+    await tester.pumpAndSettle();
+    expect(mock.environments.single.dxvk?.key.version, '3.1');
+    expect(mock.environments.single.nvapi?.key.version, '0.9.3');
+    expect(mock.snapshotTasks, isEmpty);
+    await tester.tap(find.byTooltip('Graphics'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Wine builtin (disable DXVK-NVAPI too)'));
+    await tester.pumpAndSettle();
+    expect(mock.environments.single.dxvk, isNull);
+    expect(mock.environments.single.nvapi, isNull);
+    expect(mock.snapshotTasks, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('VKD3D selects its installed DXVK dependency without snapshots', (
     tester,
   ) async {
@@ -962,6 +1314,83 @@ void main() {
       await tester.pumpAndSettle();
       expect(mock.environments.single.managedRuntimeId, 'managed-b');
       expect(mock.snapshots, isEmpty);
+      expect(mock.snapshotTasks, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+  testWidgets(
+    'renames environment and edits shortcut without changing bindings or overrides',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1450, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final mock = MockCellar();
+      final env = await mock.createEnvironment(
+        'Original environment',
+        EnvironmentTemplate.custom,
+      );
+      final app = await mock.registerApplication(
+        'Original shortcut',
+        LaunchRequest(
+          environmentId: env.id,
+          runtimeId: 'wine',
+          executable: '/old.exe',
+          arguments: const ['', 'line\nbreak', 'literal ; arg'],
+          launchSettings: const LaunchSettings(mangohud: false),
+        ),
+      );
+      await tester.pumpWidget(CellarApp(client: mock));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Rename environment'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Environment name'),
+        'Renamed environment',
+      );
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(mock.environments.single.id, env.id);
+      expect(find.text('Renamed environment'), findsOneWidget);
+      await tester.tap(find.text('Library'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Edit shortcut'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Shortcut name'),
+        'Edited shortcut',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Absolute EXE path'),
+        '/new.exe',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'WINEDEBUG (optional)'),
+        '+seh',
+      );
+      await tester.ensureVisible(find.text('Add argument'));
+      await tester.tap(find.text('Add argument'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.widgetWithText(TextFormField, 'Argument 4'),
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Argument 4'),
+        ' spaced ',
+      );
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(mock.applications.single.id, app.id);
+      expect(mock.applications.single.launch.environmentId, env.id);
+      expect(mock.applications.single.launch.runtimeId, 'wine');
+      expect(mock.applications.single.launch.launchSettings.mangohud, false);
+      expect(mock.applications.single.launch.arguments, [
+        '',
+        'line\nbreak',
+        'literal ; arg',
+        ' spaced ',
+      ]);
+      expect(mock.applications.single.launch.wineDebug, '+seh');
+      expect(find.text('Edited shortcut'), findsOneWidget);
+      expect(find.text('/new.exe'), findsOneWidget);
       expect(mock.snapshotTasks, isEmpty);
       await tester.pumpWidget(const SizedBox.shrink());
     },

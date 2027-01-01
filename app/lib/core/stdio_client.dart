@@ -137,6 +137,8 @@ class StdioCellarClient implements CellarClient {
                 : method == 'list_component_storage' ||
                       method == 'remove_component'
                 ? 120
+                : method == 'delete_environment' || method == 'delete_snapshot'
+                ? 300
                 : method == 'switch_runner'
                 ? 90
                 : 10,
@@ -169,6 +171,24 @@ class StdioCellarClient implements CellarClient {
   );
 
   @override
+  Future<CellarEnvironment> renameEnvironment(String id, String name) async =>
+      CellarEnvironment.fromJson(
+        await _call('rename_environment', {'environment_id': id, 'name': name})
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<CellarApplication> updateApplication(
+    String id,
+    ApplicationEdit edit,
+  ) async => CellarApplication.fromJson(
+    await _call('update_application', {
+      'application_id': id,
+      'edit': edit.toJson(),
+    }) as Map<String, dynamic>,
+  );
+
+  @override
   Future<List<RuntimeInfo>> listRuntimes() async =>
       (await _call('list_runtimes') as List)
           .map((e) => RuntimeInfo.fromJson(e as Map<String, dynamic>))
@@ -191,6 +211,20 @@ class StdioCellarClient implements CellarClient {
       (await _call('list_sessions') as List)
           .map((e) => CellarSession.fromJson(e as Map<String, dynamic>))
           .toList(growable: false);
+
+  @override
+  Future<PrefixDiagnostics> prefixDiagnostics(String environmentId) async =>
+      PrefixDiagnostics.fromJson(
+        await _call('prefix_diagnostics', {'environment_id': environmentId})
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<PrefixDiagnostics> verifyPrefixRecovery(String environmentId) async =>
+      PrefixDiagnostics.fromJson(
+        await _call('verify_prefix_recovery', {'environment_id': environmentId})
+            as Map<String, dynamic>,
+      );
 
   @override
   Future<SessionLogs> sessionLogs(String id, {int after = 0}) async =>
@@ -307,6 +341,32 @@ class StdioCellarClient implements CellarClient {
     }) as Map<String, dynamic>,
   );
   @override
+  Future<CellarEnvironment> selectNvapi(
+    String environmentId,
+    ComponentKey? key,
+  ) async => CellarEnvironment.fromJson(
+    await _call('select_nvapi', {
+      'environment_id': environmentId,
+      'key': key?.toJson(),
+    }) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<CellarEnvironment> selectGraphicsStack(
+    String environmentId,
+    ComponentKey? dxvkKey,
+    ComponentKey? vkd3dKey,
+    ComponentKey? nvapiKey,
+  ) async => CellarEnvironment.fromJson(
+    await _call('select_graphics_stack', {
+      'environment_id': environmentId,
+      'dxvk_key': dxvkKey?.toJson(),
+      'vkd3d_key': vkd3dKey?.toJson(),
+      'nvapi_key': nvapiKey?.toJson(),
+    }) as Map<String, dynamic>,
+  );
+
+  @override
   Future<CellarEnvironment> switchRunner(
     String environmentId,
     String runtimeId,
@@ -332,6 +392,25 @@ class StdioCellarClient implements CellarClient {
       'name': name,
     }) as Map<String, dynamic>,
   );
+  @override
+  Future<void> deleteEnvironment(
+    String environmentId,
+    String confirmedName,
+  ) async {
+    await _call('delete_environment', {
+      'environment_id': environmentId,
+      'confirmed_name': confirmedName,
+    });
+  }
+
+  @override
+  Future<void> deleteSnapshot(String environmentId, String snapshotId) async {
+    await _call('delete_snapshot', {
+      'environment_id': environmentId,
+      'snapshot_id': snapshotId,
+    });
+  }
+
   @override
   Future<SnapshotTask> restoreSnapshot(
     String environmentId,
@@ -412,6 +491,13 @@ class StdioCellarClient implements CellarClient {
   Future<void> importComponent(String manifestPath) async {
     await _call('import_component', {'manifest_path': manifestPath});
   }
+
+  @override
+  Future<ComponentTask> importLocalRunner(LocalRunnerRequest request) async =>
+      ComponentTask.fromJson(
+        await _call('import_local_runner', request.toJson())
+            as Map<String, dynamic>,
+      );
 
   @override
   Future<ComponentTask> installComponent(

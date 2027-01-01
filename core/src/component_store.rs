@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions, Permissions},
-    io::{Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink},
+    io::{Read, Seek, SeekFrom, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -112,8 +112,34 @@ fn validate(mut manifest: ComponentManifest) -> Result<ComponentManifest> {
             "Missing or invalid descriptive metadata",
         ));
     }
-    https(&manifest.source_url)?;
-    https(&manifest.artifact.url)?;
+    match manifest.artifact.source {
+        ArtifactSource::Https => {
+            https(
+                manifest.source_url.as_deref().ok_or_else(|| {
+                    error("invalid_manifest", "HTTPS manifest requires source_url")
+                })?,
+            )?;
+            https(
+                manifest
+                    .artifact
+                    .url
+                    .as_deref()
+                    .ok_or_else(|| error("invalid_manifest", "HTTPS artifact requires url"))?,
+            )?;
+        }
+        ArtifactSource::Local => {
+            if manifest.kind != ComponentKind::Runner
+                || manifest.artifact.url.is_some()
+                || manifest.source_url.is_some()
+                || manifest.artifact.size_bytes.is_none()
+            {
+                return Err(error(
+                    "invalid_manifest",
+                    "Local artifacts must be pinned Wine runner archives without URLs",
+                ));
+            }
+        }
+    }
     let digest = &mut manifest.artifact.sha256;
     if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(error(
@@ -176,19 +202,39 @@ fn builtin_catalog() -> Result<Vec<ComponentManifest>> {
     let wine11 = serde_json::from_str(include_str!(
         "../../catalog/wine-11.0-linux-x86_64-wow64.json"
     ))?;
+    let staging = serde_json::from_str(include_str!(
+        "../../catalog/wine-11.0-staging-linux-x86_64-wow64.json"
+    ))?;
+    let staging_tkg = serde_json::from_str(include_str!(
+        "../../catalog/wine-11.0-staging-tkg-linux-x86_64-wow64.json"
+    ))?;
+    let caffe = serde_json::from_str(include_str!(
+        "../../catalog/caffe-10.0-linux-x86_64-wow64.json"
+    ))?;
+    let soda = serde_json::from_str(include_str!(
+        "../../catalog/soda-11.0-10-linux-x86_64-multilib.json"
+    ))?;
     let vk32 = serde_json::from_str(include_str!(
         "../../catalog/vkd3d-proton-3.2-linux-x86_64.json"
     ))?;
     let vk30 = serde_json::from_str(include_str!(
         "../../catalog/vkd3d-proton-3.0.1-linux-x86_64.json"
     ))?;
+    let nvapi = serde_json::from_str(include_str!(
+        "../../catalog/dxvk-nvapi-0.9.3-linux-x86_64.json"
+    ))?;
     Ok(vec![
+        validate(nvapi)?,
         validate(vk32)?,
         validate(vk30)?,
         validate(manifest)?,
         validate(older)?,
         validate(wine10)?,
         validate(wine11)?,
+        validate(staging)?,
+        validate(staging_tkg)?,
+        validate(caffe)?,
+        validate(soda)?,
     ])
 }
 struct Store {
@@ -375,6 +421,9 @@ impl Store {
                     host_compatible: compatible(&m.key)
                         && (m.kind != ComponentKind::Runner
                             || crate::runner_integrity::supported(&m)),
+                    host_dependency: crate::runner_integrity::RunnerProfile::for_manifest(&m)
+                        .and_then(|p| p.host_readiness().err())
+                        .map(|e| e.message),
                     installed: Self::installed(&root, &m)?.is_some(),
                     manifest: m,
                 })
@@ -527,19 +576,67 @@ impl Store {
         Self::relations(&root, &catalog, manifest)?;
         Ok(manifest.clone())
     }
+    fn catalog_match(
+        catalog: &Catalog,
+        manifest: &ComponentManifest,
+        allow_register: bool,
+    ) -> Result<bool> {
+        match catalog.manifests.iter().find(|m| m.key == manifest.key) {
+            Some(existing) if existing == manifest => Ok(false),
+            Some(_) => Err(error(
+                "immutable_version",
+                "This component version already has a different manifest",
+            )),
+            None if allow_register => Ok(true),
+            None => Err(error(
+                "component_not_found",
+                "Register the component manifest first",
+            )),
+        }
+    }
+    fn check_local_identity(catalog: &Catalog, manifest: &ComponentManifest) -> Result<()> {
+        for entry in &catalog.manifests {
+            if entry.key.id == manifest.key.id
+                && entry.key.version == manifest.key.version
+                && entry.key.os == manifest.key.os
+                && entry.key.arch == manifest.key.arch
+            {
+                let mut candidate = manifest.clone();
+                candidate.key.abi = entry.key.abi.clone();
+                if candidate != *entry {
+                    return Err(error(
+                        "immutable_version",
+                        "This local runner ID/version already has a different manifest",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
     fn perform(
         &self,
         manifest: &ComponentManifest,
-        local: Option<PathBuf>,
+        local: Option<File>,
+        allow_register: bool,
         task: &SharedTask,
     ) -> Result<InstalledComponent> {
         let root = self.root()?;
         {
             let _guard = Self::lock(&root)?;
-            if let Some(installed) = Self::installed(&root, manifest)? {
+            let catalog = Self::load(&root)?;
+            if allow_register {
+                Self::check_local_identity(&catalog, manifest)?;
+            } else {
+                Self::catalog_match(&catalog, manifest, false)?;
+            }
+            // A caller explicitly supplying an archive expects that exact
+            // archive to be verified, even if a payload already exists.
+            if local.is_none()
+                && let Some(installed) = Self::installed(&root, manifest)?
+            {
                 let payload = Path::new(&installed.payload_path);
                 match manifest.kind {
-                    ComponentKind::Dxvk | ComponentKind::Vkd3d => {
+                    ComponentKind::Dxvk | ComponentKind::Vkd3d | ComponentKind::Nvapi => {
                         let layer = GraphicsLayer::from_kind(manifest.kind).unwrap();
                         if crate::dxvk_integrity::graphics_index_path(payload, layer).exists() {
                             crate::dxvk_integrity::resolve(payload, manifest)?;
@@ -573,18 +670,10 @@ impl Store {
             .write(true)
             .create_new(true)
             .open(&archive)?;
-        if let Some(path) = local {
+        if let Some(mut source) = local {
             task.phase("copying");
-            let mut source = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(path)?;
-            if !source.metadata()?.is_file() {
-                return Err(error(
-                    "invalid_archive",
-                    "Local archive is not a regular file",
-                ));
-            }
+            task.progress(0);
+            source.seek(SeekFrom::Start(0))?;
             let mut count = 0u64;
             loop {
                 task.check()?;
@@ -606,9 +695,19 @@ impl Store {
             drop(output);
         } else {
             drop(output);
+            if manifest.artifact.source == ArtifactSource::Local {
+                return Err(error(
+                    "local_archive_required",
+                    "Select the original matching local archive; this runner has no download URL",
+                ));
+            }
+            let url = manifest
+                .artifact
+                .url
+                .as_deref()
+                .ok_or_else(|| error("invalid_manifest", "Missing HTTPS artifact URL"))?;
             task.phase("downloading");
-            self.downloader
-                .fetch(&manifest.artifact.url, &archive, max_size, task)?;
+            self.downloader.fetch(url, &archive, max_size, task)?;
             File::open(&archive)?.sync_all()?;
         }
         task.check()?;
@@ -660,6 +759,15 @@ impl Store {
             &payload,
             task,
         )?;
+        // A local import derives its exact ABI from the single verified staged
+        // layout, never from the name or a user guess. No duplicate extraction.
+        let mut detected_manifest = manifest.clone();
+        if allow_register {
+            let profile = crate::runner_integrity::detect_profile(&payload)?;
+            detected_manifest.key.abi = profile.abi().into();
+            task.state.lock().unwrap().key = detected_manifest.key.clone();
+        }
+        let manifest = &detected_manifest;
         let graphics_index = if let Some(layer) = GraphicsLayer::from_kind(manifest.kind) {
             let index = crate::dxvk_integrity::build_index(&payload, manifest)?;
             crate::dxvk_integrity::write_json(
@@ -686,9 +794,19 @@ impl Store {
         // Only publish a complete, verified extraction. No operation follows
         // an archive-created symlink while extracting any file.
         let _guard = Self::lock(&root)?;
-        let catalog = Self::load(&root)?;
+        let mut catalog = Self::load(&root)?;
+        if allow_register {
+            Self::check_local_identity(&catalog, manifest)?;
+        }
+        let register = Self::catalog_match(&catalog, manifest, allow_register)?;
         Self::relations(&root, &catalog, manifest)?;
         if let Some(installed) = Self::installed(&root, manifest)? {
+            if register {
+                return Err(error(
+                    "immutable_version",
+                    "Unregistered component destination already exists; refusing automatic adoption",
+                ));
+            }
             if let Some(index) = graphics_index {
                 let layer = GraphicsLayer::from_kind(manifest.kind).unwrap();
                 let existing = Path::new(&installed.payload_path);
@@ -704,10 +822,8 @@ impl Store {
                 } else {
                     let mut state = task.state.lock().unwrap();
                     task.check()?;
+                    state.phase = "publishing".into();
                     crate::dxvk_integrity::write_json(&path, &index)?;
-                    state.status = TaskStatus::Succeeded;
-                    state.phase = "complete".into();
-                    state.installed = Some(installed.clone());
                 }
             }
             if let Some(index) = runner_index {
@@ -723,10 +839,8 @@ impl Store {
                 } else {
                     let mut state = task.state.lock().unwrap();
                     task.check()?;
+                    state.phase = "publishing".into();
                     crate::runner_integrity::write_index(existing, &index)?;
-                    state.status = TaskStatus::Succeeded;
-                    state.phase = "complete".into();
-                    state.installed = Some(installed.clone());
                 }
             }
             return Ok(installed);
@@ -754,15 +868,24 @@ impl Store {
                 "Component destination already exists",
             ));
         }
+        if register {
+            // The complete archive and runner layout are already verified. A
+            // crash between catalog save and directory rename merely leaves a
+            // valid pinned-but-uninstalled record; retry the same archive.
+            catalog.manifests.push(manifest.clone());
+            Self::save(&root, &catalog)?;
+        }
+        #[cfg(target_os = "linux")]
+        crate::snapshot_linux::rename_flags(&result, &destination, libc::RENAME_NOREPLACE)?;
+        #[cfg(not(target_os = "linux"))]
         fs::rename(&result, &destination)?;
         File::open(destination.parent().unwrap())?.sync_all()?;
         let installed = InstalledComponent {
             manifest: manifest.clone(),
             payload_path: destination.join("payload").to_string_lossy().into_owned(),
         };
-        state.status = TaskStatus::Succeeded;
-        state.phase = "complete".into();
-        state.installed = Some(installed.clone());
+        // Keep the task nonterminal until the worker drops the shared usage
+        // guard. The publishing phase is already beyond cancellation.
         Ok(installed)
     }
 }
@@ -1266,6 +1389,209 @@ impl ComponentManager {
         }
     }
 }
+impl ComponentManager {
+    fn resolve_layer(&self, key: &ComponentKey, layer: GraphicsLayer) -> Result<GraphicsBundle> {
+        let manifest = self.store.manifest_for(key)?;
+        if GraphicsLayer::from_kind(manifest.kind) != Some(layer)
+            || key.abi != "windows-pe"
+            || key.arch != "x86_64"
+        {
+            return Err(error(
+                "unsupported_component",
+                format!("Select an x86-64 Windows-PE {} component", layer.name()),
+            ));
+        }
+        let root = self.store.root()?;
+        let _guard = Store::lock(&root)?;
+        let installed = Store::installed(&root, &manifest)?.ok_or_else(|| {
+            error(
+                "component_not_installed",
+                format!("Install this {} version first", layer.name()),
+            )
+        })?;
+        crate::dxvk_integrity::resolve(Path::new(&installed.payload_path), &manifest)
+    }
+}
+
+fn local_archive(path: &str) -> Result<File> {
+    let path = Path::new(path);
+    if !path.is_absolute()
+        || path.as_os_str().len() > 4096
+        || !path
+            .components()
+            .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
+    {
+        return Err(error(
+            "invalid_archive",
+            "Select a bounded absolute archive file path",
+        ));
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| {
+            error(
+                "invalid_archive",
+                format!("Cannot open a plain local archive: {e}"),
+            )
+        })?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_ARCHIVE {
+        return Err(error(
+            "invalid_archive",
+            "Local archive must be a nonempty regular file of at most 1 GiB",
+        ));
+    }
+    Ok(file)
+}
+fn local_format(path: &str) -> Result<ArchiveFormat> {
+    let filename = Path::new(path)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or_else(|| error("invalid_archive", "Archive filename must be UTF-8"))?
+        .to_ascii_lowercase();
+    if filename.ends_with(".tar.xz") {
+        Ok(ArchiveFormat::TarXz)
+    } else if filename.ends_with(".tar.gz") {
+        Ok(ArchiveFormat::TarGz)
+    } else if filename.ends_with(".tar.zst") {
+        Ok(ArchiveFormat::TarZst)
+    } else if filename.ends_with(".tar") {
+        Ok(ArchiveFormat::Tar)
+    } else {
+        Err(error(
+            "invalid_archive",
+            "Use .tar, .tar.xz, .tar.gz or .tar.zst",
+        ))
+    }
+}
+fn pin_local_runner(
+    source: &mut File,
+    key: ComponentKey,
+    name: String,
+    format: ArchiveFormat,
+    task: &SharedTask,
+) -> Result<ComponentManifest> {
+    task.phase("hashing_local_archive");
+    let before = source.metadata()?;
+    let mut hash = Sha256::new();
+    let mut count = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        task.check()?;
+        let n = source.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        count += n as u64;
+        if count > MAX_ARCHIVE || count > before.len() {
+            return Err(error("archive_changed", "Local archive grew while hashing"));
+        }
+        hash.update(&buffer[..n]);
+        task.progress(count);
+    }
+    let after = source.metadata()?;
+    if count == 0
+        || count != before.len()
+        || before.len() != after.len()
+        || before.mtime() != after.mtime()
+        || before.mtime_nsec() != after.mtime_nsec()
+        || before.ctime() != after.ctime()
+        || before.ctime_nsec() != after.ctime_nsec()
+    {
+        return Err(error(
+            "archive_changed",
+            "Local archive changed while hashing",
+        ));
+    }
+    source.seek(SeekFrom::Start(0))?;
+    validate(ComponentManifest {
+        schema_version: 1,
+        key,
+        name,
+        kind: ComponentKind::Runner,
+        provider: "Local archive".into(),
+        license: "Unspecified (local archive)".into(),
+        source_url: None,
+        dependencies: vec![],
+        conflicts: vec![],
+        capabilities: vec!["wine".into(), "wow64".into()],
+        artifact: Artifact {
+            source: ArtifactSource::Local,
+            url: None,
+            sha256: format!("{:x}", hash.finalize()),
+            size_bytes: Some(count),
+            format,
+        },
+    })
+}
+impl ComponentManager {
+    fn start_task(
+        &self,
+        key: ComponentKey,
+        total_bytes: Option<u64>,
+        usage_guard: Box<dyn Send>,
+        job: impl FnOnce(&Store, &SharedTask) -> Result<InstalledComponent> + Send + 'static,
+    ) -> Result<InstallTask> {
+        let mut tasks = self.tasks.lock().unwrap();
+        if tasks
+            .iter()
+            .filter(|e| !e.task.state.lock().unwrap().status.terminal())
+            .count()
+            >= 2
+        {
+            return Err(error(
+                "task_limit",
+                "At most two concurrent component installs",
+            ));
+        }
+        if tasks.iter().any(|e| {
+            let s = e.task.state.lock().unwrap();
+            s.key == key && !s.status.terminal()
+        }) {
+            return Err(error("task_busy", "This version is already installing"));
+        }
+        while tasks.len() >= 32 {
+            if let Some(i) = tasks.iter().position(|e| e.worker.is_finished()) {
+                let _ = tasks.remove(i).worker.join();
+            } else {
+                return Err(error("task_limit", "Too many retained tasks"));
+            }
+        }
+        let state = InstallTask {
+            id: format!(
+                "install-{}-{}",
+                std::process::id(),
+                self.next.fetch_add(1, Ordering::Relaxed)
+            ),
+            key,
+            status: TaskStatus::Queued,
+            phase: "queued".into(),
+            bytes_processed: 0,
+            total_bytes,
+            error: None,
+            installed: None,
+        };
+        let task = Arc::new(SharedTask {
+            state: Mutex::new(state.clone()),
+            cancel: AtomicBool::new(false),
+        });
+        let store = self.store.clone();
+        let handle = task.clone();
+        let worker = thread::Builder::new()
+            .name("component-install".into())
+            .spawn(move || {
+                let result = job(&store, &handle);
+                // Shared gate covers the whole install, catalog publication
+                // and staging cleanup; release it before terminal visibility.
+                drop(usage_guard);
+                handle.finish(result);
+            })?;
+        tasks.push(Entry { task, worker });
+        Ok(state)
+    }
+}
 impl ComponentService for ComponentManager {
     fn catalog(&self) -> Result<Vec<ComponentEntry>> {
         self.store.entries()
@@ -1311,41 +1637,13 @@ impl ComponentService for ComponentManager {
         self.store.register(manifest)
     }
     fn resolve_dxvk(&self, key: &ComponentKey) -> Result<DxvkBundle> {
-        let manifest = self.store.manifest_for(key)?;
-        if manifest.kind != ComponentKind::Dxvk || key.abi != "windows-pe" || key.arch != "x86_64" {
-            return Err(error(
-                "unsupported_component",
-                "Select an x86-64 Windows-PE DXVK component",
-            ));
-        }
-        let root = self.store.root()?;
-        let _guard = Store::lock(&root)?;
-        let installed = Store::installed(&root, &manifest)?.ok_or_else(|| {
-            error(
-                "component_not_installed",
-                "Install this DXVK version before selecting it",
-            )
-        })?;
-        crate::dxvk_integrity::resolve(Path::new(&installed.payload_path), &manifest)
+        self.resolve_layer(key, GraphicsLayer::Dxvk)
     }
     fn resolve_vkd3d(&self, key: &ComponentKey) -> Result<Vkd3dBundle> {
-        let manifest = self.store.manifest_for(key)?;
-        if manifest.kind != ComponentKind::Vkd3d || key.abi != "windows-pe" || key.arch != "x86_64"
-        {
-            return Err(error(
-                "unsupported_component",
-                "Select an x86-64 Windows-PE VKD3D-Proton component",
-            ));
-        }
-        let root = self.store.root()?;
-        let _guard = Store::lock(&root)?;
-        let installed = Store::installed(&root, &manifest)?.ok_or_else(|| {
-            error(
-                "component_not_installed",
-                "Install this VKD3D-Proton version first",
-            )
-        })?;
-        crate::dxvk_integrity::resolve(Path::new(&installed.payload_path), &manifest)
+        self.resolve_layer(key, GraphicsLayer::Vkd3d)
+    }
+    fn resolve_nvapi(&self, key: &ComponentKey) -> Result<NvapiBundle> {
+        self.resolve_layer(key, GraphicsLayer::Nvapi)
     }
     fn managed_runtimes(&self) -> Result<Vec<crate::domain::Runtime>> {
         let root = self.store.root()?;
@@ -1353,7 +1651,10 @@ impl ComponentService for ComponentManager {
         let catalog = Store::load(&root)?;
         let mut result = vec![];
         for manifest in &catalog.manifests {
-            if !crate::runner_integrity::supported(manifest) {
+            if !crate::runner_integrity::supported(manifest)
+                || crate::runner_integrity::RunnerProfile::for_manifest(manifest)
+                    .is_some_and(|p| p.host_readiness().is_err())
+            {
                 continue;
             }
             if let Some(installed) = Store::installed(&root, manifest)?
@@ -1387,6 +1688,9 @@ impl ComponentService for ComponentManager {
                 "Install the selected runner first",
             )
         })?;
+        crate::runner_integrity::RunnerProfile::for_manifest(manifest)
+            .unwrap()
+            .host_readiness()?;
         crate::runner_integrity::describe(Path::new(&installed.payload_path), manifest, true)
     }
     fn has_active(&self) -> bool {
@@ -1407,74 +1711,56 @@ impl ComponentService for ComponentManager {
     }
     fn install(&self, request: InstallRequest) -> Result<InstallTask> {
         let usage_guard = self.usage_guard()?;
-        let local = match request.local_archive {
-            Some(path) => {
-                let path = PathBuf::from(path);
-                if !path.is_absolute() || !path.is_file() {
-                    return Err(error(
-                        "invalid_archive",
-                        "Select an existing absolute archive path",
-                    ));
-                }
-                Some(path)
-            }
-            None => None,
-        };
         let manifest = self.store.manifest_for(&request.key)?;
-        let mut tasks = self.tasks.lock().unwrap();
-        if tasks
-            .iter()
-            .filter(|e| !e.task.state.lock().unwrap().status.terminal())
-            .count()
-            >= 2
-        {
+        if manifest.artifact.source == ArtifactSource::Local && request.local_archive.is_none() {
             return Err(error(
-                "task_limit",
-                "At most two concurrent component installs",
+                "local_archive_required",
+                "This version has no download URL; select the matching local archive",
             ));
         }
-        if tasks.iter().any(|e| {
-            let s = e.task.state.lock().unwrap();
-            s.key == manifest.key && !s.status.terminal()
-        }) {
-            return Err(error("task_busy", "This version is already installing"));
-        }
-        while tasks.len() >= 32 {
-            if let Some(i) = tasks.iter().position(|e| e.worker.is_finished()) {
-                let _ = tasks.remove(i).worker.join();
-            } else {
-                return Err(error("task_limit", "Too many retained tasks"));
-            }
-        }
-        let state = InstallTask {
-            id: format!(
-                "install-{}-{}",
-                std::process::id(),
-                self.next.fetch_add(1, Ordering::Relaxed)
-            ),
-            key: manifest.key.clone(),
-            status: TaskStatus::Queued,
-            phase: "queued".into(),
-            bytes_processed: 0,
-            total_bytes: manifest.artifact.size_bytes,
-            error: None,
-            installed: None,
+        let local = request
+            .local_archive
+            .as_deref()
+            .map(local_archive)
+            .transpose()?;
+        self.start_task(
+            manifest.key.clone(),
+            manifest.artifact.size_bytes,
+            usage_guard,
+            move |store, task| store.perform(&manifest, local, false, task),
+        )
+    }
+    fn import_local_runner(&self, request: ImportLocalRunnerRequest) -> Result<InstallTask> {
+        let usage_guard = self.usage_guard()?;
+        let key = ComponentKey {
+            id: request.id,
+            version: request.version,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            abi: "glibc-wow64".into(),
         };
-        let task = Arc::new(SharedTask {
-            state: Mutex::new(state.clone()),
-            cancel: AtomicBool::new(false),
-        });
-        let store = self.store.clone();
-        let handle = task.clone();
-        let worker = thread::Builder::new()
-            .name("component-install".into())
-            .spawn(move || {
-                let _usage_guard = usage_guard;
-                let result = store.perform(&manifest, local, &handle);
-                handle.finish(result);
-            })?;
-        tasks.push(Entry { task, worker });
-        Ok(state)
+        key_check(&key)?;
+        let name = crate::storage::validate_name(&request.name)?.to_owned();
+        if !compatible(&key)
+            || !cfg!(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_env = "gnu"
+            ))
+        {
+            return Err(error(
+                "unsupported_runner",
+                "This host does not support the generic Linux x86-64 glibc WoW64 runner",
+            ));
+        }
+        let format = local_format(&request.path)?;
+        let mut source = local_archive(&request.path)?;
+        let size = source.metadata()?.len();
+        let task_key = key.clone();
+        self.start_task(task_key, Some(size), usage_guard, move |store, task| {
+            let manifest = pin_local_runner(&mut source, key, name, format, task)?;
+            store.perform(&manifest, Some(source), true, task)
+        })
     }
     fn cancel(&self, id: &str) -> Result<InstallTask> {
         let tasks = self.tasks.lock().unwrap();
@@ -1483,7 +1769,7 @@ impl ComponentService for ComponentManager {
             .find(|e| e.task.state.lock().unwrap().id == id)
             .ok_or_else(|| error("task_not_found", "Unknown install task"))?;
         let mut state = entry.task.state.lock().unwrap();
-        if !state.status.terminal() {
+        if !state.status.terminal() && state.phase != "publishing" {
             entry.task.cancel.store(true, Ordering::Release);
             state.phase = "cancelling".into();
         }

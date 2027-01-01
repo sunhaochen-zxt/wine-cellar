@@ -127,6 +127,7 @@ case "${1:-}" in
   printf 'stderr fixture\n' >&2
   printf 'display=%s wayland=%s\n' "${DISPLAY:-unset}" "${WAYLAND_DISPLAY:-unset}"
   case "${1:-}" in
+   crash_hold) : > "$WINEPREFIX/foreign"; i=0; while [ "$i" -lt 150 ] && [ ! -e "$WINEPREFIX/manual-close" ]; do i=$((i+1)); sleep 0.1; done; rm -f "$WINEPREFIX/foreign";;
    hold) i=0; while [ "$i" -lt 70 ] && [ ! -e "$WINEPREFIX/stop" ]; do i=$((i+1)); sleep 0.1; done;;
    detached) : > "$WINEPREFIX/linger"; (sleep 2; rm -f "$WINEPREFIX/linger") </dev/null >/dev/null 2>&1 & ;;
    fail) exit 42;;
@@ -179,6 +180,113 @@ fn launch_log_exit_and_reuse_prefix() {
     let logs = c.ok("session_logs", json!({"session_id":id}));
     assert!(!logs["entries"].to_string().contains("initialized"));
 }
+#[test]
+fn durable_history_and_recovery_after_supervisor_sigkill() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let root = dir.path().join("data");
+    let exe = dir.path().join("Test.exe");
+    fs::write(&exe, b"MZ fixture").unwrap();
+    let mut manager = Client::new(&root, &bin);
+    let env = manager.env("Recoverable");
+    let prefix = root.join("environments").join(&env).join("prefix");
+    let marker = prefix.parent().unwrap().join(".session-active");
+
+    let completed = result_id(&manager.start(&env, &exe, &["finished normally"]));
+    assert_eq!(
+        manager.wait(&completed, &["exited", "failed"])["exit_code"],
+        0
+    );
+    let interrupted = result_id(&manager.start(&env, &exe, &["crash_hold"]));
+    manager.wait(&interrupted, &["running"]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !prefix.join("foreign").exists()
+        || !manager.ok("session_logs", json!({"session_id":interrupted}))["entries"]
+            .to_string()
+            .contains("crash_hold")
+    {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(marker.is_file());
+
+    // A second core is not a crash; it cannot adopt the first core's handles.
+    let mut other = Client::new(&root, &bin);
+    let visible = other.ok("list_sessions", Value::Null);
+    assert!(
+        !visible
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == interrupted)
+    );
+    assert_eq!(
+        other.ok("prefix_diagnostics", json!({"environment_id":env}))["status"],
+        "leased"
+    );
+    assert_eq!(
+        other.call("verify_prefix_recovery", json!({"environment_id":env}))["error"]["code"],
+        "environment_busy"
+    );
+    // Real process crash: the original manager is SIGKILLed, its pipes close,
+    // and the kernel releases its manager-owned locks. Fixture app survives.
+    drop(manager);
+    let records = other.ok("list_sessions", Value::Null);
+    let historical = records.as_array().unwrap();
+    let exited = historical.iter().find(|s| s["id"] == completed).unwrap();
+    assert_eq!(exited["state"], "exited");
+    assert_eq!(exited["exit_code"], 0);
+    assert!(
+        other.ok("session_logs", json!({"session_id":completed}))["entries"]
+            .to_string()
+            .contains("finished normally")
+    );
+    let lost = historical.iter().find(|s| s["id"] == interrupted).unwrap();
+    assert_eq!(lost["state"], "interrupted");
+    assert!(lost["exit_code"].is_null());
+    assert_eq!(lost["processes"], json!([]));
+    assert!(
+        other.ok("session_logs", json!({"session_id":interrupted}))["entries"]
+            .to_string()
+            .contains("crash_hold")
+    );
+    assert_eq!(
+        other.call(
+            "stop_session",
+            json!({"session_id":interrupted,"mode":"force"})
+        )["status"],
+        "error"
+    );
+    let diagnostic = other.ok("prefix_diagnostics", json!({"environment_id":env}));
+    assert_eq!(diagnostic["status"], "recovery_required");
+    assert_eq!(diagnostic["recorded_runtime_id"], "system-wine");
+    assert_eq!(diagnostic["can_verify_recovery"], true);
+
+    // Verification only runs a bounded -w; no -k or end-session is sent.
+    assert_eq!(
+        other.call("verify_prefix_recovery", json!({"environment_id":env}))["error"]["code"],
+        "environment_busy"
+    );
+    assert!(prefix.join("foreign").exists());
+    assert!(marker.exists());
+    assert!(!prefix.join("stop").exists());
+    fs::write(prefix.join("manual-close"), b"").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while prefix.join("foreign").exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        other.ok("verify_prefix_recovery", json!({"environment_id":env}))["status"],
+        "untracked"
+    );
+    assert!(!marker.exists());
+    assert!(!prefix.join("stop").exists());
+    let again = result_id(&other.start(&env, &exe, &["after recovery"]));
+    assert_ne!(again, interrupted);
+    assert_eq!(other.wait(&again, &["exited", "failed"])["exit_code"], 0);
+}
+
 #[test]
 fn multiple_launches_share_prefix_but_other_manager_and_mutations_are_excluded() {
     let dir = tempfile::tempdir().unwrap();
@@ -370,7 +478,7 @@ fn saved_application_migrates_v1_and_runs_without_deleting_exe() {
     );
     let persisted: Value =
         serde_json::from_slice(&fs::read(data.join("environments.json")).unwrap()).unwrap();
-    assert_eq!(persisted["schema_version"], 5);
+    assert_eq!(persisted["schema_version"], 6);
     let mut reopened = Client::new(&data, &bin);
     assert_eq!(
         reopened.ok("list_applications", Value::Null)[0]["id"],
@@ -535,6 +643,10 @@ fn snapshot_restore_preserves_links_modes_and_original_as_recovery() {
     let created = wait_snapshot(&mut c, snapshot_task["id"].as_str().unwrap());
     assert_eq!(created["status"], "succeeded", "{created}");
     let snap = created["snapshot"]["id"].as_str().unwrap().to_owned();
+    // Schema-v1 manifests written before the additional DXVK-NVAPI field
+    // must remain readable/restorable without that optional field.
+    assert_eq!(created["snapshot"]["schema_version"], 1);
+    assert!(created["snapshot"].get("nvapi").is_none());
     let snapshot_path = root
         .join("snapshots")
         .join(&env)
@@ -797,4 +909,299 @@ fn snapshot_cancel_and_special_file_fail_without_publishing() {
         c.ok("list_snapshots", json!({"environment_id":env})),
         json!([])
     );
+}
+
+#[test]
+fn optional_game_wrappers_preserve_literal_arguments_and_per_app_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    executable(
+        &bin.join("gamemoderun"),
+        r#"#!/bin/sh
+printf 'gamemode-prefix=%s\n' "${GAMEMODERUNEXEC-unset}"
+printf 'gamemode-command=%s\n' "$1"
+exec "$@"
+"#,
+    );
+    executable(
+        &bin.join("mangohud"),
+        r#"#!/bin/sh
+printf 'mangohud-value=%s\n' "$MANGOHUD"
+printf 'mangohud-command=%s\n' "$1"
+exec "$@"
+"#,
+    );
+    let exe = dir.path().join("Game with spaces.exe");
+    fs::write(&exe, b"MZ fixture").unwrap();
+    let mut client = Client::new(&dir.path().join("data"), &bin);
+    let host = client.ok("hello", Value::Null);
+    for feature in ["mangohud", "gamemode"] {
+        assert!(
+            host["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| { c["feature"] == feature && c["available"] == true })
+        );
+    }
+    let env = client.env("Wrapper test");
+    client.ok("set_launch_settings", json!({
+        "environment_id":env,
+        "settings":{"mangohud":true,"gamemode":true,"environment":{"GAMEMODERUNEXEC":"touch injected"}},
+        "sync":"runner_default"
+    }));
+    let first = result_id(&client.start(&env, &exe, &["hold"]));
+    client.wait(&first, &["running"]);
+    let saved = client.ok(
+        "register_application",
+        json!({
+            "name":"No wrapper shortcut",
+            "launch":{
+                "environment_id":env,"runtime_id":"system-wine",
+                "executable":exe,"arguments":["literal ; touch injected"],
+                "launch_settings":{"mangohud":false,"gamemode":false}
+            }
+        }),
+    );
+    let second = client.ok("launch_application", json!({"application_id":saved["id"]}));
+    let second_id = second["id"].as_str().unwrap();
+    let state = client.wait(second_id, &["exited", "failed"]);
+    assert_eq!(state["state"], "exited");
+    let logs = client.ok("session_logs", json!({"session_id":second_id}));
+    let logs = logs["entries"].to_string();
+    assert!(logs.contains("literal ; touch injected"), "{logs}");
+    assert!(!logs.contains("gamemode-command="), "{logs}");
+    assert!(!logs.contains("mangohud-command="), "{logs}");
+    let native = client.ok(
+        "launch_tool",
+        json!({
+            "environment_id":env,"runtime_id":"system-wine","tool":{"kind":"winecfg"}
+        }),
+    );
+    let native_id = native["id"].as_str().unwrap();
+    assert_eq!(
+        client.wait(native_id, &["exited", "failed"])["exit_code"],
+        0
+    );
+    let native_logs =
+        client.ok("session_logs", json!({"session_id":native_id}))["entries"].to_string();
+    assert!(!native_logs.contains("gamemode-command="), "{native_logs}");
+    assert!(!native_logs.contains("mangohud-command="), "{native_logs}");
+    let first_logs = client.ok("session_logs", json!({"session_id":first}));
+    let first_logs = first_logs["entries"].to_string();
+    assert!(first_logs.contains("gamemode-prefix=unset"), "{first_logs}");
+    assert!(first_logs.contains("mangohud-value=1"), "{first_logs}");
+    assert!(first_logs.contains("initialized"), "{first_logs}");
+    assert_eq!(
+        first_logs.matches("gamemode-command=").count(),
+        1,
+        "{first_logs}"
+    );
+    assert_eq!(
+        first_logs.matches("mangohud-command=").count(),
+        1,
+        "{first_logs}"
+    );
+    client.ok("stop_session", json!({"session_id":first,"mode":"force"}));
+    assert_eq!(
+        client.wait(&first, &["exited", "failed"])["state"],
+        "exited"
+    );
+    assert!(!dir.path().join("injected").exists());
+}
+
+#[test]
+fn edit_metadata_preserves_identity_prefix_and_future_launch_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let script = fs::read_to_string(bin.join("wine")).unwrap();
+    executable(
+        &bin.join("wine"),
+        &script.replace(
+            "printf 'argv=%s\\n' \"${1:-}\"",
+            "printf 'arg=<%s>\\n' \"$@\"; printf 'debug=%s\\n' \"$WINEDEBUG\"",
+        ),
+    );
+
+    let data = dir.path().join("data");
+    let one = dir.path().join("Old.exe");
+    let two = dir.path().join("New.exe");
+    fs::write(&one, b"MZ fixture").unwrap();
+    fs::write(&two, b"MZ fixture").unwrap();
+    let mut c = Client::with_display(&data, &bin, Some("wayland-0"), Some(":99"));
+    let env = c.env("Original");
+    let other = c.env("Other");
+    let other_prefix = data.join("environments").join(&other).join("prefix");
+    fs::create_dir_all(&other_prefix).unwrap();
+    let binding = format!("managed-{}", "a".repeat(64));
+    wine_cellar_core::runner_binding::bind(&other_prefix, &binding).unwrap();
+    let file = other_prefix.parent().unwrap().join(".runner-binding.json");
+    let bound_before = fs::read(&file).unwrap();
+
+    let app = c.ok(
+        "register_application",
+        json!({"name":"Old shortcut","launch":{
+            "environment_id":env,"runtime_id":"system-wine","executable":one,
+            "arguments":["old"],"launch_settings":{"mangohud":false}
+        }}),
+    );
+    let id = app["id"].as_str().unwrap();
+    c.ok(
+        "register_application",
+        json!({"name":"Duplicate","launch":{
+            "environment_id":env,"runtime_id":"system-wine","executable":one
+        }}),
+    );
+    let first = result_id(&c.start(&env, &one, &[]));
+    c.wait(&first, &["exited", "failed"]);
+    let prefix = data.join("environments").join(&env).join("prefix");
+    fs::write(prefix.join("existing-user-file"), b"keep me").unwrap();
+    assert_eq!(
+        c.call(
+            "rename_environment",
+            json!({"environment_id":env,"name":"  OTHER  "})
+        )["error"]["code"],
+        "duplicate_name"
+    );
+    let renamed = c.ok(
+        "rename_environment",
+        json!({"environment_id":env,"name":"  Renamed  "}),
+    );
+    assert_eq!(renamed["id"], env);
+    assert_eq!(renamed["name"], "Renamed");
+    assert_ne!(other, env);
+    let renamed_other = c.ok(
+        "rename_environment",
+        json!({"environment_id":other, "name":"Renamed managed"}),
+    );
+    assert_eq!(renamed_other["managed_runtime_id"], binding);
+    assert_eq!(fs::read(&file).unwrap(), bound_before);
+
+    let mut edit = json!({"name":"Duplicate","executable":two,"arguments":["literal arg", "", "quoted ; $HOME", "line\nbreak"],"display":"x11","wine_debug":"+seh"});
+    assert_eq!(
+        c.call(
+            "update_application",
+            json!({"application_id":id,"edit":edit})
+        )["error"]["code"],
+        "duplicate_name"
+    );
+    edit["name"] = json!("New shortcut");
+    let mut bad = edit.clone();
+    bad["executable"] = json!("/missing.exe");
+    assert_eq!(
+        c.call(
+            "update_application",
+            json!({"application_id":id,"edit":bad})
+        )["error"]["code"],
+        "invalid_executable"
+    );
+    let mut forbidden = edit.clone();
+    forbidden["runtime_id"] = json!("another");
+    assert!(
+        c.call(
+            "update_application",
+            json!({"application_id":id,"edit":forbidden})
+        )["error"]
+            .is_object()
+    );
+    let updated = c.ok(
+        "update_application",
+        json!({"application_id":id,"edit":edit}),
+    );
+    assert_eq!(updated["id"], app["id"]);
+    assert_eq!(updated["launch"]["runtime_id"], app["launch"]["runtime_id"]);
+    assert_eq!(
+        updated["launch"]["environment_id"],
+        app["launch"]["environment_id"]
+    );
+    assert_eq!(
+        updated["launch"]["launch_settings"],
+        app["launch"]["launch_settings"]
+    );
+    assert_eq!(updated["launch"]["arguments"], edit["arguments"]);
+    assert_eq!(updated["launch"]["display"], "x11");
+    assert_eq!(updated["launch"]["wine_debug"], "+seh");
+    assert_eq!(
+        fs::read(prefix.join("existing-user-file")).unwrap(),
+        b"keep me"
+    );
+    assert!(one.is_file() && two.is_file());
+    assert_eq!(
+        c.ok("list_snapshots", json!({"environment_id":env})),
+        json!([])
+    );
+    let mut reopened = Client::with_display(&data, &bin, Some("wayland-0"), Some(":99"));
+    let saved = reopened.ok("list_applications", Value::Null);
+    assert!(saved.as_array().unwrap().contains(&updated));
+    let sid = result_id(
+        &json!({"status":"ok","result":reopened.ok("launch_application",json!({"application_id":id}))}),
+    );
+    assert_eq!(reopened.wait(&sid, &["exited", "failed"])["exit_code"], 0);
+    let logs = reopened
+        .ok("session_logs", json!({"session_id":sid}))
+        .to_string();
+    assert!(
+        logs.contains("literal arg")
+            && logs.contains("arg=<>")
+            && logs.contains("quoted ; $HOME")
+            && logs.contains("line\\nbreak")
+            && logs.contains("debug=+seh")
+            && logs.contains("display=:99"),
+        "{logs}"
+    );
+}
+
+#[test]
+fn metadata_edits_respect_exclusive_component_and_deletion_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let data = dir.path().join("data");
+    let exe = dir.path().join("Test.exe");
+    fs::write(&exe, b"MZ fixture").unwrap();
+    let mut c = Client::new(&data, &bin);
+    let env = c.env("Original");
+    let app = c.ok(
+        "register_application",
+        json!({"name":"Original","launch":{
+            "environment_id":env,"runtime_id":"system-wine","executable":exe
+        }}),
+    );
+    let id = app["id"].as_str().unwrap();
+    let gate = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(data.join(".component-usage.lock"))
+        .unwrap();
+    gate.try_lock().unwrap();
+    let edits = [
+        (
+            "rename_environment",
+            json!({"environment_id":env,"name":"Edited"}),
+        ),
+        (
+            "set_launch_settings",
+            json!({"environment_id":env,"settings":{},"sync":"runner_default"}),
+        ),
+        (
+            "update_application_settings",
+            json!({"application_id":id,"settings":{}}),
+        ),
+        (
+            "update_application",
+            json!({"application_id":id,"edit":{"name":"Edited","executable":exe,
+            "arguments":[],"display":"auto","wine_debug":null}}),
+        ),
+    ];
+    for (method, params) in &edits {
+        assert_eq!(
+            c.call(method, params.clone())["error"]["code"],
+            "component_busy"
+        );
+    }
+    drop(gate);
+    for (method, params) in edits {
+        c.ok(method, params);
+    }
+    assert_eq!(c.ok("list_environments", Value::Null)[0]["name"], "Edited");
+    assert_eq!(c.ok("list_applications", Value::Null)[0]["name"], "Edited");
 }

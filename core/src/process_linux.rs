@@ -5,12 +5,13 @@ use crate::{
     contracts::ProcessService,
     domain::*,
     launch::{CommandSpec, SessionPlan},
+    session_history::{History, Journal, MAX_LOG_ENTRIES, MAX_RECORDS, logs_view, new_id},
 };
 use std::{
     collections::{HashMap, VecDeque},
-    fs::{File, OpenOptions},
+    fs::File,
     io::Read,
-    os::unix::{fs::OpenOptionsExt, process::CommandExt},
+    os::unix::process::CommandExt,
     path::PathBuf,
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
@@ -21,9 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_SESSIONS: usize = 32;
 const MAX_ACTIVE: usize = 8;
-const MAX_LOG_ENTRIES: usize = 256;
 const POLL: Duration = Duration::from_millis(50);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -32,6 +31,8 @@ struct Shared {
     logs: Mutex<LogBuffer>,
     group: Arc<PrefixGroup>,
     probe: Option<CommandSpec>,
+    journal: Option<Journal>,
+    journal_warned: std::sync::atomic::AtomicBool,
 }
 struct LogBuffer {
     next: u64,
@@ -53,18 +54,72 @@ impl Shared {
         }
         snapshot
     }
-    fn log(&self, source: &str, stream: &str, text: String) {
+    fn log(&self, source: &str, stream: &str, mut text: String) {
+        // Capture chunks are 4096 bytes before UTF-8 conversion; also bound
+        // internally generated messages so journal compaction has a fixed ceiling.
+        if text.len() > 12 * 1024 {
+            let mut end = 12 * 1024;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+        }
         let mut logs = self.logs.lock().unwrap();
-        let sequence = logs.next;
-        logs.next += 1;
-        logs.entries.push_back(LogEntry {
-            sequence,
+        let mut entry = LogEntry {
+            sequence: logs.next,
             source: source.into(),
             stream: stream.into(),
             text,
-        });
+        };
+        if serde_json::to_vec(&entry).is_ok_and(|bytes| bytes.len() > 30 * 1024) {
+            let mut end = entry.text.len().min(4096);
+            while !entry.text.is_char_boundary(end) {
+                end -= 1;
+            }
+            entry.text.truncate(end);
+            entry.text.push_str(" [oversized diagnostic truncated]");
+        }
+        logs.next += 1;
+        logs.entries.push_back(entry.clone());
         if logs.entries.len() > MAX_LOG_ENTRIES {
             logs.entries.pop_front();
+        }
+        if let Some(journal) = &self.journal
+            && let Err(error) = journal.append(&entry, &logs.entries)
+            && !self.journal_warned.swap(true, Ordering::AcqRel)
+        {
+            let sequence = logs.next;
+            logs.next += 1;
+            logs.entries.push_back(LogEntry {
+                sequence,
+                source: "history".into(),
+                stream: "core".into(),
+                text: format!(
+                    "Persistent log write failed; live logs remain available: {}",
+                    error.message
+                ),
+            });
+            if logs.entries.len() > MAX_LOG_ENTRIES {
+                logs.entries.pop_front();
+            }
+        }
+    }
+    fn persist(&self, session: &Session, finish: bool) {
+        if let Some(journal) = &self.journal {
+            let result = if finish {
+                journal.finish(session)
+            } else {
+                journal.save_session(session)
+            };
+            if let Err(error) = result
+                && !self.journal_warned.swap(true, Ordering::AcqRel)
+            {
+                self.log(
+                    "history",
+                    "core",
+                    format!("Persistent session record write failed: {}", error.message),
+                );
+            }
         }
     }
     fn phase(&self, state: SessionState) {
@@ -74,6 +129,7 @@ impl Shared {
         } else {
             state
         };
+        self.persist(&session, false);
     }
     fn terminal(&self, outcome: Result<Option<i32>>) {
         let mut session = self.session.lock().unwrap();
@@ -88,6 +144,7 @@ impl Shared {
                 session.state = SessionState::Failed;
             }
         }
+        self.persist(&session, true);
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -110,6 +167,7 @@ struct PrefixGroup {
     runtime: String,
     dxvk: Option<crate::components::LockedGraphics>,
     vkd3d: Option<crate::components::LockedGraphics>,
+    nvapi: Option<crate::components::LockedGraphics>,
     sync: [Option<String>; 4],
     server: PathBuf,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -137,6 +195,7 @@ impl PrefixGroup {
             runtime: request.runtime_id.clone(),
             dxvk: plan.dxvk.as_ref().map(|b| b.locked.clone()),
             vkd3d: plan.vkd3d.as_ref().map(|b| b.locked.clone()),
+            nvapi: plan.nvapi.as_ref().map(|b| b.locked.clone()),
             sync: Self::sync_keys(plan),
             server: plan.wait.program.clone(),
             worker: Mutex::new(None),
@@ -156,6 +215,7 @@ impl PrefixGroup {
             || self.server != plan.wait.program
             || self.dxvk != plan.dxvk.as_ref().map(|b| b.locked.clone())
             || self.vkd3d != plan.vkd3d.as_ref().map(|b| b.locked.clone())
+            || self.nvapi != plan.nvapi.as_ref().map(|b| b.locked.clone())
             || self.sync != Self::sync_keys(plan)
         {
             return Err(CellarError::new(
@@ -204,13 +264,21 @@ struct Entry {
     shared: Arc<Shared>,
     worker: JoinHandle<()>,
 }
-#[derive(Default)]
 pub struct LinuxProcesses {
     entries: Mutex<Vec<Entry>>,
     next: AtomicU64,
     groups: Mutex<HashMap<PathBuf, Arc<PrefixGroup>>>,
+    history: History,
 }
 impl LinuxProcesses {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            entries: Mutex::new(Vec::new()),
+            next: AtomicU64::new(0),
+            groups: Mutex::new(HashMap::new()),
+            history: History::new(root),
+        }
+    }
     fn find(&self, id: &str) -> Result<Arc<Shared>> {
         let entries = self.entries.lock().unwrap();
         entries
@@ -228,6 +296,13 @@ impl ProcessService for LinuxProcesses {
             "Independent launch sessions share one prefix-scoped Wine supervisor; optional Windows probe lists and terminates identity-checked Windows processes",
         )
     }
+    fn diagnostics_capability(&self) -> Capability {
+        Capability::new(
+            Feature::SessionDiagnostics,
+            true,
+            "Bounded durable session logs and explicit inactive-prefix verification",
+        )
+    }
     fn start(&self, request: LaunchRequest, plan: SessionPlan) -> Result<Session> {
         let mut entries = self.entries.lock().unwrap();
         if entries
@@ -241,7 +316,7 @@ impl ProcessService for LinuxProcesses {
                 "Too many active sessions",
             ));
         }
-        while entries.len() >= MAX_SESSIONS {
+        while entries.len() >= MAX_RECORDS {
             if let Some(index) = entries.iter().position(|e| e.worker.is_finished()) {
                 let _ = entries.remove(index).worker.join();
             } else {
@@ -263,11 +338,7 @@ impl ProcessService for LinuxProcesses {
             groups.insert(plan.prefix.clone(), group.clone());
             (group, Some(lock))
         };
-        let id = format!(
-            "session-{}-{}",
-            std::process::id(),
-            self.next.fetch_add(1, Ordering::Relaxed)
-        );
+        let id = new_id(self.next.fetch_add(1, Ordering::Relaxed));
         let session = Session {
             id,
             environment_id: request.environment_id,
@@ -278,6 +349,10 @@ impl ProcessService for LinuxProcesses {
             exit_code: None,
             error: None,
         };
+        let (journal, journal_error) = match self.history.create(&session) {
+            Ok(journal) => (Some(journal), None),
+            Err(error) => (None, Some(error)),
+        };
         let shared = Arc::new(Shared {
             session: Mutex::new(session.clone()),
             logs: Mutex::new(LogBuffer {
@@ -286,7 +361,19 @@ impl ProcessService for LinuxProcesses {
             }),
             group: group.clone(),
             probe: plan.windows_probe.clone(),
+            journal,
+            journal_warned: std::sync::atomic::AtomicBool::new(false),
         });
+        if let Some(error) = journal_error {
+            shared.log(
+                "history",
+                "core",
+                format!(
+                    "Persistent diagnostics unavailable; live logs remain available: {}",
+                    error.message
+                ),
+            );
+        }
         if let Some(lock) = first_lock {
             let coordinator = shared.clone();
             let group_plan = plan.clone();
@@ -298,6 +385,7 @@ impl ProcessService for LinuxProcesses {
                 Ok(worker) => worker,
                 Err(error) => {
                     groups.remove(&plan.prefix);
+                    shared.terminal(Err(CellarError::new("spawn_failed", error.to_string())));
                     return Err(error.into());
                 }
             };
@@ -317,6 +405,7 @@ impl ProcessService for LinuxProcesses {
             Ok(worker) => worker,
             Err(error) => {
                 group.undo_join();
+                shared.terminal(Err(CellarError::new("spawn_failed", error.to_string())));
                 return Err(error.into());
             }
         };
@@ -334,30 +423,30 @@ impl ProcessService for LinuxProcesses {
                 .any(|e| !e.shared.session.lock().unwrap().state.terminal())
     }
     fn list(&self) -> Result<Vec<Session>> {
-        Ok(self
+        let mut live: Vec<_> = self
             .entries
             .lock()
             .unwrap()
             .iter()
             .map(|e| e.shared.snapshot())
-            .collect())
+            .collect();
+        // A storage failure must not prevent inspecting or controlling active sessions.
+        let mut historical = self.history.list().unwrap_or_default();
+        historical.retain(|old| !live.iter().any(|current| current.id == old.id));
+        let excess = historical
+            .len()
+            .saturating_add(live.len())
+            .saturating_sub(MAX_RECORDS);
+        historical.drain(..excess.min(historical.len()));
+        historical.append(&mut live);
+        Ok(historical)
     }
     fn logs(&self, id: &str, after: u64) -> Result<SessionLogs> {
-        let shared = self.find(id)?;
-        let logs = shared.logs.lock().unwrap();
-        let dropped_before = logs
-            .entries
-            .front()
-            .map_or(logs.next - 1, |entry| entry.sequence - 1);
-        Ok(SessionLogs {
-            entries: logs
-                .entries
-                .iter()
-                .filter(|e| e.sequence > after)
-                .cloned()
-                .collect(),
-            dropped_before,
-        })
+        if let Ok(shared) = self.find(id) {
+            let logs = shared.logs.lock().unwrap();
+            return Ok(logs_view(&logs.entries, logs.next, after));
+        }
+        self.history.logs(id, after)
     }
     fn windows_processes(&self, id: &str) -> Result<Vec<WindowsProcess>> {
         let shared = self.find(id)?;
@@ -423,6 +512,7 @@ impl ProcessService for LinuxProcesses {
             shared.group.stop.fetch_max(level, Ordering::AcqRel);
             shared.group.changed.notify_all();
             session.state = SessionState::Stopping;
+            shared.persist(&session, false);
         }
         Ok(session.clone())
     }
@@ -596,6 +686,7 @@ impl<'a> Supervisor<'a> {
             // A lightweight switch intentionally takes no full snapshot. Remove
             // only managed DLL layers before Wine updates its builtin DLLs;
             // desired component selections are reapplied afterwards.
+            crate::dxvk_activation::apply_nvapi(&self.plan.prefix, None)?;
             crate::dxvk_activation::apply_vkd3d(&self.plan.prefix, None)?;
             crate::dxvk_activation::apply(&self.plan.prefix, None)?;
             let mut update = self.plan.init.clone().ok_or_else(|| {
@@ -669,11 +760,26 @@ impl<'a> Supervisor<'a> {
                 || crate::dxvk_activation::vkd3d_needed(
                     &self.plan.prefix,
                     self.plan.vkd3d.as_ref(),
+                )
+                || crate::dxvk_activation::nvapi_needed(
+                    &self.plan.prefix,
+                    self.plan.nvapi.as_ref(),
                 ))
             && self.shared.group.stop.load(Ordering::Acquire) == 0
         {
             crate::dxvk_activation::apply(&self.plan.prefix, self.plan.dxvk.as_ref())?;
             crate::dxvk_activation::apply_vkd3d(&self.plan.prefix, self.plan.vkd3d.as_ref())?;
+            crate::dxvk_activation::apply_nvapi(&self.plan.prefix, self.plan.nvapi.as_ref())?;
+            if let Some(bundle) = &self.plan.nvapi {
+                self.shared.log(
+                    "nvapi",
+                    "core",
+                    format!(
+                        "Activated DXVK-NVAPI {} ({})",
+                        bundle.locked.key.version, bundle.locked.artifact_sha256
+                    ),
+                );
+            }
             if let Some(bundle) = &self.plan.vkd3d {
                 self.shared.log(
                     "vkd3d",
@@ -768,22 +874,14 @@ fn coordinate_prefix(shared: Arc<Shared>, plan: &SessionPlan, lock: File) {
     let mut supervisor = Supervisor::new(shared.clone(), plan);
     let mut marked = false;
     let result = (|| -> Result<()> {
-        if marker.exists() || plan.prefix.join("system.reg").exists() {
+        if std::fs::symlink_metadata(&marker).is_ok() || plan.prefix.join("system.reg").exists() {
             preflight(&plan.wait)?;
         }
-        let mark = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .custom_flags(libc::O_NOFOLLOW)
-            .mode(0o600)
-            .open(&marker)?;
-        if !mark.metadata()?.is_file() {
-            return Err(CellarError::new(
-                "unsafe_prefix",
-                "Unsafe session recovery marker",
-            ));
-        }
+        crate::prefix_diagnostics::write_marker(
+            &marker,
+            &shared.group.runtime,
+            &plan.wait.program,
+        )?;
         marked = true;
         supervisor.prepare()?;
         {
@@ -1074,5 +1172,87 @@ pub(crate) fn preflight(wait: &CommandSpec) -> Result<()> {
             ));
         }
         thread::sleep(POLL);
+    }
+}
+
+#[cfg(test)]
+mod integration_tests {
+    use super::*;
+    use crate::components::{ComponentKey, GraphicsBundle, LockedGraphics};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn shared_prefix_identity_checks_graphics_and_sync_but_not_app_wrappers() {
+        let request = LaunchRequest {
+            environment_id: "env-test".into(),
+            runtime_id: "system-wine".into(),
+            executable: "fixture.exe".into(),
+            arguments: vec![],
+            wine_debug: None,
+            display: DisplayPreference::Auto,
+            launch_settings: Default::default(),
+        };
+        let command = CommandSpec {
+            program: "/fixture/wineserver".into(),
+            args: vec!["-w".into()],
+            environment: BTreeMap::from([("WINEFSYNC".into(), "1".into())]),
+            unset_environment: vec![],
+            working_directory: None,
+        };
+        let bundle = |id: &str, version: &str| GraphicsBundle {
+            locked: LockedGraphics {
+                key: ComponentKey {
+                    id: id.into(),
+                    version: version.into(),
+                    os: "linux".into(),
+                    arch: "x86_64".into(),
+                    abi: "windows-pe".into(),
+                },
+                artifact_sha256: "a".repeat(64),
+            },
+            files: vec![],
+        };
+        let plan = SessionPlan {
+            prefix: "/fixture/prefix".into(),
+            init: None,
+            launch: command.clone(),
+            wait: command.clone(),
+            graceful_stop: command.clone(),
+            force_stop: command,
+            windows_probe: None,
+            dxvk: Some(bundle("dxvk", "3.1")),
+            vkd3d: Some(bundle("vkd3d-proton", "3.2")),
+            nvapi: Some(bundle("dxvk-nvapi", "0.9.3")),
+        };
+        let group = PrefixGroup::new(&request, &plan);
+        let mut wrapper = plan.clone();
+        wrapper.launch.program = "/fixture/gamemoderun".into();
+        wrapper
+            .launch
+            .environment
+            .insert("MANGOHUD".into(), "1".into());
+        group.join(&request, &wrapper).unwrap();
+        group.undo_join();
+
+        let mut changed = plan.clone();
+        changed.nvapi = None;
+        assert_eq!(
+            group.join(&request, &changed).unwrap_err().code,
+            "environment_busy"
+        );
+        changed.nvapi = Some(bundle("dxvk-nvapi", "0.9.4"));
+        assert_eq!(
+            group.join(&request, &changed).unwrap_err().code,
+            "environment_busy"
+        );
+        changed = plan.clone();
+        changed
+            .wait
+            .environment
+            .insert("WINEFSYNC".into(), "0".into());
+        assert_eq!(
+            group.join(&request, &changed).unwrap_err().code,
+            "environment_busy"
+        );
     }
 }

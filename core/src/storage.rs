@@ -128,6 +128,23 @@ pub fn validate_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
+fn validate_executable(executable: &str) -> Result<()> {
+    let path = Path::new(executable);
+    if !path.is_absolute()
+        || !path.is_file()
+        || !path
+            .extension()
+            .and_then(|v| v.to_str())
+            .is_some_and(|v| v.eq_ignore_ascii_case("exe"))
+    {
+        return Err(CellarError::new(
+            "invalid_executable",
+            "Select an existing absolute EXE path",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_saved_launch(launch: &LaunchRequest) -> Result<()> {
     launch.launch_settings.validate()?;
     if launch.runtime_id.is_empty()
@@ -166,6 +183,40 @@ impl JsonStorage {
             .applications
             .retain(|a| a.launch.environment_id == id);
         Ok((environment, catalog.applications))
+    }
+    /// Called only while the exclusive usage gate and original prefix lease
+    /// are held. A non-deletion_pending error means publication is known not
+    /// to have happened, so the caller may roll the staged tree back.
+    pub(crate) fn delete_catalog_entry(&self, id: &str, confirmed_name: &str) -> Result<()> {
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        let environment = catalog
+            .environments
+            .iter()
+            .find(|e| e.id == id)
+            .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
+        if environment.name != confirmed_name {
+            return Err(CellarError::new(
+                "environment_changed",
+                "Environment name changed; confirm the new name",
+            ));
+        }
+        catalog.environments.retain(|e| e.id != id);
+        catalog
+            .applications
+            .retain(|a| a.launch.environment_id != id);
+        if let Err(err) = self.save(&catalog) {
+            match self.load() {
+                Ok(current) if current.environments.iter().any(|e| e.id == id) => return Err(err),
+                _ => {
+                    return Err(CellarError::new(
+                        "deletion_pending",
+                        format!("Catalog deletion durability is uncertain: {}", err.message),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
     /// Publish a validated new environment, never exchange or overwrite an
     /// existing directory. A catalog-save failure retains an orphan only if
@@ -303,6 +354,8 @@ impl StorageService for JsonStorage {
             ));
         }
         let mut path = self.root.canonicalize()?;
+        #[cfg(target_os = "linux")]
+        crate::deletion_linux::ensure_clear(&path, environment_id)?;
         for part in ["environments", environment_id, "prefix"] {
             path.push(part);
             match fs::create_dir(&path) {
@@ -343,6 +396,16 @@ impl StorageService for JsonStorage {
                 "Disable VKD3D-Proton first or select DXVK 2.1 or newer",
             ));
         }
+        if env.nvapi.is_some()
+            && !lock
+                .as_ref()
+                .is_some_and(crate::components::dxvk_supports_nvapi)
+        {
+            return Err(CellarError::new(
+                "graphics_dependency",
+                "Disable DXVK-NVAPI first or select DXVK 2.7 or newer",
+            ));
+        }
         env.dxvk = lock;
         let mut result = env.clone();
         self.save(&catalog)?;
@@ -370,6 +433,16 @@ impl StorageService for JsonStorage {
             return Err(CellarError::new(
                 "graphics_dependency",
                 "VKD3D-Proton requires DXVK 2.1 or newer",
+            ));
+        }
+        if env.nvapi.is_some()
+            && !dxvk
+                .as_ref()
+                .is_some_and(crate::components::dxvk_supports_nvapi)
+        {
+            return Err(CellarError::new(
+                "graphics_dependency",
+                "Disable DXVK-NVAPI first or select DXVK 2.7 or newer",
             ));
         }
         env.dxvk = dxvk;
@@ -403,6 +476,77 @@ impl StorageService for JsonStorage {
             ));
         }
         env.vkd3d = lock;
+        let mut result = env.clone();
+        self.save(&catalog)?;
+        self.describe_binding(&mut result)?;
+        Ok(result)
+    }
+    fn set_graphics_stack(
+        &self,
+        environment_id: &str,
+        dxvk: Option<crate::components::LockedDxvk>,
+        vkd3d: Option<crate::components::LockedVkd3d>,
+        nvapi: Option<crate::components::LockedNvapi>,
+    ) -> Result<Environment> {
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        let env = catalog
+            .environments
+            .iter_mut()
+            .find(|e| e.id == environment_id)
+            .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
+        if vkd3d.is_some()
+            && !dxvk
+                .as_ref()
+                .is_some_and(crate::components::dxvk_supports_vkd3d)
+        {
+            return Err(CellarError::new(
+                "graphics_dependency",
+                "VKD3D-Proton requires DXVK 2.1 or newer",
+            ));
+        }
+        if nvapi.is_some()
+            && !dxvk
+                .as_ref()
+                .is_some_and(crate::components::dxvk_supports_nvapi)
+        {
+            return Err(CellarError::new(
+                "graphics_dependency",
+                "DXVK-NVAPI requires DXVK 2.7 or newer",
+            ));
+        }
+        env.dxvk = dxvk;
+        env.vkd3d = vkd3d;
+        env.nvapi = nvapi;
+        let mut result = env.clone();
+        self.save(&catalog)?;
+        self.describe_binding(&mut result)?;
+        Ok(result)
+    }
+    fn set_nvapi(
+        &self,
+        environment_id: &str,
+        lock: Option<crate::components::LockedNvapi>,
+    ) -> Result<Environment> {
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        let env = catalog
+            .environments
+            .iter_mut()
+            .find(|e| e.id == environment_id)
+            .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
+        if lock.is_some()
+            && !env
+                .dxvk
+                .as_ref()
+                .is_some_and(crate::components::dxvk_supports_nvapi)
+        {
+            return Err(CellarError::new(
+                "graphics_dependency",
+                "DXVK-NVAPI needs selected DXVK 2.7 or newer",
+            ));
+        }
+        env.nvapi = lock;
         let mut result = env.clone();
         self.save(&catalog)?;
         self.describe_binding(&mut result)?;
@@ -454,6 +598,72 @@ impl StorageService for JsonStorage {
         Ok(self.load()?.applications)
     }
 
+    fn rename_environment(&self, id: &str, name: &str) -> Result<Environment> {
+        let name = validate_name(name)?;
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        if catalog
+            .environments
+            .iter()
+            .any(|e| e.id != id && e.name.eq_ignore_ascii_case(name))
+        {
+            return Err(CellarError::new(
+                "duplicate_name",
+                "An environment already has this name",
+            ));
+        }
+        let env = catalog
+            .environments
+            .iter_mut()
+            .find(|e| e.id == id)
+            .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
+        env.name = name.into();
+        let mut result = env.clone();
+        self.describe_binding(&mut result)?;
+        self.save(&catalog)?;
+        Ok(result)
+    }
+
+    fn update_application(&self, id: &str, edit: ApplicationEdit) -> Result<Application> {
+        let name = validate_name(&edit.name)?;
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        let index = catalog
+            .applications
+            .iter()
+            .position(|a| a.id == id)
+            .ok_or_else(|| {
+                CellarError::new("application_not_found", "Unknown application shortcut")
+            })?;
+        let old = &catalog.applications[index];
+        if catalog.applications.iter().any(|a| {
+            a.id != id
+                && a.launch.environment_id == old.launch.environment_id
+                && a.name.eq_ignore_ascii_case(name)
+        }) {
+            return Err(CellarError::new(
+                "duplicate_name",
+                "An application in this environment already has this name",
+            ));
+        }
+        let mut result = old.clone();
+        // Renaming or editing arguments must remain possible even when the
+        // old executable was moved or is on a temporarily detached volume.
+        // A changed executable follows the same validation as registration.
+        if result.launch.executable != edit.executable {
+            validate_executable(&edit.executable)?;
+        }
+        result.name = name.into();
+        result.launch.executable = edit.executable;
+        result.launch.arguments = edit.arguments;
+        result.launch.wine_debug = edit.wine_debug;
+        result.launch.display = edit.display;
+        validate_saved_launch(&result.launch)?;
+        catalog.applications[index] = result.clone();
+        self.save(&catalog)?;
+        Ok(result)
+    }
+
     fn register_application(&self, name: &str, launch: LaunchRequest) -> Result<Application> {
         let name = validate_name(name)?;
         launch.launch_settings.validate()?;
@@ -469,19 +679,7 @@ impl StorageService for JsonStorage {
                 "Unknown environment",
             ));
         }
-        let path = Path::new(&launch.executable);
-        if !path.is_absolute()
-            || !path.is_file()
-            || !path
-                .extension()
-                .and_then(|v| v.to_str())
-                .is_some_and(|v| v.eq_ignore_ascii_case("exe"))
-        {
-            return Err(CellarError::new(
-                "invalid_executable",
-                "Select an existing absolute EXE path",
-            ));
-        }
+        validate_executable(&launch.executable)?;
         validate_saved_launch(&launch)?;
         if catalog.applications.iter().any(|a| {
             a.launch.environment_id == launch.environment_id && a.name.eq_ignore_ascii_case(name)
@@ -543,6 +741,7 @@ impl StorageService for JsonStorage {
             template,
             dxvk: None,
             vkd3d: None,
+            nvapi: None,
             launch_settings: Default::default(),
             sync: Default::default(),
             managed_runtime_id: None,

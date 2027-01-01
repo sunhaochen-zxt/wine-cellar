@@ -201,6 +201,34 @@ fn portable_roundtrip_rebases_shortcuts_and_preserves_mapping_text() {
     c.ok("set_launch_settings",json!({"environment_id":env,"sync":"runner_default","settings":{"working_directory":prefix.join("drive_c"),"environment":{"CELLAR_TEST":"portable"}}}));
     c.ok("register_application",json!({"name":"Program","launch":{"environment_id":env,"runtime_id":"system-wine","executable":exe,"launch_settings":{"working_directory":prefix.join("drive_c")},"arguments":["literal test"]}}));
     c.ok("register_application",json!({"name":"Host EXE","launch":{"environment_id":env,"runtime_id":"system-wine","executable":bootstrap}}));
+    // Export a selected-but-not-yet-installed graphics lock and its staged
+    // layer metadata. Portable backups intentionally retain exact identities
+    // even if the target host needs to install the packages later.
+    use wine_cellar_core::{
+        components::{ComponentKey, LockedGraphics},
+        contracts::StorageService,
+        storage::JsonStorage,
+    };
+    let locked = |id: &str, version: &str| LockedGraphics {
+        key: ComponentKey {
+            id: id.into(),
+            version: version.into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            abi: "windows-pe".into(),
+        },
+        artifact_sha256: "a".repeat(64),
+    };
+    let nvapi = locked("dxvk-nvapi", "0.9.3");
+    JsonStorage::new(root.clone())
+        .set_graphics_stack(&env, Some(locked("dxvk", "3.1")), None, Some(nvapi.clone()))
+        .unwrap();
+    fs::create_dir(parent.join(".nvapi")).unwrap();
+    fs::write(
+        parent.join(".nvapi/state.json"),
+        br#"{"serial":"","active":null}"#,
+    )
+    .unwrap();
     let backup = tmp.path().join("backup.cellar");
     let exported = c.ok("export_backup", json!({"environment_id":env,"path":backup}));
     let exported = wait_backup(&mut c, &exported);
@@ -255,6 +283,11 @@ fn portable_roundtrip_rebases_shortcuts_and_preserves_mapping_text() {
         json!(new_prefix.join("drive_c"))
     );
     let environments = other.ok("list_environments", Value::Null);
+    assert_eq!(environments[0]["nvapi"], json!(nvapi));
+    assert_eq!(
+        fs::read(new_prefix.parent().unwrap().join(".nvapi/state.json")).unwrap(),
+        br#"{"serial":"","active":null}"#
+    );
     assert_eq!(
         environments[0]["launch_settings"]["working_directory"],
         json!(new_prefix.join("drive_c"))
@@ -317,5 +350,257 @@ fn portable_roundtrip_rebases_shortcuts_and_preserves_mapping_text() {
             .unwrap()
             .len(),
         1
+    );
+}
+
+/// The legacy v1 manifest lacked NVAPI and optional host tool fields. The
+/// frame stream, digests, and payload representation did not change in v2.
+#[test]
+fn portable_v1_manifest_without_new_optional_fields_imports() {
+    use sha2::{Digest, Sha256};
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = fixture(tmp.path());
+    let root = tmp.path().join("data");
+    let mut c = Client::new(&root, &bin);
+    let env = c.env("Legacy");
+    let fixture_exe = tmp.path().join("fixture.exe");
+    fs::write(&fixture_exe, b"MZ").unwrap();
+    let sid = result_id(&c.start(&env, &fixture_exe, &[]));
+    assert_eq!(c.wait(&sid, &["exited", "failed"])["exit_code"], 0);
+    let prefix = root.join("environments").join(&env).join("prefix");
+    fs::write(prefix.join("save.txt"), b"portable-v1").unwrap();
+    let current = tmp.path().join("current.cellar");
+    let exported = c.ok(
+        "export_backup",
+        json!({"environment_id":env,"path":current}),
+    );
+    assert_eq!(wait_backup(&mut c, &exported)["status"], "succeeded");
+    let data = fs::read(&current).unwrap();
+    let magic = b"WINECELLAR-BACKUP-V1\0".len();
+    let old_len = u32::from_le_bytes(data[magic..magic + 4].try_into().unwrap()) as usize;
+    let start = magic + 4;
+    let old_header = &data[start..start + old_len];
+    let mut legacy: Value = serde_json::from_slice(old_header).unwrap();
+    assert_eq!(legacy["schema_version"], 2);
+    legacy["schema_version"] = json!(1);
+    let environment = legacy["environment"].as_object_mut().unwrap();
+    environment.remove("nvapi");
+    let settings = environment["launch_settings"].as_object_mut().unwrap();
+    settings.remove("mangohud");
+    settings.remove("gamemode");
+    let header = serde_json::to_vec(&legacy).unwrap();
+    let old_digest = format!("{:x}", Sha256::digest(old_header));
+    let new_digest = format!("{:x}", Sha256::digest(&header));
+    let mut body = data[start + old_len..].to_vec();
+    let occurrences: Vec<_> = body
+        .windows(old_digest.len())
+        .enumerate()
+        .filter_map(|(i, window)| (window == old_digest.as_bytes()).then_some(i))
+        .collect();
+    assert_eq!(
+        occurrences.len(),
+        1,
+        "legacy manifest digest must occur only in end frame"
+    );
+    let offset = occurrences[0];
+    body[offset..offset + new_digest.len()].copy_from_slice(new_digest.as_bytes());
+    let mut legacy_bytes = data[..magic].to_vec();
+    legacy_bytes.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    legacy_bytes.extend_from_slice(&header);
+    legacy_bytes.extend_from_slice(&body);
+    let old_archive = tmp.path().join("legacy.cellar");
+    fs::write(&old_archive, legacy_bytes).unwrap();
+
+    let other_root = tmp.path().join("restored");
+    let mut other = Client::new(&other_root, &bin);
+    let task = other.ok(
+        "import_backup",
+        json!({"path":old_archive,"name":"Legacy imported"}),
+    );
+    let imported = wait_backup(&mut other, &task);
+    assert_eq!(imported["status"], "succeeded", "{imported}");
+    let imported_id = imported["environment_id"].as_str().unwrap();
+    assert_eq!(
+        fs::read(
+            other_root
+                .join("environments")
+                .join(imported_id)
+                .join("prefix/save.txt")
+        )
+        .unwrap(),
+        b"portable-v1"
+    );
+    let environment = &other.ok("list_environments", Value::Null)[0];
+    assert!(environment["nvapi"].is_null());
+    assert!(environment["launch_settings"]["mangohud"].is_null());
+    assert!(environment["launch_settings"]["gamemode"].is_null());
+}
+
+#[test]
+fn explicit_deletion_keeps_other_environments_external_targets_and_exported_backups() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = fixture(tmp.path());
+    let root = tmp.path().join("data");
+    let mut c = Client::new(&root, &bin);
+    let env = c.env("Delete me");
+    let fresh = c.env("Fresh");
+    let other = c.env("Keep me");
+    let external = tmp.path().join("external.exe");
+    fs::write(&external, b"MZ original external app").unwrap();
+    let parent = root.join("environments").join(&env);
+    let prefix = parent.join("prefix");
+    let other_prefix = root.join("environments").join(&other).join("prefix");
+    for p in [&prefix, &other_prefix] {
+        fs::create_dir_all(p.join("dosdevices")).unwrap();
+        fs::write(p.join("system.reg"), b"system").unwrap();
+        fs::write(p.join("user.reg"), b"user data").unwrap();
+        symlink(tmp.path(), p.join("dosdevices/z:")).unwrap();
+    }
+    let app = |id: &str| {
+        json!({"name":"Shortcut","launch":{
+            "environment_id":id,"runtime_id":"system-wine","executable":external,
+            "arguments":[],"wine_debug":"-all"
+        }})
+    };
+    c.ok("register_application", app(&env));
+    c.ok("register_application", app(&other));
+    let delete = json!({"environment_id":env,"confirmed_name":"Delete me"});
+    let wrong = c.call(
+        "delete_environment",
+        json!({"environment_id":env,"confirmed_name":"Other name"}),
+    );
+    assert_eq!(wrong["error"]["code"], "environment_changed");
+    assert_eq!(fs::read(prefix.join("user.reg")).unwrap(), b"user data");
+    assert_eq!(
+        c.ok(
+            "delete_environment",
+            json!({"environment_id":fresh,"confirmed_name":"Fresh"})
+        ),
+        true
+    );
+    assert!(!root.join("environments").join(&fresh).exists());
+
+    // Create two actual internal snapshots and a genuine exported archive.
+    let snapshots: Vec<Value> = ["First", "Second"]
+        .into_iter()
+        .map(|name| {
+            let task = c.ok("create_snapshot", json!({"environment_id":env,"name":name}));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let tasks = c.ok("list_snapshot_tasks", Value::Null);
+                let item = tasks
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|x| x["id"] == task["id"])
+                    .unwrap();
+                if item["status"] == "succeeded" {
+                    break item["snapshot"].clone();
+                }
+                assert_eq!(item["status"], "running", "{item}");
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        })
+        .collect();
+    let backup = tmp.path().join("portable.wcb");
+    let task = c.ok("export_backup", json!({"environment_id":env,"path":backup}));
+    assert_eq!(wait_backup(&mut c, &task)["status"], "succeeded");
+    let archive_bytes = fs::read(&backup).unwrap();
+    let bad_export = other_prefix.join("unsafe.wcb");
+    let task = c.ok(
+        "export_backup",
+        json!({"environment_id":env,"path":bad_export}),
+    );
+    assert_eq!(wait_backup(&mut c, &task)["status"], "failed");
+    assert!(!bad_export.exists());
+    assert_eq!(
+        c.call("delete_environment", delete.clone())["error"]["code"],
+        "snapshots_exist"
+    );
+
+    let snapshot_delete =
+        |index: usize| json!({"environment_id":env,"snapshot_id":snapshots[index]["id"]});
+    let records = root.join("snapshots").join(&env);
+    let first = records.join(snapshots[0]["id"].as_str().unwrap());
+    let second = records.join(snapshots[1]["id"].as_str().unwrap());
+    // A genuine independent lease prevents both types of deletion.
+    let lease = wine_cellar_core::prefix_lock::acquire(&prefix).unwrap();
+    assert_eq!(
+        c.call("delete_snapshot", snapshot_delete(0))["error"]["code"],
+        "environment_busy"
+    );
+    assert_eq!(
+        c.call("delete_environment", delete.clone())["error"]["code"],
+        "environment_busy"
+    );
+    drop(lease);
+    fs::write(parent.join(".session-active"), b"legacy").unwrap();
+    assert_eq!(
+        c.call("delete_snapshot", snapshot_delete(0))["error"]["code"],
+        "recovery_required"
+    );
+    fs::remove_file(parent.join(".session-active")).unwrap();
+    fs::write(first.join(".pending"), b"interrupted recovery").unwrap();
+    assert_eq!(
+        c.call("delete_snapshot", snapshot_delete(0))["error"]["code"],
+        "recovery_required"
+    );
+    assert!(first.exists());
+    fs::remove_file(first.join(".pending")).unwrap();
+    assert_eq!(c.ok("delete_snapshot", snapshot_delete(0)), true);
+    assert!(!first.exists());
+    assert!(second.exists());
+    assert_eq!(fs::read(prefix.join("user.reg")).unwrap(), b"user data");
+    assert_eq!(c.ok("delete_snapshot", snapshot_delete(1)), true);
+    assert_eq!(
+        c.ok("list_snapshots", json!({"environment_id":env})),
+        json!([])
+    );
+    // A previous-version or manually copied portable archive inside the
+    // target tree blocks deletion; neither its bytes nor the prefix change.
+    let inside = prefix.join("backup-with-unrelated-extension");
+    fs::copy(&backup, &inside).unwrap();
+    assert_eq!(
+        c.call("delete_environment", delete.clone())["error"]["code"],
+        "backup_inside_deletion"
+    );
+    assert_eq!(fs::read(&inside).unwrap(), archive_bytes);
+    fs::rename(&inside, tmp.path().join("rescued.wcb")).unwrap();
+
+    // External Wine process refusal uses the non-killing wineserver wait.
+    fs::write(prefix.join("foreign"), b"active").unwrap();
+    assert_eq!(
+        c.call("delete_environment", delete.clone())["error"]["code"],
+        "environment_busy"
+    );
+    assert!(prefix.join("foreign").exists());
+    assert!(!prefix.join("stop").exists());
+    fs::remove_file(prefix.join("foreign")).unwrap();
+    assert_eq!(c.ok("delete_environment", delete), true);
+    assert!(!parent.exists());
+    assert_eq!(fs::read(&backup).unwrap(), archive_bytes);
+    assert_eq!(fs::read(&external).unwrap(), b"MZ original external app");
+    assert_eq!(
+        fs::read(other_prefix.join("user.reg")).unwrap(),
+        b"user data"
+    );
+    let environments = c.ok("list_environments", Value::Null);
+    assert_eq!(environments.as_array().unwrap().len(), 1);
+    assert_eq!(environments[0]["id"], other);
+    let apps = c.ok("list_applications", Value::Null);
+    assert_eq!(apps.as_array().unwrap().len(), 1);
+    assert_eq!(apps[0]["launch"]["environment_id"], other);
+    assert_eq!(
+        fs::read_dir(root.join(".deletion-pending"))
+            .unwrap()
+            .count(),
+        0
+    );
+    // The deleted requested ID cannot be silently re-created by launch.
+    assert_eq!(
+        c.call("prefix_diagnostics", json!({"environment_id":env}))["error"]["code"],
+        "environment_not_found"
     );
 }

@@ -288,7 +288,7 @@ impl Walker<'_> {
                 }
                 match name.as_bytes() {
                     b"prefix" => found_prefix = true,
-                    b".dxvk" | b".vkd3d" | b".runner-binding.json" => (),
+                    b".dxvk" | b".vkd3d" | b".nvapi" | b".runner-binding.json" => (),
                     b".session-active" => {
                         return Err(err(
                             "environment_busy",
@@ -330,7 +330,8 @@ impl Walker<'_> {
             let mode = meta.mode() & 0o7777;
             let dst = self.dest.map(|root| root.join(&child_rel));
             if depth == 0
-                && ((name == "prefix" || name == ".dxvk" || name == ".vkd3d") && !meta.is_dir()
+                && ((name == "prefix" || name == ".dxvk" || name == ".vkd3d" || name == ".nvapi")
+                    && !meta.is_dir()
                     || name == ".runner-binding.json" && !meta.is_file())
             {
                 return Err(err(

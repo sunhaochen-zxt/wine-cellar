@@ -22,6 +22,7 @@ pub struct SessionPlan {
     pub windows_probe: Option<CommandSpec>,
     pub dxvk: Option<crate::components::DxvkBundle>,
     pub vkd3d: Option<crate::components::Vkd3dBundle>,
+    pub nvapi: Option<crate::components::NvapiBundle>,
 }
 
 impl SessionPlan {

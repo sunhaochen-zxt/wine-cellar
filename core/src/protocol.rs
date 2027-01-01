@@ -24,6 +24,18 @@ pub enum Action {
         name: String,
         template: Template,
     },
+    RenameEnvironment {
+        environment_id: String,
+        name: String,
+    },
+    DeleteEnvironment {
+        environment_id: String,
+        confirmed_name: String,
+    },
+    DeleteSnapshot {
+        environment_id: String,
+        snapshot_id: String,
+    },
     ListRuntimes,
     SwitchRunner {
         environment_id: String,
@@ -78,11 +90,22 @@ pub enum Action {
         environment_id: String,
         key: Option<ComponentKey>,
     },
+    SelectGraphicsStack {
+        environment_id: String,
+        dxvk_key: Option<ComponentKey>,
+        vkd3d_key: Option<ComponentKey>,
+        nvapi_key: Option<ComponentKey>,
+    },
+    SelectNvapi {
+        environment_id: String,
+        key: Option<ComponentKey>,
+    },
     RegisterComponent(Box<ComponentManifest>),
     ImportComponent {
         manifest_path: String,
     },
     InstallComponent(InstallRequest),
+    ImportLocalRunner(ImportLocalRunnerRequest),
     ListInstallTasks,
     CancelInstall {
         task_id: String,
@@ -101,6 +124,10 @@ pub enum Action {
         name: String,
         launch: LaunchRequest,
     },
+    UpdateApplication {
+        application_id: String,
+        edit: ApplicationEdit,
+    },
     RemoveApplication {
         application_id: String,
     },
@@ -118,6 +145,12 @@ pub enum Action {
     StartSession(LaunchRequest),
     LaunchTool(NativeToolRequest),
     ListSessions,
+    PrefixDiagnostics {
+        environment_id: String,
+    },
+    VerifyPrefixRecovery {
+        environment_id: String,
+    },
     SessionLogs {
         session_id: String,
         #[serde(default)]
@@ -286,6 +319,42 @@ impl Core {
             plan.launch.unset_environment.push("VKD3D_LOG_FILE".into());
             plan.vkd3d = Some(bundle);
         }
+        if let Some(locked) = environment.nvapi {
+            if !plan
+                .dxvk
+                .as_ref()
+                .is_some_and(|bundle| dxvk_supports_nvapi(&bundle.locked))
+            {
+                return Err(CellarError::new(
+                    "graphics_dependency",
+                    "DXVK-NVAPI requires DXVK 2.7 or newer",
+                ));
+            }
+            let bundle = self.services.components.resolve_nvapi(&locked.key)?;
+            if bundle.locked != locked {
+                return Err(CellarError::new(
+                    "component_lock_mismatch",
+                    "Selected DXVK-NVAPI digest differs from the environment lock",
+                ));
+            }
+            plan.launch
+                .environment
+                .entry("WINEDLLOVERRIDES".into())
+                .and_modify(|v| v.push_str(";nvapi,nvapi64,nvofapi64=n"))
+                .or_insert_with(|| "nvapi,nvapi64,nvofapi64=n".into());
+            plan.launch
+                .environment
+                .insert("DXVK_ENABLE_NVAPI".into(), "1".into());
+            plan.launch
+                .environment
+                .insert("DXVK_NVAPI_LOG_LEVEL".into(), "info".into());
+            plan.launch
+                .unset_environment
+                .push("DXVK_NVAPI_LOG_PATH".into());
+            // This integration installs only Windows DLLs, never the optional
+            // host Reflex Vulkan layer nor vendor driver libraries.
+            plan.nvapi = Some(bundle);
+        }
         // Configuration/recovery tools must remain usable even if a custom
         // application directory or DLL rule is no longer valid. Keep the
         // prefix-wide synchronization and managed graphics selection.
@@ -301,6 +370,11 @@ impl Core {
             &request.launch_settings,
             environment.sync,
         )?;
+        self.services.runtime.configure_game_tools(
+            defaults,
+            &request.launch_settings,
+            &mut plan,
+        )?;
         Ok(json!(self.services.process.start(request, plan)?))
     }
     fn dispatch(&self, action: Action) -> Result<Value> {
@@ -313,10 +387,19 @@ impl Core {
                 | Action::LaunchTool(_)
                 | Action::LaunchApplication { .. }
                 | Action::SwitchRunner { .. }
+                | Action::VerifyPrefixRecovery { .. }
+                | Action::PrefixDiagnostics { .. }
+                | Action::ListSnapshots { .. }
                 | Action::SelectDxvk { .. }
                 | Action::SelectGraphics { .. }
                 | Action::SelectVkd3d { .. }
+                | Action::SelectNvapi { .. }
+                | Action::SelectGraphicsStack { .. }
                 | Action::CreateEnvironment { .. }
+                | Action::RenameEnvironment { .. }
+                | Action::SetLaunchSettings { .. }
+                | Action::UpdateApplicationSettings { .. }
+                | Action::UpdateApplication { .. }
                 | Action::RegisterApplication { .. }
                 | Action::RemoveApplication { .. }
                 | Action::CreateSnapshot { .. }
@@ -337,6 +420,7 @@ impl Core {
                         "Discover host Wine and verified installed runner versions (not yet launched)",
                     ),
                     self.services.storage.prefix_capability(),
+                    self.services.process.diagnostics_capability(),
                     Capability::new(
                         Feature::RunnerMigration,
                         self.services.snapshots.migration_available(),
@@ -348,12 +432,18 @@ impl Core {
                         "Stopped-prefix verified snapshots and retained recovery copies",
                     ),
                     Capability::new(
+                        Feature::ManagedDeletion,
+                        self.services.snapshots.deletion_available(),
+                        "Explicit stopped-prefix and internal snapshot deletion",
+                    ),
+                    Capability::new(
                         Feature::PortableBackups,
                         self.services.snapshots.available(),
                         "Local portable environment archive export and import",
                     ),
                 ];
                 capabilities.extend(self.services.display.capabilities());
+                capabilities.extend(self.services.runtime.game_tool_capabilities());
                 capabilities.extend([
                     self.services.input.capability(),
                     self.services.audio.capability(),
@@ -392,6 +482,24 @@ impl Core {
                             "Unknown environment"
                         ))?
                 )
+            }
+            Action::DeleteEnvironment {
+                environment_id,
+                confirmed_name,
+            } => {
+                self.services
+                    .snapshots
+                    .delete_environment(&environment_id, &confirmed_name)?;
+                json!(true)
+            }
+            Action::DeleteSnapshot {
+                environment_id,
+                snapshot_id,
+            } => {
+                self.services
+                    .snapshots
+                    .delete_snapshot(&environment_id, &snapshot_id)?;
+                json!(true)
             }
             Action::ListSnapshots { environment_id } => {
                 json!(self.services.snapshots.list(&environment_id)?)
@@ -484,6 +592,38 @@ impl Core {
                 };
                 json!(self.services.storage.set_vkd3d(&environment_id, lock)?)
             }
+            Action::SelectGraphicsStack {
+                environment_id,
+                dxvk_key,
+                vkd3d_key,
+                nvapi_key,
+            } => {
+                let dxvk = dxvk_key
+                    .map(|k| self.services.components.resolve_dxvk(&k).map(|b| b.locked))
+                    .transpose()?;
+                let vkd3d = vkd3d_key
+                    .map(|k| self.services.components.resolve_vkd3d(&k).map(|b| b.locked))
+                    .transpose()?;
+                let nvapi = nvapi_key
+                    .map(|k| self.services.components.resolve_nvapi(&k).map(|b| b.locked))
+                    .transpose()?;
+                json!(self.services.storage.set_graphics_stack(
+                    &environment_id,
+                    dxvk,
+                    vkd3d,
+                    nvapi
+                )?)
+            }
+            Action::SelectNvapi {
+                environment_id,
+                key,
+            } => {
+                let lock = match key {
+                    Some(key) => Some(self.services.components.resolve_nvapi(&key)?.locked),
+                    None => None,
+                };
+                json!(self.services.storage.set_nvapi(&environment_id, lock)?)
+            }
             Action::RegisterComponent(manifest) => {
                 json!(self.services.components.register(*manifest)?)
             }
@@ -491,6 +631,9 @@ impl Core {
                 json!(self.services.components.import(&manifest_path)?)
             }
             Action::InstallComponent(request) => json!(self.services.components.install(request)?),
+            Action::ImportLocalRunner(request) => {
+                json!(self.services.components.import_local_runner(request)?)
+            }
             Action::ListInstallTasks => json!(self.services.components.tasks()?),
             Action::CancelInstall { task_id } => json!(self.services.components.cancel(&task_id)?),
             Action::StartSession(request) => self.launch(request)?,
@@ -515,6 +658,16 @@ impl Core {
             Action::ListApplications => json!(self.services.storage.applications()?),
             Action::RegisterApplication { name, launch } => {
                 json!(self.services.storage.register_application(&name, launch)?)
+            }
+            Action::UpdateApplication {
+                application_id,
+                edit,
+            } => {
+                json!(
+                    self.services
+                        .storage
+                        .update_application(&application_id, edit)?
+                )
             }
             Action::RemoveApplication { application_id } => {
                 self.services.storage.remove_application(&application_id)?;
@@ -563,11 +716,29 @@ impl Core {
                 json!(true)
             }
             Action::ListSessions => json!(self.services.process.list()?),
+            Action::PrefixDiagnostics { environment_id } => {
+                let prefix = self.services.storage.prefix(&environment_id)?;
+                json!(self.services.runtime.prefix_diagnostics(&prefix)?)
+            }
+            Action::VerifyPrefixRecovery { environment_id } => {
+                let prefix = self.services.storage.prefix(&environment_id)?;
+                json!(self.services.runtime.verify_prefix_recovery(&prefix)?)
+            }
             Action::SessionLogs { session_id, after } => {
                 json!(self.services.process.logs(&session_id, after)?)
             }
             Action::StopSession { session_id, mode } => {
                 json!(self.services.process.stop(&session_id, mode)?)
+            }
+            Action::RenameEnvironment {
+                environment_id,
+                name,
+            } => {
+                json!(
+                    self.services
+                        .storage
+                        .rename_environment(&environment_id, &name)?
+                )
             }
             Action::ListEnvironments => json!(self.services.storage.list()?),
             Action::CreateEnvironment { name, template } => {

@@ -22,6 +22,18 @@ pub struct LaunchSettings {
     pub dll_overrides: BTreeMap<String, Option<DllMode>>,
     /// None inherits/defaults; Default explicitly uses the host's default.
     pub gpu: Option<GpuPreference>,
+    /// None inherits/defaults; true explicitly requests the host overlay.
+    pub mangohud: Option<bool>,
+    /// None inherits/defaults; true requests host GameMode for this launch.
+    pub gamemode: Option<bool>,
+}
+impl LaunchSettings {
+    pub fn effective_game_tools(&self, overrides: &Self) -> (Option<bool>, Option<bool>) {
+        (
+            overrides.mangohud.or(self.mangohud),
+            overrides.gamemode.or(self.gamemode),
+        )
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -76,6 +88,7 @@ const GPU_KEYS: [&str; 4] = [
 ];
 const DXVK_DLLS: [&str; 5] = ["d3d8", "d3d9", "d3d10core", "d3d11", "dxgi"];
 const VKD3D_DLLS: [&str; 2] = ["d3d12", "d3d12core"];
+const NVAPI_DLLS: [&str; 3] = ["nvapi", "nvapi64", "nvofapi64"];
 
 fn invalid(message: impl Into<String>) -> CellarError {
     CellarError::new("invalid_launch_settings", message)
@@ -202,6 +215,7 @@ pub fn apply(
         };
         if (plan.dxvk.is_some() && DXVK_DLLS.contains(&name.as_str()))
             || (plan.vkd3d.is_some() && VKD3D_DLLS.contains(&name.as_str()))
+            || (plan.nvapi.is_some() && NVAPI_DLLS.contains(&name.as_str()))
         {
             return Err(invalid(format!(
                 "{name} is controlled by the selected graphics component; disable it before overriding this DLL"
@@ -221,6 +235,15 @@ pub fn apply(
             .or_insert(custom);
     }
     for (key, value) in variables {
+        if plan.nvapi.is_some()
+            && ["DXVK_ENABLE_NVAPI", "DXVK_NVAPI_LOG_PATH"]
+                .iter()
+                .any(|k| k.eq_ignore_ascii_case(&key))
+        {
+            return Err(invalid(format!(
+                "{key} is managed by the selected DXVK-NVAPI component; remove this override"
+            )));
+        }
         match value {
             Some(value) => {
                 plan.launch.unset_environment.retain(|k| k != &key);
@@ -326,6 +349,7 @@ mod tests {
             windows_probe: Some(spec),
             dxvk: None,
             vkd3d: None,
+            nvapi: None,
         }
     }
     #[test]

@@ -117,7 +117,9 @@ fn env(storage: &JsonStorage, environment_id: &str) -> Result<Environment> {
 fn record_dir(root: &Path, environment_id: &str) -> Result<PathBuf> {
     let storage = JsonStorage::new(root.to_path_buf());
     env(&storage, environment_id)?;
-    let base = root.canonicalize()?.join("snapshots");
+    let canonical = root.canonicalize()?;
+    crate::deletion_linux::ensure_clear(&canonical, environment_id)?;
+    let base = canonical.join("snapshots");
     plain_dir(&base, true)?;
     let path = base.join(environment_id);
     plain_dir(&path, true)?;
@@ -213,6 +215,7 @@ pub(crate) fn check_component_references(
                 info.managed_runtime_id.as_deref() == Some(id) || bound.as_deref() == Some(id)
             }) || info.dxvk.as_ref().is_some_and(|lock| &lock.key == key)
                 || info.vkd3d.as_ref().is_some_and(|lock| &lock.key == key)
+                || info.nvapi.as_ref().is_some_and(|lock| &lock.key == key)
                 || crate::dxvk_activation::references_component(&data, key)?
             {
                 return Err(err(
@@ -240,6 +243,7 @@ fn info(e: &Environment, name: String, digest: TreeDigest) -> Result<PrefixSnaps
         managed_runtime_id: e.managed_runtime_id.clone(),
         dxvk: e.dxvk.clone(),
         vkd3d: e.vkd3d.clone(),
+        nvapi: e.nvapi.clone(),
         tree_sha256: digest.sha256,
         logical_bytes: digest.bytes,
         objects: digest.objects,
@@ -257,6 +261,7 @@ pub(crate) fn quiescent(prefix: &Path) -> Result<()> {
     if present(&parent.join(".session-active"))?
         || present(&parent.join(".dxvk/transaction"))?
         || present(&parent.join(".vkd3d/transaction"))?
+        || present(&parent.join(".nvapi/transaction"))?
     {
         return Err(err(
             "recovery_required",
@@ -470,10 +475,13 @@ fn perform(
                     }
                 }
             }
-            if snapshot.dxvk != environment.dxvk || snapshot.vkd3d != environment.vkd3d {
+            if snapshot.dxvk != environment.dxvk
+                || snapshot.vkd3d != environment.vkd3d
+                || snapshot.nvapi != environment.nvapi
+            {
                 return Err(err(
                     "graphics_mismatch",
-                    "Select the DXVK and VKD3D-Proton versions recorded in this snapshot before restoring",
+                    "Select the DXVK, VKD3D-Proton and DXVK-NVAPI versions recorded in this snapshot before restoring",
                 ));
             }
             let copied = work.tree(&source.join("data"), Some(&data), "copying_snapshot")?;
@@ -550,6 +558,7 @@ fn perform(
             // Remove active DXVK from the clone before Wine changes builtin
             // DLLs. Only rebuild the desired component against the new runner.
             work.phase("restoring_graphics_builtins");
+            crate::dxvk_activation::apply_nvapi(&staged_prefix, None)?;
             crate::dxvk_activation::apply_vkd3d(&staged_prefix, None)?;
             crate::dxvk_activation::apply(&staged_prefix, None)?;
             work.check()?;
@@ -589,6 +598,27 @@ fn perform(
                     ));
                 }
                 crate::dxvk_activation::apply_vkd3d(&staged_prefix, Some(&bundle))?;
+            }
+            if let Some(selected) = &environment.nvapi {
+                if !environment
+                    .dxvk
+                    .as_ref()
+                    .is_some_and(crate::components::dxvk_supports_nvapi)
+                {
+                    return Err(err(
+                        "graphics_dependency",
+                        "DXVK-NVAPI requires DXVK 2.7 or newer",
+                    ));
+                }
+                let bundle = crate::component_store::ComponentManager::new(root.to_path_buf())
+                    .resolve_nvapi(&selected.key)?;
+                if &bundle.locked != selected {
+                    return Err(err(
+                        "component_lock_mismatch",
+                        "Selected DXVK-NVAPI digest changed",
+                    ));
+                }
+                crate::dxvk_activation::apply_nvapi(&staged_prefix, Some(&bundle))?;
             }
             // Sync the migrated copy; all Wine processes inside the isolated
             // namespace have exited before it can be published.
@@ -670,20 +700,19 @@ impl LinuxSnapshots {
         thread::Builder::new()
             .name("cellar-snapshot".into())
             .spawn(move || {
-                let _usage_guard = usage_guard;
-                worker.complete(perform(
-                    &root,
-                    runtime.as_ref(),
-                    &environment_id,
-                    request,
-                    &worker,
-                ));
+                let result = perform(&root, runtime.as_ref(), &environment_id, request, &worker);
+                // No prefix mutation remains after perform returns.
+                drop(usage_guard);
+                worker.complete(result);
             })?;
         tasks.push(task);
         Ok(state)
     }
 }
 impl SnapshotService for LinuxSnapshots {
+    fn deletion_available(&self) -> bool {
+        true
+    }
     fn available(&self) -> bool {
         true
     }
@@ -702,6 +731,74 @@ impl SnapshotService for LinuxSnapshots {
         }
         self.start(environment_id, Request::Restore(snapshot_id.to_owned()))
     }
+    fn delete_snapshot(&self, environment_id: &str, snapshot_id: &str) -> Result<()> {
+        let _usage = crate::component_usage::exclusive(&self.root)?;
+        let storage = JsonStorage::new(self.root.clone());
+        let environment = env(&storage, environment_id)?;
+        if !valid_id(snapshot_id, "snapshot-") {
+            return Err(err("invalid_snapshot", "Invalid snapshot ID"));
+        }
+        let root = self.root.canonicalize()?;
+        let (_, _lease) = crate::deletion_linux::stopped_lease(
+            &root,
+            environment_id,
+            self.runtime.as_ref(),
+            environment.managed_runtime_id.as_deref(),
+        )?;
+        let source = record_dir(&root, environment_id)?.join(snapshot_id);
+        let record = read_record(&source, environment_id, snapshot_id)?;
+        if record.pending_recovery {
+            return Err(err(
+                "recovery_required",
+                "This interrupted recovery snapshot cannot be deleted until recovery has been resolved",
+            ));
+        }
+        crate::deletion_linux::Stage::begin(&root, environment_id, source, &record.name)?.commit()
+    }
+
+    fn delete_environment(&self, environment_id: &str, confirmed_name: &str) -> Result<()> {
+        let _usage = crate::component_usage::exclusive(&self.root)?;
+        let storage = JsonStorage::new(self.root.clone());
+        let environment = env(&storage, environment_id)?;
+        if environment.name != confirmed_name {
+            return Err(err(
+                "environment_changed",
+                "Environment name changed; confirm the new name",
+            ));
+        }
+        let root = self.root.canonicalize()?;
+        let (source, _lease) = crate::deletion_linux::stopped_lease(
+            &root,
+            environment_id,
+            self.runtime.as_ref(),
+            environment.managed_runtime_id.as_deref(),
+        )?;
+        let snapshots = root.join("snapshots");
+        if crate::deletion_linux::metadata(&snapshots)?.is_some() {
+            plain_dir(&snapshots, false)?;
+            let records = snapshots.join(environment_id);
+            if crate::deletion_linux::metadata(&records)?.is_some() {
+                plain_dir(&records, false)?;
+                if fs::read_dir(&records)?.next().transpose()?.is_some() {
+                    return Err(err(
+                        "snapshots_exist",
+                        "Delete this environment's internal snapshots individually in the Snapshots dialog first; unresolved recovery data must be kept",
+                    ));
+                }
+            }
+        }
+        let stage =
+            crate::deletion_linux::Stage::begin(&root, environment_id, source, &environment.name)?;
+        match storage.delete_catalog_entry(environment_id, confirmed_name) {
+            Ok(()) => stage.commit(),
+            Err(e) if e.code == "deletion_pending" => Err(stage.retain(e.message)),
+            Err(e) => {
+                stage.rollback()?;
+                Err(e)
+            }
+        }
+    }
+
     fn migration_available(&self) -> bool {
         self.runtime.migration_available()
     }

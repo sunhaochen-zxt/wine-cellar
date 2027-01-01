@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -10,13 +10,19 @@ pub enum Feature {
     RuntimeDiscovery,
     PrefixStorage,
     Snapshots,
+    ManagedDeletion,
     PortableBackups,
     RunnerMigration,
     Wayland,
     X11,
     Input,
     Audio,
+    #[serde(rename = "mangohud")]
+    MangoHud,
+    #[serde(rename = "gamemode")]
+    GameMode,
     ProcessManagement,
+    SessionDiagnostics,
     Lifecycle,
 }
 
@@ -68,6 +74,8 @@ pub struct Environment {
     pub dxvk: Option<crate::components::LockedDxvk>,
     #[serde(default)]
     pub vkd3d: Option<crate::components::LockedVkd3d>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nvapi: Option<crate::components::LockedNvapi>,
     #[serde(default)]
     pub launch_settings: crate::launch_settings::LaunchSettings,
     #[serde(default)]
@@ -121,6 +129,18 @@ pub struct LaunchRequest {
     pub launch_settings: crate::launch_settings::LaunchSettings,
 }
 
+/// Editable shortcut metadata. Environment, runtime and dedicated launch
+/// overrides remain owned by their existing operations.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplicationEdit {
+    pub name: String,
+    pub executable: String,
+    pub arguments: Vec<String>,
+    pub wine_debug: Option<String>,
+    pub display: DisplayPreference,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DisplayPreference {
@@ -138,10 +158,11 @@ pub enum SessionState {
     Stopping,
     Exited,
     Failed,
+    Interrupted,
 }
 impl SessionState {
     pub fn terminal(self) -> bool {
-        matches!(self, Self::Exited | Self::Failed)
+        matches!(self, Self::Exited | Self::Failed | Self::Interrupted)
     }
 }
 
@@ -164,6 +185,23 @@ pub struct Session {
     pub processes: Vec<OwnedProcess>,
     pub exit_code: Option<i32>,
     pub error: Option<CellarError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrefixStatus {
+    Untracked,
+    Leased,
+    RecoveryRequired,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrefixDiagnostics {
+    pub status: PrefixStatus,
+    pub recorded_runtime_id: Option<String>,
+    pub can_verify_recovery: bool,
+    pub detail: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

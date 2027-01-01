@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "key": {
+    "id": "bottles-caffe",
+    "version": "10.0",
+    "os": "linux",
+    "arch": "x86_64",
+    "abi": "glibc-wow64"
+  },
+  "name": "Caffe 10.0 (WoW64)",
+  "kind": "runner",
+  "provider": "bottlesdevs/wine",
+  "license": "LGPL-2.1-or-later",
+  "source_url": "https://github.com/bottlesdevs/wine/tree/caffe-10.0",
+  "dependencies": [],
+  "conflicts": [],
+  "capabilities": [
+    "wine",
+    "wow64"
+  ],
+  "artifact": {
+    "url": "https://github.com/bottlesdevs/wine/releases/download/caffe-10.0/caffe-10.0-x86_64.tar.xz",
+    "sha256": "cfe9642fc4dbfbbdfa2b0efc393fb1d23d916aad1535c104fdf43bd956ad6636",
+    "size_bytes": 64194468,
+    "format": "tar_xz"
+  }
+}

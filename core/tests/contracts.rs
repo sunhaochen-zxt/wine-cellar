@@ -28,6 +28,7 @@ impl StorageService for MockStorage {
             template,
             dxvk: None,
             vkd3d: None,
+            nvapi: None,
             launch_settings: Default::default(),
             sync: Default::default(),
             managed_runtime_id: None,

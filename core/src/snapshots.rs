@@ -19,6 +19,8 @@ pub struct PrefixSnapshot {
     pub dxvk: Option<LockedDxvk>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vkd3d: Option<crate::components::LockedVkd3d>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nvapi: Option<crate::components::LockedNvapi>,
     pub tree_sha256: String,
     pub logical_bytes: u64,
     pub objects: u64,
@@ -53,6 +55,9 @@ pub trait SnapshotService: Send + Sync {
     fn available(&self) -> bool {
         false
     }
+    fn deletion_available(&self) -> bool {
+        false
+    }
     fn list(&self, _environment_id: &str) -> Result<Vec<PrefixSnapshot>> {
         unsupported()
     }
@@ -60,6 +65,12 @@ pub trait SnapshotService: Send + Sync {
         unsupported()
     }
     fn restore(&self, _environment_id: &str, _snapshot_id: &str) -> Result<SnapshotTask> {
+        unsupported()
+    }
+    fn delete_snapshot(&self, _environment_id: &str, _snapshot_id: &str) -> Result<()> {
+        unsupported()
+    }
+    fn delete_environment(&self, _environment_id: &str, _confirmed_name: &str) -> Result<()> {
         unsupported()
     }
     fn migrate(&self, _environment_id: &str, _runtime_id: &str) -> Result<SnapshotTask> {

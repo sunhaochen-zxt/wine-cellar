@@ -538,3 +538,144 @@ target/release/examples/linux_portable_remove_smoke "$PWD/target/release/wine-ce
 The test intentionally writes a marker, adds a shortcut, imports a new
 environment and removes the unused DXVK package from the disposable
 test catalog only. Do not run it on a personal prefix.
+## Generic relocatable runner catalog
+
+In addition to Kron4ek Wine 10.0/11.0 WoW64, the Linux built-in catalog
+pins two official bottlesdevs/wine x86-64 releases (Caffe: new WoW64;
+Soda: multilib with both 64-bit and 32-bit Unix libraries):
+
+| Release | Official archive SHA-256 | Bytes |
+|---|---|---:|
+| [Caffe 10.0](https://github.com/bottlesdevs/wine/releases/tag/caffe-10.0) | `cfe9642fc4dbfbbdfa2b0efc393fb1d23d916aad1535c104fdf43bd956ad6636` | 64194468 |
+| [Soda 11.0-10](https://github.com/bottlesdevs/wine/releases/tag/soda-11.0-10) | `14633fabd180d308d2c1ebcb84a16f36d0484dded5809c64f8a7c93e654d7296` | 174028776 |
+
+Both publisher-pinned local archives were staged through the real IPC
+installer in a disposable data root on Linux x86-64, their tree integrity
+indexes verified, listed together with distinct managed IDs, and the
+production resolver ran bounded `--version` checks successfully on both
+matching Wine and wineserver binaries:
+`GENERIC_RUNNER_STAGE_SMOKE_PASS`. This is archive/layout/loader validation;
+it does not claim prefix initialization, actual program compatibility,
+graphics throughput or physical GPU testing. No GitHub Actions ran.
+
+To repeat with the exact release archives in a local directory:
+
+```sh
+cd core
+cargo build --release --locked --example linux_generic_runner_stage_smoke --bin wine-cellar-core
+target/release/examples/linux_generic_runner_stage_smoke \
+  "$PWD/target/release/wine-cellar-core" /absolute/fresh-test-data /absolute/archive-dir
+```
+
+The generic ABI profile is independent of branding and existing callers
+can import other compatible pinned manifests. An explicit fixture confirms
+that declaring `glibc-wow64` cannot make a 64-bit-only layout acceptable.
+The inspected Vaniglia 10.19 x86-64 package has only the x86-64 Windows
+DLL tree, not i386-windows, so is not offered under this WoW64 profile.
+A separate Wine64-only profile would need explicit executable architecture,
+prefix-switch and graphics compatibility rules. Proton/Steam-specific
+startup adapters are intentionally outside this generic Wine integration.
+
+Kron4ek's 11.0 Staging variants were also verified against the official
+release asset digests and exact downloaded byte sizes:
+
+| Release | Official archive SHA-256 | Bytes |
+|---|---|---:|
+| [Wine 11.0 Staging](https://github.com/Kron4ek/Wine-Builds/releases/tag/11.0) | `e6538a417dd2e7f738ad77addf74bfd9e45c9d970653674f93bde2df29055f2f` | 74975524 |
+| [Wine 11.0 Staging-TKG](https://github.com/Kron4ek/Wine-Builds/releases/tag/11.0) | `4cd7d6a7bd9aa1352ac1b16bed6ada696aee253beab2bde428b1944512fd9212` | 75000500 |
+
+Both exact local archives passed real IPC staging, separate managed
+runtime discovery and the production full-tree reverify plus bounded
+Wine/wineserver version probes (`GENERIC_RUNNER_STAGE_SMOKE_PASS`).
+The two component IDs differ from each other and from vanilla Wine 11.0;
+no Proton, Steam, or brand-specific startup adapter is involved. This
+staging validation alone does not prove actual application behavior.
+
+A separate Debian 13 x86-64 QEMU boot ran actual PE32 and PE32+
+cmd.exe processes using Caffe, Staging and Staging-TKG, each exiting 0.
+Soda's first launch without 32-bit glibc failed because its i386 Unix
+loader was unavailable. Its catalog entry now uses the generic
+`glibc-multilib` profile, which checks for a working i386 ELF loader
+and reports missing host prerequisites instead of claiming it is ready.
+With Debian's authenticated i386 glibc runtime present, Soda also
+initialized a fresh prefix and executed the 64-bit and 32-bit cmd.exe
+probes with exit 0. Both ABI profiles use the same Wine session launcher;
+no runner brand-specific launch logic is required. Integration testing
+also detected that the official Wine 10.0 WoW64 archive contains an
+i386-unix library tree but no native 32-bit Wine launcher. Classification
+now checks the actual executable ELF launcher architecture rather than
+directory presence. The exact pinned Wine 10.0 release staged again
+successfully; regression tests distinguish the library-only layout
+from a true multilib launcher.
+
+```sh
+cd core
+cargo build --release --locked --examples --bin wine-cellar-core
+target/release/examples/linux_generic_runner_stage_smoke \
+  "$PWD/target/release/wine-cellar-core" /absolute/fresh-test-data /absolute/archive-dir \
+  kron4ek-wine-staging@11.0 kron4ek-wine-staging-tkg@11.0
+```
+
+Once installed on a host where Wine can actually run, the generic
+PE32/PE32+ execution smoke also accepts two distinct runtime IDs or display
+names; use a disposable data directory:
+
+```sh
+target/release/examples/linux_managed_runner_smoke \
+  "$PWD/target/release/wine-cellar-core" /absolute/fresh-test-data \
+  "Wine 11.0 Staging (WoW64)" "Wine 11.0 Staging-TKG (WoW64)"
+```
+
+## Final integrated Linux regression and preview packaging
+
+The integrated core passed 63 ordinary Rust tests, the explicit official
+DXVK-NVAPI release-archive integrity test, and 24 Flutter tests (88 total).
+Rust Clippy with warnings denied, Dart analysis and the native release
+build passed. See [Linux compatibility](LINUX_COMPATIBILITY.md) for the
+final binary's isolated Noble/Bookworm loader checks. The Debian 13 QEMU
+release bundle opened a real mapped 1280x720 Wine Cellar window on Xvfb
+and created its private daemon IPC socket. Headless software rendering is
+not a measurement of desktop compositor or hardware GPU performance.
+
+For the native Wine smoke examples, use a disposable data directory and
+the pinned official Wine 10.0 WoW64, DXVK 3.1, and DXVK-NVAPI 0.9.3
+archives from the catalog. Compile the small Windows fixtures with MinGW:
+
+```sh
+cd core
+x86_64-w64-mingw32-gcc -O2 tests/fixtures/nvapi_load_probe.c -o /absolute/nvapi_load_probe.exe
+x86_64-w64-mingw32-gcc -O2 tests/fixtures/recovery_hold.c -o /absolute/recovery_hold.exe
+cargo build --locked --release --bin wine-cellar-core --example component_install_smoke --example linux_nvapi_smoke --example linux_real_recovery_smoke
+target/release/examples/component_install_smoke "$PWD/target/release/wine-cellar-core" ../catalog/wine-10.0-linux-x86_64-wow64.json /absolute/disposable-data /absolute/wine-10.tar.xz
+target/release/examples/linux_nvapi_smoke "$PWD/target/release/wine-cellar-core" /absolute/disposable-data /absolute/nvapi_load_probe.exe /absolute/dxvk-3.1.tar.gz /absolute/dxvk-nvapi-v0.9.3.tar.gz
+target/release/examples/linux_real_recovery_smoke "$PWD/target/release/wine-cellar-core" /absolute/disposable-data /absolute/recovery_hold.exe
+```
+
+The actual Debian 13 Wine 10.0 smoke loaded the pinned native
+`nvapi64.dll`, resolved the NVAPI query entry, also loaded NVOFAPI,
+and exited 0 with DXVK 3.1 selected. All three NVAPI and ten DXVK DLL
+hashes matched the official verified indexes. Disabling NVAPI restored
+the exact previous files without disturbing DXVK; disabling DXVK then
+restored its files as well. No full-prefix snapshot was created
+(`REAL_NVAPI_NATIVE_LOAD_RESTORE_PASS`).
+
+The recovery example intentionally terminates only its disposable test
+supervisor. In the actual Wine 10.0 recovery test, the Windows fixture
+continued running through supervisor termination. The new core restored
+the interrupted session history and its earlier logs with no controllable
+stale PIDs. Explicit recovery returned environment_busy while the
+Windows program was alive. After the fixture exited voluntarily, the
+manager verified the recorded server was idle, cleared the marker and
+successfully ran a new cmd.exe in the same prefix, leaving the original
+record interrupted (`REAL_WINE_CRASH_RECOVERY_PASS`). The complete
+final QEMU run returned `FINAL_LINUX_GUEST_EXIT=0`.
+
+Never run either example with a personal Wine prefix. Actual
+NVIDIA features such as DLSS, Reflex, or hardware video support require
+separate testing on a compatible physical GPU.
+
+The offline preview packaging script was executed on the locally built
+release: both the binary and companion source tar.gz SHA-256 checksums
+matched, all extracted binary-file checksums matched, and the extracted
+core was byte-identical to the standalone release core. No GitHub Actions
+or release publication was performed.

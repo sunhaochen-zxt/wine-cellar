@@ -7,12 +7,16 @@ pub mod components;
 pub mod contracts;
 #[cfg(target_os = "linux")]
 pub mod daemon_linux;
+#[cfg(target_os = "linux")]
+mod deletion_linux;
 pub mod dependency;
 pub mod domain;
 #[cfg(unix)]
 pub mod dxvk_activation;
 #[cfg(unix)]
 pub mod dxvk_integrity;
+#[cfg(target_os = "linux")]
+pub mod game_tools;
 pub mod launch;
 pub mod launch_settings;
 pub mod native_tools;
@@ -22,12 +26,16 @@ pub mod portable;
 #[cfg(target_os = "linux")]
 pub mod portable_linux;
 #[cfg(target_os = "linux")]
+mod prefix_diagnostics;
+#[cfg(target_os = "linux")]
 pub mod process_linux;
 pub mod protocol;
 #[cfg(unix)]
 pub mod runner_binding;
 #[cfg(unix)]
 pub mod runner_integrity;
+#[cfg(target_os = "linux")]
+mod session_history;
 pub mod storage;
 
 #[cfg(target_os = "linux")]

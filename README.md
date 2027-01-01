@@ -4,15 +4,15 @@ An open-source, cross-platform Wine environment manager for Android and Linux, b
 
 > Wine Cellar 是一个面向 Android 和 Linux 的跨平台 Wine 环境管理器。核心理念是像 Bottles 一样管理相互独立的 Windows 应用环境，而不是只做游戏启动器。
 
-**Status: Linux development preview.** Linux supports private Wine prefixes, saved application shortcuts, launching EXEs, concurrent per-program launches in each prefix, local reconnect, bounded logs, Linux host command metrics and optional Windows process enumeration and identity-checked termination. The component catalog supports verified version staging via HTTPS or local archives, and per-environment DXVK and VKD3D-Proton selection with transactional DLL switching and restoration. Linux x86-64 glibc WoW64 Wine runners can also be installed and pinned to fresh prefixes. Stopped-prefix snapshots and verified atomic restore retain the pre-restore state. Managed Wine runners can switch directly without snapshots; optional isolated migration retains the old runner/prefix for rollback. Environment defaults and program-specific overrides are available, alongside typed Wine native tools. Dependency installation remains manual, with a backend extension contract only; Android support is deferred until Linux is stable. Wine compatibility depends on the installed runtime and display; see [validation](docs/DEVELOPMENT.md). No releases are available.
+**Status: Linux development preview.** Linux supports private Wine prefixes, editable saved shortcuts and literal launch arguments, concurrent per-program launches, reconnectable session management, bounded persistent logs and identity-checked Windows process control. The catalog includes verified standard glibc WoW64 and multilib Wine runners, explicit local archive import, DXVK, VKD3D-Proton and DXVK-NVAPI with independent DLL transactions, and reference-aware component removal. Environment defaults and per-program overrides, optional MangoHud/GameMode, and typed native Wine tools are available. Stopped-prefix snapshots, portable backup/import, explicit deletion, direct runner switching and optional isolated migration are implemented. Dependency installation remains manual with an extension contract; Android is deferred until Linux is stable. GPU and application compatibility depend on the selected runtime, host and display; see [validation](docs/DEVELOPMENT.md) and [Linux compatibility](docs/LINUX_COMPATIBILITY.md). No releases are available.
 
 ## Goals
 
 - A shared, adaptive Flutter interface for desktop and mobile.
 - Independent Wine prefixes (services, applications, games) with per-environment settings.
-- Manage Wine runners, dependencies and graphics components separately from the UI.
+- Manage Wine runners and graphics components separately from the UI; keep dependency installation manual and extensible.
 - Launch applications with reproducible configuration and useful logs.
-- Simple import/export and snapshots in later releases.
+- Explicit portable import/export and optional snapshots, without mandatory automatic copies.
 
 ## Architecture
 
@@ -32,10 +32,13 @@ Existing open-source projects (Wine, Box64, DXVK, VKD3D-Proton and others) may b
 - [x] Shared Flutter application scaffold and backend contract
 - [x] Linux environment profile creation, listing and persistence
 - [x] Discover system Wine binaries and report host capabilities
-- [ ] Environment configuration model, create/list/edit/delete containers
+- [x] Environment creation, configuration, rename and explicit deletion
 - [x] Linux launch pipeline: select system Wine, initialize a prefix, launch an EXE, capture logs and request scoped stop
 - [x] Saved application shortcuts, prefix-local Windows process probe, owned Linux command metrics and manager reconnect
-- [ ] Broader Linux runtime compatibility matrix, persistent history across daemon crash, component installation and additional per-app settings
+- [x] Private bounded session history across daemon exit/crash and explicit inactive-prefix recovery diagnostics
+- [x] Environment defaults, program-level overrides and saved shortcut editing
+- [x] Standard Wine runner catalog and verified local runner imports
+- [ ] Continued Linux distro, GPU and real application compatibility matrix
 - [ ] Android backend: runtime packaging, display, input and audio integration
 - [x] Versioned component catalog, HTTPS/offline downloads, SHA-256 verification, bounded safe extraction and cancellable installation tasks
 - [x] Per-environment DXVK version lock, transactional DLL activation/switch/restore and crash-journal recovery
@@ -43,9 +46,13 @@ Existing open-source projects (Wine, Box64, DXVK, VKD3D-Proton and others) may b
 - [x] Stopped-prefix snapshots, verified atomic restore and retained recovery copies
 - [x] Direct managed runner switching without automatic snapshots; optional isolated migration and cross-version snapshot rollback
 - [x] VKD3D-Proton version lock and independent small DLL transactions with compatible DXVK/DXGI
-- [ ] Other component-specific activation providers
-- [ ] Dependency management, portable export/import and snapshot deduplication
-- [ ] Automated tests and device compatibility documentation
+- [x] DXVK-NVAPI version lock and independent DLL transactions; optional MangoHud/GameMode
+- [x] Verified portable prefix export/import and reference-aware component removal
+- [x] Explicit internal snapshot deletion and durable diagnostics
+- [x] Manual EXE/MSI installation and dependency extension interface
+- [ ] Optional snapshot deduplication
+- [x] Automated local regression, manual-only CI, and Linux ABI compatibility documentation
+- [ ] Android real-device runtime and display validation
 
 ## Develop on Linux (x86-64)
 
@@ -63,13 +70,17 @@ The native build compiles the Rust core and places it next to the Flutter
 executable. The release bundle is at `app/build/linux/x64/release/bundle/`.
 For formatting, static analysis, Rust and Flutter tests and a release build,
 run `scripts/check-linux.sh` from the repository root. Hosted GitHub Actions
-are manual-only to preserve runner minutes.
+are manual-only to preserve runner minutes. To package a locally validated
+release for manual testing, run
+`scripts/package-linux.sh /absolute/new-output-directory`. This creates a
+relocatable x86-64 tar.gz, a companion tracked-source archive and SHA-256
+checksums; it does not install system files, publish a release or run CI.
 
 Install a supported system Wine distribution including its matching wineserver.
 From Environments, create a profile, choose **Run EXE**, enter an absolute path
 to a trusted executable and select the runtime/display. Arguments are provided
 one per line (no shell expansion). The first launch initializes the prefix.
-Auto display prefers native Wayland when detected; explicit X11 is available for compatibility. Native Wine Wayland window creation was verified locally with Weston headless/Pixman and no X11/XWayland; GPU acceleration remains unverified. The Sessions screen lists owned Linux command PIDs and their cumulative CPU time/working set, exit status and logs. With the optional probe it also lists Windows PIDs within the selected prefix and allows explicit identity-checked termination of non-protected processes. The Windows app opens its own native window. Use **Save shortcut** to register a reusable launch entry without running it; deleting the entry never deletes the EXE or prefix.
+Auto display prefers native Wayland when detected; explicit X11 is available for compatibility. Native Wine Wayland window creation was verified locally with Weston headless/Pixman and no X11/XWayland; GPU acceleration remains unverified. The Sessions screen lists owned Linux command PIDs and their cumulative CPU time/working set, exit status and logs. With the optional probe it also lists Windows PIDs within the selected prefix and allows explicit identity-checked termination of non-protected processes. The Windows app opens its own native window. Use **Save shortcut** to register a reusable launch entry without running it; deleting the entry never deletes the EXE or prefix. Use **Edit shortcut** to change its name, executable, literal argument list, display backend or debug setting; runtime, environment and launch overrides remain unchanged. **Rename environment** changes only the display name, not the prefix identity or runner binding. Neither edit creates a snapshot.
 
 The **Wine tools** button on each environment opens Wine's own configuration
 (winecfg includes Windows version, library overrides, drive mappings and virtual
@@ -87,7 +98,7 @@ exclusive prefix supervisor. Each launch has its own logs and exit status;
 Windows process enumeration and identity-checked termination are prefix-local.
 End environment and Force-stop environment affect the entire prefix; use the
 Windows process panel to terminate an individual Windows process. Shared runner,
-graphics layer and synchronization changes take effect only when the prefix is idle. Closing the management UI does not force-stop the application. A per-user local daemon owns live sessions, allowing the management UI to reconnect while a session remains active. It exits after 30 seconds with no active sessions or clients. Logs and completed session history are bounded in daemon memory, not persisted/exported automatically. This does not reattach after a daemon crash, but startup checks initialized prefixes for an existing wineserver and refuses to adopt or stop unmanaged activity.
+graphics layer and synchronization changes take effect only when the prefix is idle. Closing the management UI does not force-stop the application. A per-user local daemon owns live sessions, allowing the management UI to reconnect while a session remains active. It exits after 30 seconds with no active sessions or clients. Session logs and exit records are retained locally (32 records, last 256 chunks each), including interrupted records after manager crashes. Interrupted records never advertise old PIDs as controllable. Prefix diagnostics distinguish leased prefixes from stale session markers and let you explicitly verify the recorded Wine server is idle before clearing a marker. This does not reattach after a daemon crash, and existing Wine activity is never adopted or stopped automatically.
 
 ## License
 
@@ -104,13 +115,49 @@ certificate verification; the Rust core checks the declared size and
 SHA-256 before extracting tar, tar.gz, tar.xz or tar.zst to an immutable version
 directory. Installation stages components only; it does not execute an archive's contents or automatically enable DXVK. To explicitly select an installed DXVK version, open an environment's Graphics settings. Its exact version and archive digest are stored per environment and applied only on the next launch. The managed activation verifies PE architecture and per-DLL integrity, backs up and restores original prefix DLL files or symbolic links, and sets native Wine DLL overrides only for that application's launch. Select Wine builtin/original to restore the original files on the next launch. A crash journal protects interrupted switches; changed external files fail closed. DXVK and VKD3D-Proton both support x86-64 Wine prefixes containing system32/syswow64. VKD3D-Proton uses DXVK 2.1 or newer for DXGI; DirectX 12 selection offers an installed compatible DXVK version if needed. The two layers retain only their own DLL backups (10 for DXVK, 4 for VKD3D-Proton); switching them never creates a full prefix snapshot.
 
-For managed Wine, install a Wine 10.0 or 11.0 WoW64 runner from Components, then choose it in the EXE launch dialog for a fresh environment. Versions coexist independently; the exact component key and artifact SHA-256 determine the runtime ID. The immutable payload is reverified at launch and the matching loader/server must pass version probes. Existing prefixes are not silently upgraded or downgraded: a managed prefix remains bound to its first chosen version. Use Switch Wine runner to change that binding directly, without a full snapshot. The next launch updates the prefix with the new Wine version. System Wine remains available. Only Linux x86-64 glibc WoW64 archives with the supported relocatable layout are currently supported; host library/graphics compatibility is not guaranteed. Other component kinds remain staged only.
+For managed Wine, install a Wine 10.0 or 11.0, Wine 11.0 Staging or Staging-TKG (Kron4ek), Caffe 10.0 (pure WoW64), or Soda 11.0-10 (multilib) runner from Components, then choose it in the EXE launch dialog for a fresh environment. Versions coexist independently; the exact component key and artifact SHA-256 determine the runtime ID. The immutable payload is reverified at launch and the matching loader/server must pass version probes. Existing prefixes are not silently upgraded or downgraded: a managed prefix remains bound to its first chosen version. Use Switch Wine runner to change that binding directly, without a full snapshot. The next launch updates the prefix with the new Wine version. System Wine remains available. Linux x86-64 glibc pure WoW64 and multilib archives with the supported relocatable layouts are currently supported; runtime selection is ABI/layout-based, not brand-specific. Multilib runners require an executable i386 glibc loader at `/lib/ld-linux.so.2` and the distribution’s 32-bit Wine host libraries. If you already have a trusted compatible build, use **Import local Wine runner** in Components, supply the absolute archive path and a name/ID/version, and let the installer pin its exact SHA-256 and size. The local-only entry has no download URL; keep the archive for future explicit reinstalls. Other trusted compatible releases can be imported via a pinned component manifest. Wine64-only releases and launchers requiring Steam/Proton-specific setup are not accepted as supported runner profiles. Host library/graphics compatibility is not guaranteed. Other component kinds remain staged only.
 See [the protocol](docs/PROTOCOL.md) for limits and [validation](docs/DEVELOPMENT.md).
 
 VKD3D-Proton is independently licensed under [LGPL-2.1-or-later](https://github.com/HansKristian-Work/vkd3d-proton).
 DXVK is independently licensed under [Zlib](https://github.com/doitsujin/dxvk/blob/v3.1/LICENSE).
-Wine itself is licensed under the LGPL-2.1-or-later; its [Kron4ek builds](https://github.com/Kron4ek/Wine-Builds) also retain the licenses of included dependencies. The catalog contains upstream release metadata, not a redistributed runtime.
+Wine itself is licensed under the LGPL-2.1-or-later; its [Kron4ek builds](https://github.com/Kron4ek/Wine-Builds) and [Caffe/Soda builds](https://github.com/bottlesdevs/wine) also retain the licenses of included dependencies. The catalog contains upstream release metadata, not a redistributed runtime.
 
+
+### DXVK-NVAPI (Linux x86-64, optional)
+
+The catalog includes the pinned [DXVK-NVAPI 0.9.3 release](https://github.com/jp7677/dxvk-nvapi/releases/tag/v0.9.3).
+Use **Graphics → DXVK-NVAPI settings** to choose an installed version.
+It requires a selected DXVK version 2.7 or newer (the pinned 2.7.1 and
+3.1 support the required enable flag). The manager stages the official
+archive, independently verifies the three x86/x64 PE DLLs, and
+transactionally installs only `nvapi64.dll` and `nvofapi64.dll` in
+system32 and `nvapi.dll` in syswow64. Turning it off restores the exact
+original files without a prefix snapshot; selecting Wine builtin can
+also disable the dependent layers explicitly. Other DLL layers are
+independent. Existing snapshots, portable backups, runner migrations and
+component removal track the NVAPI lock and applied state.
+
+DXVK-NVAPI provides NVIDIA API translation/forwarding, not the actual
+DLSS, Reflex or PhysX implementation. The needed hardware, proprietary
+driver libraries and extensions are not included. Cellar does not
+spoof GPUs, install the optional Vulkan Reflex layer or execute the
+archive's test programs automatically. Actual NVIDIA GPU feature use
+has not been tested.
+
+### Optional host gaming tools (Linux)
+
+MangoHud and GameMode can be requested as environment launch defaults or
+overridden per saved application and one-off launch. The manager detects
+the `mangohud` and `gamemoderun` executables on the host PATH. Install either
+tool yourself when wanted; neither is downloaded, installed, or enabled
+automatically. The wrappers apply only to the selected Windows application,
+not Wine configuration tools, initialization, process probes or wineserver
+controls. An unavailable requested wrapper gives an actionable error.
+
+MangoHud provides an overlay with compatible Vulkan/OpenGL drivers; GameMode
+requests temporary host optimizations as provided by its existing daemon.
+Executable detection is not proof of actual overlay rendering, daemon access,
+GPU compatibility or a performance improvement.
 
 ### Installed component storage (Linux)
 
@@ -131,7 +178,7 @@ automatic deletion or snapshot is performed.
 
 Use **Snapshots** on a stopped, initialized environment. Give a snapshot a
 name; the background task copies and verifies its prefix, managed Wine binding,
-and graphics activation/backup state. It records the desired DXVK and VKD3D-Proton selections.
+and graphics activation/backup state. It records the desired DXVK, VKD3D-Proton and DXVK-NVAPI selections.
 Restoring requires the recorded runner to be available and the same desired graphics
 versions, verifies the snapshot, and atomically exchanges the complete environment
 data directories, including the recorded managed runner binding.
@@ -143,9 +190,28 @@ are copied as links, never as the contents of the external target.
 No running or interrupted Wine session, external mount, special file, unsupported
 privileged attribute, or unknown environment-level object is silently backed up.
 Snapshots use full copies, so allow additional local disk space; there is no
-automatic deletion or compression yet. On system Wine, the OS package version
+automatic deletion or compression. Internal snapshots can be deleted explicitly. On system Wine, the OS package version
 is not pinned. Managed Wine snapshots can restore their recorded installed runner across versions; system-Wine-to-managed conversion is not supported. A restore does not migrate or restore application shortcuts or external drives. See [snapshot protocol and limitations](docs/PROTOCOL.md).
 
+
+
+### Portable backups and explicit deletion (Linux)
+
+Use the environment **Export backup** action and choose a new absolute local
+filename. **Import backup** creates a distinct verified environment with a new
+ID/name, prefix data, saved shortcuts and the recorded configuration. Archives
+never replace an existing file or environment. They retain link mappings as
+text without copying external drive contents; internal paths are rebased and
+nonportable settings are reported. Runner and component packages are not
+embedded. See the [format and limitations](docs/PROTOCOL.md#portable-environment-backups-linux).
+
+Environment and snapshot deletion are separate, explicit actions with
+confirmation. Stop the prefix, resolve interrupted recovery markers, and
+delete any internal snapshots individually before deleting the environment.
+Only its managed prefix and associated catalog entries are removed; portable
+backups and external mapped data are not followed or removed. A portable
+backup stored inside a managed tree must be moved outside before deletion.
+There is no automatic cleanup, full backup, or snapshot.
 
 ### Switch managed Wine versions
 
@@ -160,7 +226,7 @@ choose another installed managed runner and confirm **Migrate Wine**. Requires t
 unprivileged user/mount/PID/network namespaces. The task copies the stopped
 prefix, verifies the copy, runs the target Wine's update and 64-bit/32-bit
 console probes inside a private mount and network namespace, reapplies the
-selected DXVK and VKD3D-Proton (if any), then atomically switches the prefix and its exact
+selected DXVK, VKD3D-Proton and DXVK-NVAPI (if any), then atomically switches the prefix and its exact
 runner binding. The prior prefix/runner remain as a recovery snapshot. The
 original path is backed only by the temporary staged copy during Wine update;
 system libraries and runner packages are read-only and the real home and

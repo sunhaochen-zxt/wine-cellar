@@ -34,6 +34,35 @@ pub trait RuntimeService: Send + Sync {
         ))
     }
     fn discover(&self) -> Result<Vec<Runtime>>;
+    fn game_tool_capabilities(&self) -> Vec<Capability> {
+        vec![
+            Capability::new(
+                Feature::MangoHud,
+                false,
+                "Host MangoHud integration unsupported",
+            ),
+            Capability::new(
+                Feature::GameMode,
+                false,
+                "Host GameMode integration unsupported",
+            ),
+        ]
+    }
+    fn configure_game_tools(
+        &self,
+        defaults: &crate::launch_settings::LaunchSettings,
+        overrides: &crate::launch_settings::LaunchSettings,
+        _plan: &mut SessionPlan,
+    ) -> Result<()> {
+        let (hud, mode) = defaults.effective_game_tools(overrides);
+        if hud == Some(true) || mode == Some(true) {
+            return Err(CellarError::new(
+                "game_tool_unavailable",
+                "Optional host game tools are not supported",
+            ));
+        }
+        Ok(())
+    }
     fn plan_tool(
         &self,
         _request: &LaunchRequest,
@@ -43,6 +72,18 @@ pub trait RuntimeService: Send + Sync {
         Err(CellarError::new(
             "unsupported",
             "Wine native tools are unsupported",
+        ))
+    }
+    fn prefix_diagnostics(&self, _prefix: &std::path::Path) -> Result<PrefixDiagnostics> {
+        Err(CellarError::new(
+            "unsupported",
+            "Prefix diagnostics are unsupported",
+        ))
+    }
+    fn verify_prefix_recovery(&self, _prefix: &std::path::Path) -> Result<PrefixDiagnostics> {
+        Err(CellarError::new(
+            "unsupported",
+            "Prefix recovery is unsupported",
         ))
     }
     fn check_stopped(&self, _prefix: &std::path::Path, _managed_id: Option<&str>) -> Result<()> {
@@ -61,6 +102,18 @@ pub trait RuntimeService: Send + Sync {
 pub trait StorageService: Send + Sync {
     fn list(&self) -> Result<Vec<Environment>>;
     fn create(&self, name: &str, template: Template) -> Result<Environment>;
+    fn rename_environment(&self, _id: &str, _name: &str) -> Result<Environment> {
+        Err(CellarError::new(
+            "unsupported",
+            "Environment renaming is unsupported",
+        ))
+    }
+    fn update_application(&self, _id: &str, _edit: ApplicationEdit) -> Result<Application> {
+        Err(CellarError::new(
+            "unsupported",
+            "Application editing is unsupported",
+        ))
+    }
     fn set_dxvk(
         &self,
         _environment_id: &str,
@@ -90,6 +143,28 @@ pub trait StorageService: Send + Sync {
         Err(CellarError::new(
             "unsupported",
             "VKD3D-Proton selection is not supported",
+        ))
+    }
+    fn set_graphics_stack(
+        &self,
+        _environment_id: &str,
+        _dxvk: Option<crate::components::LockedDxvk>,
+        _vkd3d: Option<crate::components::LockedVkd3d>,
+        _nvapi: Option<crate::components::LockedNvapi>,
+    ) -> Result<Environment> {
+        Err(CellarError::new(
+            "unsupported",
+            "Combined graphics stack selection is not supported",
+        ))
+    }
+    fn set_nvapi(
+        &self,
+        _environment_id: &str,
+        _lock: Option<crate::components::LockedNvapi>,
+    ) -> Result<Environment> {
+        Err(CellarError::new(
+            "unsupported",
+            "DXVK-NVAPI selection is not supported",
         ))
     }
     fn set_launch_settings(
@@ -156,6 +231,13 @@ pub trait AudioService: Send + Sync {
 }
 pub trait ProcessService: Send + Sync {
     fn capability(&self) -> Capability;
+    fn diagnostics_capability(&self) -> Capability {
+        Capability::new(
+            Feature::SessionDiagnostics,
+            false,
+            "Durable diagnostics unavailable",
+        )
+    }
     fn start(&self, _request: LaunchRequest, _plan: SessionPlan) -> Result<Session> {
         Err(CellarError::new(
             "unsupported",

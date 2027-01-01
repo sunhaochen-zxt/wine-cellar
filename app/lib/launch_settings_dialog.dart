@@ -8,10 +8,12 @@ class LaunchSettingsDialog extends StatefulWidget {
     required this.title,
     required this.settings,
     this.sync,
+    this.capabilities = const [],
     super.key,
   });
   final String title;
   final LaunchSettings settings;
+  final List<Capability> capabilities;
   // Synchronization is a prefix setting, never a per-program setting.
   final SyncPreference? sync;
 
@@ -36,6 +38,8 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
   late bool _exeDirectory = widget.settings.workingDirectory == '';
   late GpuPreference? _gpu = widget.settings.gpu;
   late SyncPreference? _sync = widget.sync;
+  late bool? _mangohud = widget.settings.mangohud;
+  late bool? _gamemode = widget.settings.gamemode;
   String? _error;
   @override
   void dispose() {
@@ -91,11 +95,55 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
         environment: _parse(_env.text, dll: false),
         dllOverrides: dlls,
         gpu: _gpu,
+        mangohud: _mangohud,
+        gamemode: _gamemode,
       );
       Navigator.pop(context, (settings, _sync));
     } on FormatException catch (error) {
       setState(() => _error = error.message);
     }
+  }
+
+  Widget _gameTool(
+    String name,
+    String feature,
+    bool? value,
+    ValueChanged<bool?> change,
+  ) {
+    final available = widget.capabilities.any(
+      (c) => c.feature == feature && c.available,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DropdownButtonFormField<String>(
+          initialValue: value == null
+              ? 'inherit'
+              : value
+              ? 'on'
+              : 'off',
+          decoration: InputDecoration(labelText: name),
+          items: [
+            DropdownMenuItem(
+              value: 'inherit',
+              child: Text(
+                widget.sync == null ? 'Inherit environment' : 'Host default',
+              ),
+            ),
+            DropdownMenuItem(value: 'on', child: Text('Enable $name')),
+            DropdownMenuItem(value: 'off', child: Text('Disable $name')),
+          ],
+          onChanged: (value) => change(
+            value == null || value == 'inherit' ? null : value == 'on',
+          ),
+        ),
+        Text(
+          available
+              ? 'Executable found on host. Actual support depends on libraries, driver and daemon.'
+              : 'Not detected on host. Install separately before enabling; no automatic installation.',
+        ),
+      ],
+    );
   }
 
   @override
@@ -170,6 +218,20 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
             ),
             const Text(
               'GPU offload is a driver request; hardware availability is not guaranteed.',
+            ),
+            const SizedBox(height: 16),
+            _gameTool(
+              'MangoHud',
+              'mangohud',
+              _mangohud,
+              (value) => setState(() => _mangohud = value),
+            ),
+            const SizedBox(height: 16),
+            _gameTool(
+              'GameMode',
+              'gamemode',
+              _gamemode,
+              (value) => setState(() => _gamemode = value),
             ),
             if (_sync != null) ...[
               const SizedBox(height: 16),

@@ -19,6 +19,7 @@ pub enum ComponentKind {
     Runner,
     Dxvk,
     Vkd3d,
+    Nvapi,
     Translator,
     Driver,
     Dependency,
@@ -32,10 +33,26 @@ pub enum ArchiveFormat {
     TarXz,
     TarZst,
 }
+/// Missing source in schema-1 manifests means the original HTTPS source.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactSource {
+    #[default]
+    Https,
+    Local,
+}
+impl ArtifactSource {
+    fn is_https(&self) -> bool {
+        *self == Self::Https
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Artifact {
-    pub url: String,
+    #[serde(default, skip_serializing_if = "ArtifactSource::is_https")]
+    pub source: ArtifactSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub sha256: String,
     pub size_bytes: Option<u64>,
     pub format: ArchiveFormat,
@@ -49,7 +66,8 @@ pub struct ComponentManifest {
     pub kind: ComponentKind,
     pub provider: String,
     pub license: String,
-    pub source_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
     #[serde(default)]
     pub dependencies: Vec<ComponentKey>,
     #[serde(default)]
@@ -67,6 +85,8 @@ pub struct InstalledComponent {
 pub struct ComponentEntry {
     pub manifest: ComponentManifest,
     pub host_compatible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_dependency: Option<String>,
     pub installed: bool,
 }
 /// On-demand measurement of the installed version directory (payload and
@@ -98,6 +118,15 @@ pub struct InstallRequest {
     pub key: ComponentKey,
     /// Explicit absolute archive file; None downloads the pinned HTTPS URL.
     pub local_archive: Option<String>,
+}
+/// Explicit import of one trusted local archive under the generic Wine profile.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportLocalRunnerRequest {
+    pub path: String,
+    pub id: String,
+    pub version: String,
+    pub name: String,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -149,6 +178,9 @@ pub trait ComponentService: Send + Sync {
     fn install(&self, _request: InstallRequest) -> Result<InstallTask> {
         unsupported()
     }
+    fn import_local_runner(&self, _request: ImportLocalRunnerRequest) -> Result<InstallTask> {
+        unsupported()
+    }
     fn tasks(&self) -> Result<Vec<InstallTask>> {
         Ok(vec![])
     }
@@ -159,6 +191,9 @@ pub trait ComponentService: Send + Sync {
         unsupported()
     }
     fn resolve_vkd3d(&self, _key: &ComponentKey) -> Result<Vkd3dBundle> {
+        unsupported()
+    }
+    fn resolve_nvapi(&self, _key: &ComponentKey) -> Result<NvapiBundle> {
         unsupported()
     }
     fn managed_runtimes(&self) -> Result<Vec<crate::domain::Runtime>> {
@@ -209,51 +244,84 @@ pub const DXVK_DLLS: [&str; 5] = [
 
 pub type LockedDxvk = LockedGraphics;
 pub type LockedVkd3d = LockedGraphics;
+pub type LockedNvapi = LockedGraphics;
 pub type DxvkFile = GraphicsFile;
 pub type DxvkBundle = GraphicsBundle;
 pub type Vkd3dBundle = GraphicsBundle;
+pub type NvapiBundle = GraphicsBundle;
 pub const VKD3D_DLLS: [&str; 2] = ["d3d12.dll", "d3d12core.dll"];
+pub const NVAPI_64_DLLS: [&str; 2] = ["nvapi64.dll", "nvofapi64.dll"];
+pub const NVAPI_32_DLLS: [&str; 1] = ["nvapi.dll"];
+
+/// A layer can have a different number or names of DLLs in each Wine
+/// architecture. The ordered layout is shared by the integrity index and
+/// activation transaction (first system32, then syswow64).
+#[derive(Clone, Copy)]
+pub struct GraphicsArchitecture {
+    pub archive_dir: &'static str,
+    pub target_dir: &'static str,
+    pub pe_machine: u16,
+    pub dlls: &'static [&'static str],
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GraphicsLayer {
     Dxvk,
     Vkd3d,
+    Nvapi,
 }
 impl GraphicsLayer {
+    pub const ALL: [Self; 3] = [Self::Dxvk, Self::Vkd3d, Self::Nvapi];
     pub fn from_kind(kind: ComponentKind) -> Option<Self> {
         match kind {
             ComponentKind::Dxvk => Some(Self::Dxvk),
             ComponentKind::Vkd3d => Some(Self::Vkd3d),
+            ComponentKind::Nvapi => Some(Self::Nvapi),
             _ => None,
         }
     }
-    pub fn dlls(self) -> &'static [&'static str] {
-        match self {
-            Self::Dxvk => &DXVK_DLLS,
-            Self::Vkd3d => &VKD3D_DLLS,
-        }
+    pub fn layout(self) -> [GraphicsArchitecture; 2] {
+        let (x64, x86, dir32): (&[&str], &[&str], &str) = match self {
+            Self::Dxvk => (&DXVK_DLLS, &DXVK_DLLS, "x32"),
+            Self::Vkd3d => (&VKD3D_DLLS, &VKD3D_DLLS, "x86"),
+            Self::Nvapi => (&NVAPI_64_DLLS, &NVAPI_32_DLLS, "x32"),
+        };
+        [
+            GraphicsArchitecture {
+                archive_dir: "x64",
+                target_dir: "system32",
+                pe_machine: 0x8664,
+                dlls: x64,
+            },
+            GraphicsArchitecture {
+                archive_dir: dir32,
+                target_dir: "syswow64",
+                pe_machine: 0x014c,
+                dlls: x86,
+            },
+        ]
+    }
+    pub fn file_count(self) -> usize {
+        self.layout().iter().map(|arch| arch.dlls.len()).sum()
     }
     pub fn directory(self) -> &'static str {
         match self {
             Self::Dxvk => ".dxvk",
             Self::Vkd3d => ".vkd3d",
-        }
-    }
-    pub fn arch32(self) -> &'static str {
-        match self {
-            Self::Dxvk => "x32",
-            Self::Vkd3d => "x86",
+            Self::Nvapi => ".nvapi",
         }
     }
     pub fn index_name(self) -> &'static str {
         match self {
             Self::Dxvk => "dxvk-integrity.json",
             Self::Vkd3d => "vkd3d-integrity.json",
+            Self::Nvapi => "nvapi-integrity.json",
         }
     }
     pub fn name(self) -> &'static str {
         match self {
             Self::Dxvk => "DXVK",
             Self::Vkd3d => "VKD3D-Proton",
+            Self::Nvapi => "DXVK-NVAPI",
         }
     }
 }
@@ -265,6 +333,19 @@ pub fn dxvk_supports_vkd3d(lock: &LockedDxvk) -> bool {
         parts.next().and_then(|s| s.parse::<u32>().ok()),
     ) {
         (Some(major), Some(minor)) => major > 2 || (major == 2 && minor >= 1),
+        _ => false,
+    }
+}
+
+/// NVIDIA extension entry points require DXVK D3D11/DXGI. Use a conservative
+/// minimum of DXVK 2.7 for the supported pinned 2.7.1 and 3.1 catalog family.
+pub fn dxvk_supports_nvapi(lock: &LockedDxvk) -> bool {
+    let mut parts = lock.key.version.split('.');
+    match (
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+        parts.next().and_then(|s| s.parse::<u32>().ok()),
+    ) {
+        (Some(major), Some(minor)) => major > 2 || (major == 2 && minor >= 7),
         _ => false,
     }
 }

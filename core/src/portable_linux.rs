@@ -34,7 +34,7 @@ use std::{
 };
 use xattr::FileExt;
 
-const MAGIC: &[u8] = b"WINECELLAR-BACKUP-V1\0";
+pub(crate) const MAGIC: &[u8] = b"WINECELLAR-BACKUP-V1\0";
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 const MAX_METADATA: u64 = 256 * 1024 * 1024;
 const MAX_ARCHIVE: u64 = MAX_BYTES + MAX_METADATA;
@@ -236,7 +236,7 @@ fn validate_top(rel: &Path, kind: &PortableKind) -> Result<()> {
     let mut components = rel.components();
     let first = components.next().unwrap().as_os_str().as_bytes();
     match first {
-        b"prefix" | b".dxvk" | b".vkd3d" => {
+        b"prefix" | b".dxvk" | b".vkd3d" | b".nvapi" => {
             if components.next().is_none() && *kind != PortableKind::Directory {
                 return Err(invalid("Expected directory in backup tree"));
             }
@@ -483,7 +483,7 @@ fn rebase_manifest(
     extracted: Extracted,
 ) -> Result<(Environment, Vec<Application>, Vec<String>)> {
     let old = PathBuf::from(&manifest.source_prefix);
-    if manifest.schema_version != 1
+    if !(1..=2).contains(&manifest.schema_version)
         || !valid_absolute(&old)
         || old.file_name().is_none_or(|n| n != "prefix")
         || manifest.applications.len() > 4096
@@ -508,9 +508,13 @@ fn rebase_manifest(
         omitted_dirs += 1;
     }
     // Verify component keys and checksums are bounded and structurally safe.
-    for lock in [&manifest.environment.dxvk, &manifest.environment.vkd3d]
-        .into_iter()
-        .flatten()
+    for lock in [
+        &manifest.environment.dxvk,
+        &manifest.environment.vkd3d,
+        &manifest.environment.nvapi,
+    ]
+    .into_iter()
+    .flatten()
     {
         let key = &lock.key;
         if lock.artifact_sha256.len() != 64
@@ -539,6 +543,17 @@ fn rebase_manifest(
             .is_some_and(crate::components::dxvk_supports_vkd3d)
     {
         return Err(invalid("VKD3D backup has no compatible DXVK selection"));
+    }
+    if manifest.environment.nvapi.is_some()
+        && !manifest
+            .environment
+            .dxvk
+            .as_ref()
+            .is_some_and(crate::components::dxvk_supports_nvapi)
+    {
+        return Err(invalid(
+            "DXVK-NVAPI backup has no compatible DXVK selection",
+        ));
     }
     let old_id = manifest.environment.id.clone();
     manifest.environment.id = new_id.clone();
@@ -709,9 +724,13 @@ fn export(
         .parent()
         .ok_or_else(|| invalid("Backup path has no parent"))?
         .canonicalize()?;
-    if out_parent.starts_with(live) {
+    let managed_root = root.canonicalize()?;
+    if ["environments", "snapshots", ".deletion-pending"]
+        .iter()
+        .any(|part| out_parent.starts_with(managed_root.join(part)))
+    {
         return Err(invalid(
-            "Backup file cannot be written inside its source environment",
+            "Choose a backup destination outside managed environment and snapshot data directories",
         ));
     }
     let destination = out_parent.join(
@@ -729,7 +748,7 @@ fn export(
         return Err(invalid("Too many application shortcuts in one backup"));
     }
     let manifest = Manifest {
-        schema_version: 1,
+        schema_version: 2,
         managed_runtime_id: environment.managed_runtime_id.clone(),
         environment: environment.clone(),
         source_prefix: prefix
@@ -803,7 +822,7 @@ fn import(
         return Err(invalid("Unsupported Wine Cellar backup format"));
     }
     let (manifest, bytes) = read_frame::<Manifest>(&mut reader)?;
-    if manifest.schema_version != 1 {
+    if !(1..=2).contains(&manifest.schema_version) {
         return Err(invalid("Unsupported backup schema"));
     }
     fs::create_dir_all(root)?;
@@ -909,7 +928,6 @@ impl PortableBackups {
         thread::Builder::new()
             .name("cellar-backup".into())
             .spawn(move || {
-                let _usage = usage;
                 let result = match request {
                     Request::Export {
                         environment_id,
@@ -917,6 +935,9 @@ impl PortableBackups {
                     } => export(&root, runtime.as_ref(), &environment_id, &path, &worker),
                     Request::Import { path, name } => import(&root, &path, &name, &worker),
                 };
+                // Keep the component gate until export/import has fully
+                // published or rolled back, then report terminal status.
+                drop(usage);
                 worker.complete(result);
             })?;
         tasks.push(task);

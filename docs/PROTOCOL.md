@@ -60,8 +60,41 @@ rejects a new launch with different runtime, managed graphics locks or effective
 server synchronization flags. The selected settings can be saved for later,
 but no DLL activation, runner switch or snapshot runs while the prefix is live.
 `stop_session` deliberately stops the entire environment; individual Windows
-processes are terminated through the identity-checked process probe. A normal UI disconnect leaves the private daemon alive while sessions run. Persistent logs/history across daemon exit and full crash/orphan reconciliation remain future work.
+processes are terminated through the identity-checked process probe. A normal UI disconnect leaves the private daemon alive while sessions run. Session records and the last 256 log chunks are also persisted locally under
+the private data-root history directory. Independent managers retain exclusive
+per-record ownership locks; a nonterminal record whose owner lock has been
+released is returned with state `interrupted`, no exit code, no process handles,
+and no controllable PIDs. A completed record keeps its observed exit code.
+Unowned oldest records are pruned to keep at most 32 journal directories; live
+journals of other managers are not adopted or pruned. The append log compacts
+periodically and is capped at 8 MiB per persisted record. Log chunks are written
+directly and synced periodically; sudden power loss may lose recent chunks.
+The daemon never uploads this history. If journal writes fail, current
+in-memory supervision remains available and a warning appears in live logs.
+Historical records do not support stop or Windows-process control.
 
+
+## Optional host game tools
+
+The existing `launch_settings` object accepts nullable boolean
+`mangohud` and `gamemode`. Omitted or null inherits environment defaults
+or leaves host behavior unchanged; true requests the matching host
+wrapper; false explicitly suppresses Cellar's wrapper (and sets
+`MANGOHUD=0` when MangoHud is explicitly disabled).
+
+Host capability records `mangohud` and `gamemode` report whether the
+corresponding `mangohud` or `gamemoderun` executable was found in absolute
+host PATH entries. Discovery is not a driver/library/daemon test and
+does not execute either tool. Enabled but unavailable tools return
+`game_tool_unavailable` before prefix launch. With both enabled, the
+actual application command is wrapped in GameMode then MangoHud then
+Wine, with literal argv boundaries. No custom shell strings are built.
+The upstream GameMode wrapper's `GAMEMODERUNEXEC` environment variable is
+cleared when Cellar invokes it, preventing an extra arbitrary prefix.
+Native Wine utilities, initialization, probes and server controls are
+unwrapped. Cellar does not install host packages, start or configure
+the daemon globally, spoof hardware, or guarantee performance gains.
+Explicit disable does not unload libraries manually preloaded by the user.
 
 ## Wine native tools
 
@@ -91,7 +124,7 @@ The tools create no automatic snapshots.
 
 ## Application shortcuts (catalog schema 3)
 
-The core migrates schema 1 through 4 environment catalogs on read, saving schema 5 on the next mutation. Schema 5 adds optional launch defaults, application overrides and prefix synchronization preferences alongside existing DXVK/VKD3D locks. The application list is local-only and contains the chosen absolute
+The core migrates schema 1 through 5 environment catalogs on read, saving schema 6 on the next mutation. Schema 6 adds the optional DXVK-NVAPI version lock; schema 5 introduced launch defaults, application overrides and synchronization. The application list is local-only and contains the chosen absolute
 path and launch parameters; removing an entry does not touch application files.
 
 ```json
@@ -100,6 +133,22 @@ path and launch parameters; removing an entry does not touch application files.
 {"api_version":1,"id":11,"method":"launch_application","params":{"application_id":"app-..."}}
 {"api_version":1,"id":12,"method":"remove_application","params":{"application_id":"app-..."}}
 ```
+
+### Editing environment and shortcut metadata
+
+```json
+{"api_version":1,"id":13,"method":"rename_environment","params":{"environment_id":"env-...","name":"Office renamed"}}
+{"api_version":1,"id":14,"method":"update_application","params":{"application_id":"app-...","edit":{"name":"Writer","executable":"/absolute/writer.exe","arguments":["","a literal argument"],"display":"x11","wine_debug":null}}}
+```
+
+These operations atomically update catalog metadata and return the updated
+environment or shortcut. IDs, runtime binding, program-specific launch
+overrides and prefix files remain untouched. The editable fields are explicit;
+runtime/environment/override fields are not accepted inside `edit`. Names
+follow the same uniqueness rules as creation. Changed executable paths follow
+the same existing absolute EXE validation as registration; an unchanged path
+may be temporarily unavailable. Every argument is preserved literally,
+including empty arguments. Edits affect future launches only.
 
 ## Windows process probe
 
@@ -137,7 +186,37 @@ service and will not restart after machine reboot. Normal direct stdio
 An initialized prefix or leftover active marker is checked with the selected
 wineserver wait command under a prefix lock before launching. Existing
 unmanaged Wine activity is refused rather than silently adopted or stopped.
-This is not a complete daemon-crash recovery mechanism.
+A newer active marker records the runtime ID and the resolved wineserver file
+identity. The identity must still match before a new launch can replace it;
+legacy empty markers keep the original relaunch/preflight behavior.
+
+## Prefix recovery diagnostics
+
+```json
+{"api_version":1,"id":37,"method":"prefix_diagnostics","params":{"environment_id":"env-..."}}
+{"api_version":1,"id":38,"method":"verify_prefix_recovery","params":{"environment_id":"env-..."}}
+```
+
+The first call describes the prefix lease and marker without running Wine. Its
+result includes `status` (`untracked`, `leased`, `recovery_required`, or
+`unknown`), optional `recorded_runtime_id`, `can_verify_recovery`, and a
+human-readable `detail`. An untracked prefix is not proof that external Wine
+activity has stopped. A leased prefix may belong to another manager or another
+maintenance operation, not necessarily an active Windows process.
+
+For a known interrupted marker, the user may explicitly request idle
+verification. The core holds the existing prefix lease, checks the managed
+binding and resolves the exact recorded runtime through its installed
+provider, compares the wineserver identity, and runs its bounded, non-killing
+`wineserver -w` check. Only when that completes successfully and the marker
+still matches does the core remove the marker. An active server, changed or
+unavailable runtime, unsafe marker, or ambiguous identity blocks recovery
+without stopping Wine. A legacy empty marker lacks runtime identity; close
+Wine apps manually and reopen the prefix with its original trusted runtime so
+normal launch preflight can check before proceeding. Stale markers must be
+resolved before switching Wine runners, and graphics transaction recovery
+remains separate. This does not reattach to an interrupted process or search
+for global Wine PIDs.
 
 
 ## Component catalog and installation tasks (schema 1)
@@ -182,7 +261,7 @@ and hardlinks. Absolute/traversal paths, special files, escaping/dangling
 links, duplicate files, PAX extensions, malformed/duplicate/orphaned GNU long-path metadata and oversized XZ dictionaries are rejected (128 MiB decoder memory limit). GNU long pathname/link records are bounded to 4,097 bytes including the NUL terminator and undergo the same path/link safety checks as normal tar entries.
 Setuid/setgid permissions are discarded. Extraction uses a private staging
 directory, verifies and syncs its files before atomic rename under the store
-lock. Installation alone never executes or activates a component. DXVK and VKD3D-Proton have explicit, separate per-environment activation providers. Managed Wine runners have a separate Linux runtime provider. Component removal and dependency activation remain later work.
+lock. Installation alone never executes or activates a component. DXVK, VKD3D-Proton and DXVK-NVAPI have explicit, separate per-environment activation layers. Managed Wine runners have a separate Linux runtime provider. Reference-aware removal is explicit; dependency installation remains manual with an extension contract.
 
 
 ## Component storage and explicit removal (Linux)
@@ -258,13 +337,58 @@ The first activation provider is for DXVK in x86-64 Wine system32/syswow64
 prefixes only. Other component kinds remain staged.
 
 
+## DXVK-NVAPI selection
+
+```json
+{"api_version":1,"id":40,"method":"select_nvapi","params":{"environment_id":"env-...","key":{"id":"dxvk-nvapi","version":"0.9.3","os":"linux","arch":"x86_64","abi":"windows-pe"}}}
+{"api_version":1,"id":41,"method":"select_graphics_stack","params":{"environment_id":"env-...","dxvk_key":null,"vkd3d_key":null,"nvapi_key":null}}
+```
+
+The existing DXVK and VKD3D methods retain unrelated selections. The full
+stack action atomically replaces all three locks, validating dependencies
+before saving. DXVK-NVAPI selection requires DXVK 2.7+; VKD3D-Proton still
+requires DXVK 2.1+. Disabling or downgrading DXVK without clearing an
+incompatible NVAPI selection fails with `graphics_dependency`. Selection
+requires installed verified component files. The NVAPI manifest has kind
+`nvapi` and the same target ABI `windows-pe`. The shared layer layout
+describes independent architecture-specific DLL lists; this version uses
+two x64 DLLs and one x32 DLL (not a symmetric pair). Activation sets native
+DLL rules for these three names and `DXVK_ENABLE_NVAPI=1`, captures
+console logs without file logging, and retains individual original files
+under `.nvapi`. Custom DLL or enable/log-path overrides conflicting with
+the selected managed layer are rejected. Prefix groups compare all three
+graphics locks before admitting another launch. All normal component
+switches remain snapshot-free.
+
+Snapshot metadata, applied/transaction state, runner migration and direct
+runner updates, component removal reference checks and portable backup
+trees include the NVAPI layer. Portable backup manifest schema 2 includes
+it (new code reads schema 1 or 2). The Linux Reflex layer and ARM64/test
+extras in the official archive are only staged, not installed or launched.
+
 ## Managed Wine runner versions (Linux x86-64 glibc WoW64)
 
-The built-in catalog pins Wine 10.0 and 11.0 from Kron4ek/Wine-Builds. Install
-with the existing `install_component` API (HTTPS or the exact local archive).
+The built-in catalog pins Wine 10.0 and 11.0 plus Wine 11.0 Staging and
+Staging-TKG from [Kron4ek/Wine-Builds](https://github.com/Kron4ek/Wine-Builds/releases/tag/11.0),
+[Caffe 10.0](https://github.com/bottlesdevs/wine/releases/tag/caffe-10.0) and
+[Soda 11.0-10](https://github.com/bottlesdevs/wine/releases/tag/soda-11.0-10)
+from bottlesdevs/wine. All exact versions have distinct component keys and
+managed IDs, so the regular Wine, Staging and Staging-TKG variants can coexist.
+Install with the existing `install_component` API
+(HTTPS or the exact local archive); additional trusted release manifests
+may be imported using the existing catalog contract. The generic
+`RunnerProfile` is selected by platform/architecture/ABI, not provider name.
 A supported `runner` has target `linux/x86_64/glibc-wow64` and one relocatable
-layout containing `bin/wine`, `bin/wineserver`, and the WoW64 lib/wine trees.
-The two executables must be x86-64 ELF executable files within that payload.
+layout containing `bin/wine`, `bin/wineserver`, `lib/wine/x86_64-unix`,
+`lib/wine/x86_64-windows` and `lib/wine/i386-windows` at the payload root
+or within one enclosing archive directory. The two executables must be x86-64
+ELF executable files within that payload. No brand-specific launch script,
+Steam or Proton setup is invoked. A Wine64-only archive (for example the
+Vaniglia 10.19 x86_64 release lacks the i386-windows tree) cannot be staged
+under the WoW64 profile. A future Wine64-only or other ABI provider will
+require its own explicit prefix/graphics compatibility contract, rather
+than silently switching existing WoW64 environments to an incompatible
+runtime.
 Verified archive extraction creates a deterministic full-tree SHA-256 index
 covering relative paths, ordinary mode bits, regular-file contents, directory
 entries and internal symbolic-link targets. Older unindexed staged runners
@@ -444,7 +568,7 @@ explicit optional operations.
 ## Advanced launch settings (Linux)
 
 Environment defaults and saved shortcut overrides are persisted independently
-in catalog schema 5. Ordinary edits do not create prefix snapshots or change
+in catalog schema 6. Ordinary edits do not create prefix snapshots or change
 Wine registry data. All settings are optional and schema 4 and earlier
 catalogs continue to launch with prior behavior.
 
@@ -495,6 +619,64 @@ working directories, DLL overrides and environment variables so they remain
 usable for recovery; they retain the selected display, graphics and
 prefix-wide synchronization policy.
 
+## Explicit managed deletion (Linux)
+
+The host capability `managed_deletion` exposes these explicit operations.
+Both return `true` only after the requested deletion has completed.
+The client must display the named target and obtain confirmation first.
+
+```json
+{"api_version":1,"id":51,"method":"delete_environment","params":{"environment_id":"env-...","confirmed_name":"Office"}}
+{"api_version":1,"id":52,"method":"delete_snapshot","params":{"environment_id":"env-...","snapshot_id":"snapshot-..."}}
+```
+
+Environment deletion removes only that owned managed environment directory
+(including Wine application data, graphics/runner state) and its catalog row
+and saved shortcuts; a metadata-only environment can be deleted without
+installing Wine. A changed name returns `environment_changed` to require
+fresh confirmation. If there are any internal snapshots or incomplete
+snapshot records, `snapshots_exist` advises deleting snapshots individually
+first. A snapshot's pending-recovery marker must be resolved, not discarded.
+No automatic snapshot, portable backup, component deletion, cleanup of other
+environment records, or process termination is performed.
+
+Both operations acquire the exclusive cross-process component-reference gate
+before acquiring the original prefix lease (when the environment directory
+exists) and checking the matching Wine server non-destructively (`wineserver -w`) for a nonempty prefix. A stale
+session marker or graphics transaction returns `recovery_required`. Nested
+mounts, foreign ownership, symlinked managed directory roots, and excessive
+tree depth/object count are rejected. Wine drive mappings are unlinked as
+links; their external targets and external shortcut executables are untouched.
+A recognized portable archive inside the target tree returns
+`backup_inside_deletion` with its path so it can be moved elsewhere.
+Exported backups must be stored outside all managed environment/snapshot/
+deletion directories.
+
+Before detaching the single owned directory, the provider durably writes a
+transaction marker at `.deletion-pending/<environment-id>/transaction.json`
+under the data root and moves the directory on the same filesystem using
+`RENAME_NOREPLACE`. The original prefix lease inode moves with it and stays
+held. The catalog removal is durably published before prefix data are
+discarded; if publication fails and the old record is known still present,
+the provider rolls the directory back. Interrupted or uncertain publication
+or cleanup leaves identifiable data (possibly partially removed during
+cleanup) and a marker; it returns `deletion_pending`. No subsequent launch,
+snapshot creation/listing or component removal can silently reuse the affected
+directory or discard its component dependencies. Environment deletion
+does not delete internal snapshot trees: explicit separate deletion avoids
+cross-tree atomicity ambiguity.
+
+An interrupted transaction is not cleaned automatically. Close managers
+and Wine, inspect the marker, current catalog and original/staged paths
+before taking any recovery action. If publication is known not to have
+happened and original path is absent, the retained staged tree can be moved
+back without overwriting anything; if publication already happened or
+the state is ambiguous, retain/copy the staged data before deciding whether
+to recover it. Never remove a pending marker just to bypass the guard.
+The cross-process lease coordinates Cellar operations, not arbitrary
+external filesystem writers; do not externally modify a managed tree during
+deletion.
+
 ## Portable environment backups (Linux)
 
 Export/import is a separate explicit local-file operation, not a full
@@ -542,3 +724,72 @@ arguments/variables and embedded application paths are not rewritten.
 Runner and graphics packages are not included; install the recorded
 components if unavailable. Existing environments, files and snapshot
 records are never overwritten or imported as part of this archive.
+
+## Explicit local Wine runner import (Linux)
+
+A user who already has a trusted compatible Wine build can use the normal
+generic relocatable WoW64 profile without writing a component manifest or
+providing a download URL:
+
+```json
+{"api_version":1,"id":46,"method":"import_local_runner","params":{"path":"/absolute/custom-wine.tar.xz","id":"local-wine","version":"11.0-custom","name":"My Wine 11.0"}}
+```
+
+The action returns the ordinary asynchronous `InstallTask`. The
+`hashing_local_archive` phase reads one bounded regular-file descriptor
+(no final symlink following), computes the exact SHA-256 and byte size,
+and rewinds that same descriptor. Installation copies and verifies the
+pinned bytes and invokes the existing safe archive extraction and generic
+runner layout/index checks. Supported filename suffixes are `.tar`,
+`.tar.xz`, `.tar.gz`, and `.tar.zst`. Archive data is limited to 1 GiB
+compressed and the existing bounded extraction limits. No archive code,
+installer script or per-brand bootstrap is executed. This remains
+Linux x86-64 glibc WoW64 only; archives missing 32-bit Windows components
+are rejected.
+
+Schema-1 HTTPS manifests retain their original fields and behavior:
+`artifact.source` defaults to `https` (omitted on serialization), with
+required HTTPS `source_url` and `artifact.url`. The local manifest has
+`artifact.source: "local"`, an exact SHA-256 and nonzero pinned size, and
+**no** `source_url` or `artifact.url`. It is visibly labeled Local archive,
+with unspecified license metadata (the actual license remains the user's
+responsibility). An explicit local source with a URL is invalid and file
+URLs are never downloaded. The original archive path and filename are
+not persisted in the metadata; only the installed payload and its pinned
+manifest are retained.
+
+Registration occurs only after a complete verified staged layout and
+runner integrity index. A successful local version behaves exactly like
+other managed versions; a different archive under the same component
+ID/version is rejected rather than replacing it. A failure before
+verification publishes no new manifest or installed version. If publication
+is interrupted after catalog save, the valid pinned but uninstalled record
+may remain and the same archive can be reselected.
+
+Install/reverify of a local-only version requires an explicit matching
+archive path through `install_component.local_archive`, even after
+component removal. An explicit local archive is verified against the
+pinned bytes even when its version is already installed. Re-selecting
+identical bytes under a different filename is allowed. The checksum pins
+identity; it does not establish provenance or safety of an unknown build.
+For portable environment restores using a local runner, import/install
+the same key and exact archive bytes on the destination host.
+
+### Generic multilib Wine profile
+
+A Linux x86-64 archive with the above standard Wine layout **and**
+an actual executable i386 Unix Wine launcher is classified as `glibc-multilib`, not pure
+`glibc-wow64`. Local imports detect the exact ABI during verified extraction;
+subsequent explicit archive reinstalls must match it. Both profiles may be
+staged without executing Wine. The catalog reports a separate
+`host_dependency` message when a multilib runner lacks an executable i386
+glibc ELF loader at `/lib/ld-linux.so.2`. Such a runner is omitted from
+`list_runtimes` and launch is refused. Passing this prerequisite is not a
+guarantee that every 32-bit host library is present; install the relevant
+distribution Wine dependencies manually. No system packages are installed by
+Cellar. This is architecture-based, not a vendor adapter.
+
+Previously staged packages declared as pure WoW64 but containing i386 Unix
+libraries fail layout validation. Install the corrected manifest and explicitly
+reselect its distinct runtime ID; existing environment bindings are not silently
+rewritten. The old staged component can be removed only when no references remain.

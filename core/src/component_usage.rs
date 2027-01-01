@@ -86,7 +86,9 @@ fn referenced(message: impl Into<String>) -> CellarError {
 /// prefix group. Includes orphaned environment directories, not just catalog
 /// entries, so incomplete publication cannot hide a live binding.
 pub(crate) fn lock_environments(data: &Path) -> Result<(Vec<PathBuf>, Vec<File>)> {
-    let base = data.canonicalize()?.join("environments");
+    let canonical = data.canonicalize()?;
+    crate::deletion_linux::ensure_no_staged_references(&canonical)?;
+    let base = canonical.join("environments");
     let Some(meta) = metadata(&base)? else {
         return Ok((vec![], vec![]));
     };
@@ -160,7 +162,10 @@ pub(crate) fn verify_unused(
     let storage = JsonStorage::new(data.to_path_buf());
     let environments = storage.list()?;
     for env in &environments {
-        if key_matches(&env.dxvk, key) || key_matches(&env.vkd3d, key) {
+        if key_matches(&env.dxvk, key)
+            || key_matches(&env.vkd3d, key)
+            || key_matches(&env.nvapi, key)
+        {
             return Err(referenced(format!(
                 "{} selects this graphics version",
                 env.name

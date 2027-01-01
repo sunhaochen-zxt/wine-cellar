@@ -7,9 +7,11 @@ import 'component_storage_dialog.dart';
 import 'core/client.dart';
 import 'core/models.dart';
 import 'launch_settings_dialog.dart';
+import 'local_runner_import_dialog.dart';
 import 'core/stdio_client.dart';
 import 'native_tools_dialog.dart';
 import 'portable_backup_dialog.dart';
+import 'prefix_diagnostics_dialog.dart';
 
 void main() {
   runApp(CellarApp(client: StdioCellarClient()));
@@ -161,6 +163,21 @@ class _CellarHomeState extends State<CellarHome> {
     }
   }
 
+  Future<void> _importLocalRunner() async {
+    final request = await showDialog<LocalRunnerRequest>(
+      context: context,
+      builder: (_) => const LocalRunnerImportDialog(),
+    );
+    if (request == null || !mounted) return;
+    try {
+      final task = await widget.client.importLocalRunner(request);
+      if (mounted) setState(() => _installTasks = [..._installTasks, task]);
+      await _refreshComponents();
+    } catch (error) {
+      if (mounted) setState(() => _componentError = error.toString());
+    }
+  }
+
   Future<void> _componentStorage() async {
     _storageDialogOpen = true;
     try {
@@ -179,6 +196,12 @@ class _CellarHomeState extends State<CellarHome> {
     ComponentEntry entry, {
     required bool local,
   }) async {
+    if (entry.localOnly && !local) {
+      setState(
+        () => _componentError = 'Select the matching local archive; this runner has no download URL.',
+      );
+      return;
+    }
     String? archive;
     if (local) {
       archive = await showDialog<String>(
@@ -363,6 +386,97 @@ class _CellarHomeState extends State<CellarHome> {
     }
   }
 
+  bool _dxvkSupportsNvapi(ComponentKey? key) {
+    if (key == null) return false;
+    final parts = key.version.split('.');
+    if (parts.length < 2) return false;
+    final major = int.tryParse(parts[0]), minor = int.tryParse(parts[1]);
+    return major != null &&
+        minor != null &&
+        (major > 2 || (major == 2 && minor >= 7));
+  }
+
+  Future<void> _selectNvapi(CellarEnvironment environment) async {
+    final installed = _components
+        .where((c) => c.installed && c.hostCompatible && c.kind == 'nvapi')
+        .toList();
+    final compatibleDxvk =
+        _components
+            .where(
+              (c) =>
+                  c.installed &&
+                  c.hostCompatible &&
+                  c.kind == 'dxvk' &&
+                  _dxvkSupportsNvapi(c.key),
+            )
+            .toList()
+          ..sort((a, b) => b.key.version.compareTo(a.key.version));
+    final dxvk = _dxvkSupportsNvapi(environment.dxvk?.key)
+        ? environment.dxvk!.key
+        : compatibleDxvk.firstOrNull?.key;
+    final choice = await showDialog<_GraphicsChoice>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text('DXVK-NVAPI · ${environment.name}'),
+        children: [
+          const Padding(
+            padding: EdgeInsets.all(16),
+            child: Text(
+              'Optional NVIDIA API compatibility DLLs. Requires DXVK 2.7+. Only x86/x64 DLLs are managed; actual DLSS/Reflex/NVIDIA features require compatible hardware, drivers and other libraries. No GPU spoofing or host layer installation.',
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () =>
+                Navigator.pop(context, const _GraphicsChoice(null)),
+            child: Text(
+              environment.nvapi == null ? '✓ Disabled' : 'Disable DXVK-NVAPI',
+            ),
+          ),
+          if (dxvk == null)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('Install DXVK 2.7 or newer first.'),
+            ),
+          if (installed.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('Install a DXVK-NVAPI version from Components.'),
+            ),
+          for (final component in installed)
+            SimpleDialogOption(
+              onPressed: dxvk == null
+                  ? null
+                  : () =>
+                        Navigator.pop(context, _GraphicsChoice(component.key)),
+              child: Text(
+                '${environment.nvapi?.key == component.key ? '✓ ' : ''}${component.name}${dxvk != null && dxvk != environment.dxvk?.key ? ' + DXVK ${dxvk.version}' : ''}',
+              ),
+            ),
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return;
+    try {
+      if (choice.key != null && dxvk != environment.dxvk?.key) {
+        await widget.client.selectGraphicsStack(
+          environment.id,
+          dxvk,
+          environment.vkd3d?.key,
+          choice.key,
+        );
+      } else {
+        await widget.client.selectNvapi(environment.id, choice.key);
+      }
+      final environments = await widget.client.listEnvironments();
+      if (mounted) setState(() => _environments = environments);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
   Future<void> _selectGraphics(CellarEnvironment environment) async {
     final installed = _components
         .where((c) => c.installed && c.hostCompatible && c.kind == 'dxvk')
@@ -379,11 +493,24 @@ class _CellarHomeState extends State<CellarHome> {
             ),
           ),
           SimpleDialogOption(
+            onPressed: () => Navigator.pop(
+              context,
+              const _GraphicsChoice(null, nvapiSettings: true),
+            ),
+            child: Text(
+              'DXVK-NVAPI settings (${environment.nvapi?.key.version ?? 'disabled'})',
+            ),
+          ),
+          SimpleDialogOption(
             onPressed: () =>
                 Navigator.pop(context, const _GraphicsChoice(null)),
             child: Text(
               environment.dxvk == null
                   ? '✓ Wine builtin'
+                  : environment.nvapi != null
+                  ? (environment.vkd3d != null
+                        ? 'Wine builtin (disable DXVK-NVAPI and VKD3D-Proton too)'
+                        : 'Wine builtin (disable DXVK-NVAPI too)')
                   : environment.vkd3d != null
                   ? 'Wine builtin (disable VKD3D-Proton too)'
                   : 'Wine builtin',
@@ -394,15 +521,26 @@ class _CellarHomeState extends State<CellarHome> {
               onPressed: () =>
                   Navigator.pop(context, _GraphicsChoice(component.key)),
               child: Text(
-                '${environment.dxvk?.key == component.key ? '✓ ' : ''}${component.name}${environment.vkd3d != null && !_dxvkSupportsD3d12(component.key) ? ' (disable VKD3D-Proton)' : ''}',
+                '${environment.dxvk?.key == component.key ? '✓ ' : ''}${component.name}${environment.vkd3d != null && !_dxvkSupportsD3d12(component.key) ? ' (disable VKD3D-Proton)' : ''}${environment.nvapi != null && !_dxvkSupportsNvapi(component.key) ? ' (disable DXVK-NVAPI)' : ''}',
               ),
             ),
         ],
       ),
     );
     if (choice == null || !mounted) return;
+    if (choice.nvapiSettings) {
+      await _selectNvapi(environment);
+      return;
+    }
     try {
-      if (environment.vkd3d != null && !_dxvkSupportsD3d12(choice.key)) {
+      if (environment.nvapi != null && !_dxvkSupportsNvapi(choice.key)) {
+        await widget.client.selectGraphicsStack(
+          environment.id,
+          choice.key,
+          _dxvkSupportsD3d12(choice.key) ? environment.vkd3d?.key : null,
+          null,
+        );
+      } else if (environment.vkd3d != null && !_dxvkSupportsD3d12(choice.key)) {
         await widget.client.selectGraphics(environment.id, choice.key, null);
       } else {
         await widget.client.selectDxvk(environment.id, choice.key);
@@ -440,6 +578,11 @@ class _CellarHomeState extends State<CellarHome> {
       builder: (_) => _SnapshotDialog(
         client: widget.client,
         environment: environment,
+        deletionAvailable:
+            _host?.capabilities.any(
+              (c) => c.feature == "managed_deletion" && c.available,
+            ) ==
+            true,
         migrationAvailable:
             _host?.capabilities.any(
               (c) => c.feature == 'runner_migration' && c.available,
@@ -448,6 +591,54 @@ class _CellarHomeState extends State<CellarHome> {
       ),
     );
     if (mounted) await _refresh();
+  }
+
+  Future<void> _deleteEnvironment(CellarEnvironment environment) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Permanently delete ${environment.name}?'),
+        content: const Text(
+          'All files stored in this managed Wine environment, including its installed programs, registry and saved application shortcuts, will be deleted. External drive targets and exported backups are not deleted. Delete any internal snapshots separately first. No automatic backup is created.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Permanently delete environment'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _loading = true);
+    try {
+      await widget.client.deleteEnvironment(environment.id, environment.name);
+      if (mounted) await _refresh();
+    } catch (error) {
+      if (mounted) {
+        await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Deletion not confirmed'),
+            content: Text(
+              '${error.toString()}\n\nRefresh the environment list before retrying.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Close'),
+              ),
+            ],
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   Future<void> _create() async {
@@ -486,7 +677,7 @@ class _CellarHomeState extends State<CellarHome> {
       final after = previous == null || previous.entries.isEmpty
           ? 0
           : previous.entries.last.sequence;
-      final delta = selected == null
+      final delta = selected == null || !sessions.any((s) => s.id == selected)
           ? null
           : await widget.client.sessionLogs(selected, after: after);
       final logs = delta == null
@@ -500,7 +691,12 @@ class _CellarHomeState extends State<CellarHome> {
       setState(() {
         _sessions = sessions;
         _sessionError = null;
-        if (_logSession == selected && _logs == previous) _logs = logs;
+        if (_logSession == selected && _logs == previous) {
+          _logs = logs;
+          if (selected != null && !sessions.any((s) => s.id == selected)) {
+            _logSession = null;
+          }
+        }
       });
     } catch (error) {
       // Background polls must not continually open error dialogs.
@@ -530,6 +726,58 @@ class _CellarHomeState extends State<CellarHome> {
         : 'Locked: ${matches.first.name}';
   }
 
+  Future<void> _renameEnvironment(CellarEnvironment environment) async {
+    final name = await showDialog<String>(
+      context: context,
+      builder: (_) => _RenameEnvironmentDialog(environment.name),
+    );
+    if (!mounted || name == null) return;
+    try {
+      final updated = await widget.client.renameEnvironment(
+        environment.id,
+        name,
+      );
+      if (mounted) {
+        setState(
+          () => _environments = _environments
+              .map((e) => e.id == updated.id ? updated : e)
+              .toList(),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
+  Future<void> _editApplication(CellarApplication application) async {
+    final edit = await showDialog<ApplicationEdit>(
+      context: context,
+      builder: (_) => _EditApplicationDialog(application),
+    );
+    if (!mounted || edit == null) return;
+    try {
+      final updated = await widget.client.updateApplication(
+        application.id,
+        edit,
+      );
+      if (mounted) {
+        setState(
+          () => _applications = _applications
+              .map((a) => a.id == updated.id ? updated : a)
+              .toList(),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
   Future<void> _editEnvironmentSettings(CellarEnvironment environment) async {
     final selection = await showDialog<(LaunchSettings, SyncPreference?)>(
       context: context,
@@ -537,6 +785,7 @@ class _CellarHomeState extends State<CellarHome> {
         title: 'Launch defaults · ${environment.name}',
         settings: environment.launchSettings,
         sync: environment.sync,
+        capabilities: _host?.capabilities ?? const [],
       ),
     );
     if (!mounted || selection == null) return;
@@ -567,6 +816,7 @@ class _CellarHomeState extends State<CellarHome> {
       builder: (_) => LaunchSettingsDialog(
         title: 'Launch overrides · ${application.name}',
         settings: application.launch.launchSettings,
+        capabilities: _host?.capabilities ?? const [],
       ),
     );
     if (!mounted || selection == null) return;
@@ -595,7 +845,8 @@ class _CellarHomeState extends State<CellarHome> {
     if (runtimes.isEmpty) return;
     final selection = await showDialog<(LaunchRequest, String?)>(
       context: context,
-      builder: (_) => _LaunchDialog(environment, runtimes),
+      builder: (_) =>
+          _LaunchDialog(environment, runtimes, _host?.capabilities ?? const []),
     );
     if (!mounted || selection == null) return;
     setState(() => _loading = true);
@@ -689,6 +940,20 @@ class _CellarHomeState extends State<CellarHome> {
       }
     }
   }
+
+  Future<void> _prefixDiagnostics(String environmentId) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => PrefixDiagnosticsDialog(widget.client, environmentId),
+    );
+    if (mounted) unawaited(_refreshSessions());
+  }
+
+  bool get _diagnosticsAvailable =>
+      _host?.capabilities.any(
+        (c) => c.feature == 'session_diagnostics' && c.available,
+      ) ==
+      true;
 
   Future<void> _showWindowsProcesses(CellarSession session) async {
     _probing = true;
@@ -864,6 +1129,11 @@ class _CellarHomeState extends State<CellarHome> {
             spacing: 8,
             children: [
               IconButton(
+                tooltip: 'Edit shortcut',
+                onPressed: _loading ? null : () => _editApplication(app),
+                icon: const Icon(Icons.edit_outlined),
+              ),
+              IconButton(
                 tooltip: 'Launch overrides',
                 onPressed: _loading
                     ? null
@@ -932,7 +1202,7 @@ class _CellarHomeState extends State<CellarHome> {
           leading: const Icon(Icons.folder_outlined),
           title: Text(environment.name),
           subtitle: Text(
-            '${environment.template.label} · ${environment.dxvk == null ? "Wine builtin" : "DXVK ${environment.dxvk!.key.version}"} (next launch) · ${environment.vkd3d == null ? "D3D12 builtin" : "VKD3D-Proton ${environment.vkd3d!.key.version}"} · ${_runnerLabel(environment)}',
+            '${environment.template.label} · ${environment.dxvk == null ? "Wine builtin" : "DXVK ${environment.dxvk!.key.version}"} (next launch) · ${environment.vkd3d == null ? "D3D12 builtin" : "VKD3D-Proton ${environment.vkd3d!.key.version}"} · ${environment.nvapi == null ? 'NVAPI disabled' : 'NVAPI ${environment.nvapi!.key.version}'} · ${_runnerLabel(environment)}',
           ),
           trailing: Wrap(
             spacing: 8,
@@ -971,6 +1241,23 @@ class _CellarHomeState extends State<CellarHome> {
                       : () => _snapshots(environment),
                   icon: const Icon(Icons.history),
                 ),
+              if (_host?.capabilities.any(
+                    (c) => c.feature == 'managed_deletion' && c.available,
+                  ) ==
+                  true)
+                IconButton(
+                  tooltip: 'Delete environment',
+                  onPressed:
+                      _loading ||
+                          _sessions.any(
+                            (s) =>
+                                s.environmentId == environment.id &&
+                                !s.state.terminal,
+                          )
+                      ? null
+                      : () => _deleteEnvironment(environment),
+                  icon: const Icon(Icons.delete_outline),
+                ),
               if (environment.managedRuntimeId != null)
                 IconButton(
                   tooltip: 'Switch Wine runner',
@@ -985,6 +1272,21 @@ class _CellarHomeState extends State<CellarHome> {
                       ? null
                       : () => _switchWine(environment),
                 ),
+              if (_diagnosticsAvailable)
+                IconButton(
+                  tooltip: 'Prefix diagnostics',
+                  onPressed: _loading
+                      ? null
+                      : () => _prefixDiagnostics(environment.id),
+                  icon: const Icon(Icons.monitor_heart_outlined),
+                ),
+              IconButton(
+                tooltip: 'Rename environment',
+                onPressed: _loading
+                    ? null
+                    : () => _renameEnvironment(environment),
+                icon: const Icon(Icons.edit_outlined),
+              ),
               IconButton(
                 tooltip: 'Launch defaults',
                 onPressed: _loading
@@ -1032,7 +1334,7 @@ class _CellarHomeState extends State<CellarHome> {
   List<Widget> _componentPanel() => [
     const _Notice(
       'Verified component catalog',
-      'Downloads stay in immutable version directories. Choose DXVK in Graphics, VKD3D-Proton in DirectX 12, or a managed Wine runner. Small graphics changes never create a full prefix snapshot.',
+      'Downloads stay in immutable version directories. Choose DXVK and DXVK-NVAPI in Graphics, VKD3D-Proton in DirectX 12, or a managed Wine runner. Small graphics changes never create a full prefix snapshot.',
     ),
     Align(
       alignment: Alignment.centerLeft,
@@ -1043,6 +1345,11 @@ class _CellarHomeState extends State<CellarHome> {
             onPressed: _importComponent,
             icon: const Icon(Icons.add),
             label: const Text('Import manifest'),
+          ),
+          FilledButton.tonalIcon(
+            onPressed: _importLocalRunner,
+            icon: const Icon(Icons.file_open),
+            label: const Text('Import local Wine runner'),
           ),
           FilledButton.tonalIcon(
             onPressed: _componentStorage,
@@ -1064,6 +1371,12 @@ class _CellarHomeState extends State<CellarHome> {
               Text(
                 '${entry.provider} · ${entry.license} · ${entry.key.os}/${entry.key.arch}/${entry.key.abi}',
               ),
+              if (entry.localOnly) const Text('Local archive only'),
+              if (entry.hostDependency != null)
+                Text(
+                  entry.hostDependency!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
               if (entry.sizeBytes != null)
                 Text(
                   'Archive: ${(entry.sizeBytes! / (1024 * 1024)).toStringAsFixed(1)} MiB',
@@ -1072,19 +1385,21 @@ class _CellarHomeState extends State<CellarHome> {
                 const Text('Verified · staged'),
                 if (entry.kind == 'dxvk' ||
                     entry.kind == 'vkd3d' ||
+                    entry.kind == 'nvapi' ||
                     entry.kind == 'runner')
                   Wrap(
                     spacing: 8,
                     children: [
-                      TextButton(
-                        onPressed:
-                            _installTasks.any(
-                              (t) => t.key == entry.key && !t.status.terminal,
-                            )
-                            ? null
-                            : () => _installComponent(entry, local: false),
-                        child: const Text('Reverify'),
-                      ),
+                      if (!entry.localOnly)
+                        TextButton(
+                          onPressed:
+                              _installTasks.any(
+                                (t) => t.key == entry.key && !t.status.terminal,
+                              )
+                              ? null
+                              : () => _installComponent(entry, local: false),
+                          child: const Text('Reverify'),
+                        ),
                       TextButton(
                         onPressed:
                             _installTasks.any(
@@ -1102,15 +1417,16 @@ class _CellarHomeState extends State<CellarHome> {
                 Wrap(
                   spacing: 8,
                   children: [
-                    FilledButton(
-                      onPressed:
-                          _installTasks.any(
-                            (t) => t.key == entry.key && !t.status.terminal,
-                          )
-                          ? null
-                          : () => _installComponent(entry, local: false),
-                      child: const Text('Download'),
-                    ),
+                    if (!entry.localOnly)
+                      FilledButton(
+                        onPressed:
+                            _installTasks.any(
+                              (t) => t.key == entry.key && !t.status.terminal,
+                            )
+                            ? null
+                            : () => _installComponent(entry, local: false),
+                        child: const Text('Download'),
+                      ),
                     TextButton(
                       onPressed:
                           _installTasks.any(
@@ -1177,7 +1493,7 @@ class _CellarHomeState extends State<CellarHome> {
   List<Widget> _sessionPanel() => [
     const _Notice(
       'Wine sessions',
-      'Manage sessions in the private per-user core. The manager can reconnect while sessions remain active. Host PID metrics and Windows process IDs are separate.',
+      'Live sessions and bounded local history. An interrupted record means its manager did not record an exit; Wine may still be active. Host PID metrics and Windows process IDs are separate.',
     ),
     if (_sessionError != null) Text(_sessionError!),
     if (_sessions.isEmpty)
@@ -1214,6 +1530,12 @@ class _CellarHomeState extends State<CellarHome> {
                     },
                     child: const Text('View logs'),
                   ),
+                  if (_diagnosticsAvailable)
+                    TextButton(
+                      onPressed: () =>
+                          _prefixDiagnostics(session.environmentId),
+                      child: const Text('Prefix diagnostics'),
+                    ),
                   if (session.state == SessionStatus.running)
                     TextButton(
                       onPressed: () => _showWindowsProcesses(session),
@@ -1359,10 +1681,229 @@ class _CreateEnvironmentDialogState extends State<_CreateEnvironmentDialog> {
   );
 }
 
+class _RenameEnvironmentDialog extends StatefulWidget {
+  const _RenameEnvironmentDialog(this.name);
+  final String name;
+  @override
+  State<_RenameEnvironmentDialog> createState() =>
+      _RenameEnvironmentDialogState();
+}
+
+class _RenameEnvironmentDialogState extends State<_RenameEnvironmentDialog> {
+  final _form = GlobalKey<FormState>();
+  late final _name = TextEditingController(text: widget.name);
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Rename environment'),
+    content: Form(
+      key: _form,
+      child: TextFormField(
+        controller: _name,
+        decoration: const InputDecoration(labelText: 'Environment name'),
+        validator: _validateEditName,
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () {
+          if (_form.currentState!.validate()) {
+            Navigator.pop(context, _name.text.trim());
+          }
+        },
+        child: const Text('Save'),
+      ),
+    ],
+  );
+}
+
+String? _validateEditName(String? value) {
+  final name = value?.trim() ?? '';
+  return name.isEmpty ||
+          name.runes.length > 80 ||
+          name.runes.any((r) => r <= 31 || (r >= 127 && r <= 159))
+      ? 'Enter a name of 1–80 characters without control characters'
+      : null;
+}
+
+class _EditApplicationDialog extends StatefulWidget {
+  const _EditApplicationDialog(this.application);
+  final CellarApplication application;
+  @override
+  State<_EditApplicationDialog> createState() => _EditApplicationDialogState();
+}
+
+class _EditApplicationDialogState extends State<_EditApplicationDialog> {
+  final _form = GlobalKey<FormState>();
+  late final _name = TextEditingController(text: widget.application.name);
+  late final _path = TextEditingController(
+    text: widget.application.launch.executable,
+  );
+  late final _debug = TextEditingController(
+    text: widget.application.launch.wineDebug ?? '',
+  );
+  late final _args = widget.application.launch.arguments
+      .map((arg) => TextEditingController(text: arg))
+      .toList();
+  late var _display = widget.application.launch.display;
+  @override
+  void dispose() {
+    _name.dispose();
+    _path.dispose();
+    _debug.dispose();
+    for (final arg in _args) {
+      arg.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Edit shortcut'),
+    content: SizedBox(
+      width: 460,
+      child: SingleChildScrollView(
+        child: Form(
+          key: _form,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextFormField(
+                controller: _name,
+                decoration: const InputDecoration(labelText: 'Shortcut name'),
+                validator: _validateEditName,
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _path,
+                decoration: const InputDecoration(
+                  labelText: 'Absolute EXE path',
+                ),
+                validator: (value) =>
+                    value == widget.application.launch.executable ||
+                        (value != null &&
+                            value.startsWith('/') &&
+                            value.toLowerCase().endsWith('.exe'))
+                    ? null
+                    : 'Enter an absolute .exe path',
+              ),
+              const SizedBox(height: 16),
+              DropdownButtonFormField<DisplayPreference>(
+                initialValue: _display,
+                decoration: const InputDecoration(labelText: 'Display backend'),
+                items: const [
+                  DropdownMenuItem(
+                    value: DisplayPreference.auto,
+                    child: Text('Auto · prefer Wayland'),
+                  ),
+                  DropdownMenuItem(
+                    value: DisplayPreference.wayland,
+                    child: Text('Native Wayland'),
+                  ),
+                  DropdownMenuItem(
+                    value: DisplayPreference.x11,
+                    child: Text('X11 compatibility'),
+                  ),
+                ],
+                onChanged: (value) {
+                  if (value != null) setState(() => _display = value);
+                },
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _debug,
+                decoration: const InputDecoration(
+                  labelText: 'WINEDEBUG (optional)',
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Text('Arguments'),
+              const Text(
+                'Each field is one literal argument. Spaces, quotes and empty arguments are preserved.',
+              ),
+              for (var index = 0; index < _args.length; index++)
+                Row(
+                  key: ObjectKey(_args[index]),
+                  children: [
+                    Expanded(
+                      child: TextFormField(
+                        controller: _args[index],
+                        minLines: 1,
+                        maxLines: 3,
+                        decoration: InputDecoration(
+                          labelText: 'Argument ${index + 1}',
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Remove argument ${index + 1}',
+                      icon: const Icon(Icons.remove_circle_outline),
+                      onPressed: () {
+                        final removed = _args[index];
+                        setState(() => _args.removeAt(index));
+                        WidgetsBinding.instance.addPostFrameCallback(
+                          (_) => removed.dispose(),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              TextButton.icon(
+                onPressed: _args.length >= 128
+                    ? null
+                    : () => setState(() => _args.add(TextEditingController())),
+                icon: const Icon(Icons.add),
+                label: const Text('Add argument'),
+              ),
+              const Text(
+                'Runner, environment and dedicated launch overrides stay unchanged.',
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () {
+          if (_form.currentState!.validate()) {
+            Navigator.pop(
+              context,
+              ApplicationEdit(
+                name: _name.text.trim(),
+                executable: _path.text,
+                arguments: _args.map((arg) => arg.text).toList(),
+                wineDebug: _debug.text.isEmpty ? null : _debug.text,
+                display: _display,
+              ),
+            );
+          }
+        },
+        child: const Text('Save'),
+      ),
+    ],
+  );
+}
+
 class _LaunchDialog extends StatefulWidget {
-  const _LaunchDialog(this.environment, this.runtimes);
+  const _LaunchDialog(this.environment, this.runtimes, this.capabilities);
   final CellarEnvironment environment;
   final List<RuntimeInfo> runtimes;
+  final List<Capability> capabilities;
   @override
   State<_LaunchDialog> createState() => _LaunchDialogState();
 }
@@ -1379,8 +1920,11 @@ class _LaunchDialogState extends State<_LaunchDialog> {
   Future<void> _advanced() async {
     final selection = await showDialog<(LaunchSettings, SyncPreference?)>(
       context: context,
-      builder: (_) =>
-          LaunchSettingsDialog(title: 'Launch overrides', settings: _settings),
+      builder: (_) => LaunchSettingsDialog(
+        title: 'Launch overrides',
+        settings: _settings,
+        capabilities: widget.capabilities,
+      ),
     );
     if (mounted && selection != null) setState(() => _settings = selection.$1);
   }
@@ -1727,8 +2271,9 @@ class _PathDialogState extends State<_PathDialog> {
 }
 
 class _GraphicsChoice {
-  const _GraphicsChoice(this.key);
+  const _GraphicsChoice(this.key, {this.nvapiSettings = false});
   final ComponentKey? key;
+  final bool nvapiSettings;
 }
 
 class _SnapshotDialog extends StatefulWidget {
@@ -1736,10 +2281,12 @@ class _SnapshotDialog extends StatefulWidget {
     required this.client,
     required this.environment,
     required this.migrationAvailable,
+    required this.deletionAvailable,
   });
   final CellarClient client;
   final CellarEnvironment environment;
   final bool migrationAvailable;
+  final bool deletionAvailable;
   @override
   State<_SnapshotDialog> createState() => _SnapshotDialogState();
 }
@@ -1840,6 +2387,41 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
           }
         });
       }
+      await _refresh();
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _requesting = false);
+    }
+  }
+
+  Future<void> _deleteSnapshot(PrefixSnapshot snapshot) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Permanently delete ${snapshot.name}?'),
+        content: Text(
+          'Only this internal snapshot of ${widget.environment.name} will be deleted. The current environment, other snapshots and exported backups remain unchanged. You cannot restore this snapshot after deletion.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Permanently delete snapshot'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || _busy) return;
+    setState(() {
+      _requesting = true;
+      _error = null;
+    });
+    try {
+      await widget.client.deleteSnapshot(widget.environment.id, snapshot.id);
       await _refresh();
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
@@ -2028,11 +2610,25 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
                   subtitle: Text(
                     '${_size(snapshot.logicalBytes)} · ${DateTime.fromMillisecondsSinceEpoch(snapshot.createdUnixMs).toLocal()}\n'
                     '${_runtimeName(snapshot.managedRuntimeId)} · ${snapshot.dxvk == null ? 'Wine builtin' : 'DXVK ${snapshot.dxvk!.key.version}'}'
+                    ' · ${snapshot.vkd3d == null ? 'D3D12 builtin' : 'VKD3D-Proton ${snapshot.vkd3d!.key.version}'}'
+                    ' · ${snapshot.nvapi == null ? 'NVAPI disabled' : 'DXVK-NVAPI ${snapshot.nvapi!.key.version}'}'
                     '${snapshot.pendingRecovery ? ' · interrupted recovery, verify before use' : ''}',
                   ),
-                  trailing: TextButton(
-                    onPressed: _busy ? null : () => _restore(snapshot),
-                    child: const Text('Restore'),
+                  trailing: Wrap(
+                    children: [
+                      TextButton(
+                        onPressed: _busy ? null : () => _restore(snapshot),
+                        child: const Text('Restore'),
+                      ),
+                      if (widget.deletionAvailable)
+                        IconButton(
+                          tooltip: 'Delete snapshot',
+                          onPressed: _busy || snapshot.pendingRecovery
+                              ? null
+                              : () => _deleteSnapshot(snapshot),
+                          icon: const Icon(Icons.delete_outline),
+                        ),
+                    ],
                   ),
                 ),
             ],
