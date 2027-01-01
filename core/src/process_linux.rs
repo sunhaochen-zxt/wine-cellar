@@ -161,6 +161,7 @@ impl ProcessService for LinuxProcesses {
                 "This environment already has an active session",
             )
         })?;
+        crate::runner_binding::bind(&plan.prefix, &request.runtime_id)?;
         let id = format!(
             "session-{}-{}",
             std::process::id(),

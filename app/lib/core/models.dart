@@ -12,17 +12,25 @@ enum EnvironmentTemplate {
 }
 
 class CellarEnvironment {
-  const CellarEnvironment(this.id, this.name, this.template, {this.dxvk});
+  const CellarEnvironment(
+    this.id,
+    this.name,
+    this.template, {
+    this.dxvk,
+    this.managedRuntimeId,
+  });
   final String id;
   final String name;
   final EnvironmentTemplate template;
   final LockedDxvk? dxvk;
+  final String? managedRuntimeId;
 
   factory CellarEnvironment.fromJson(Map<String, dynamic> json) =>
       CellarEnvironment(
         json['id'] as String,
         json['name'] as String,
         EnvironmentTemplate.values.byName(json['template'] as String),
+        managedRuntimeId: json['managed_runtime_id'] as String?,
         dxvk: json['dxvk'] == null
             ? null
             : LockedDxvk.fromJson(json['dxvk'] as Map<String, dynamic>),

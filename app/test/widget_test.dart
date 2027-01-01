@@ -27,10 +27,11 @@ class MockCellar implements CellarClient {
     return env;
   }
 
-  @override
-  Future<List<RuntimeInfo>> listRuntimes() async => [
+  final runtimes = <RuntimeInfo>[
     const RuntimeInfo('wine', 'System wine', '/usr/bin/wine'),
   ];
+  @override
+  Future<List<RuntimeInfo>> listRuntimes() async => [...runtimes];
   final sessions = <CellarSession>[];
   @override
   Future<List<CellarSession>> listSessions() async => [...sessions];
@@ -100,6 +101,7 @@ class MockCellar implements CellarClient {
       old.name,
       old.template,
       dxvk: key == null ? null : LockedDxvk(key, '0' * 64),
+      managedRuntimeId: old.managedRuntimeId,
     );
     environments[i] = updated;
     return updated;
@@ -293,6 +295,38 @@ void main() {
     await tester.tap(find.text('Wine builtin'));
     await tester.pumpAndSettle();
     expect(mock.environments.single.dxvk, isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('locked environment only offers its pinned managed runtime', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar();
+    mock.runtimes.addAll([
+      const RuntimeInfo('managed-a', 'Wine A (WoW64)', '/runner/a/bin/wine'),
+      const RuntimeInfo('managed-b', 'Wine B (WoW64)', '/runner/b/bin/wine'),
+    ]);
+    mock.environments.add(
+      const CellarEnvironment(
+        'env-one',
+        'Pinned environment',
+        EnvironmentTemplate.custom,
+        managedRuntimeId: 'managed-b',
+      ),
+    );
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Locked: Wine B'), findsOneWidget);
+    await tester.tap(find.text('Run EXE'));
+    await tester.pumpAndSettle();
+    expect(find.text('Wine B (WoW64)'), findsOneWidget);
+    expect(find.text('Wine A (WoW64)'), findsNothing);
+    expect(find.text('System wine'), findsNothing);
+    await tester.enterText(find.byType(TextFormField).first, '/test/app.exe');
+    await tester.tap(find.text('Launch'));
+    await tester.pumpAndSettle();
+    expect(mock.sessions.single.runtimeId, 'managed-b');
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

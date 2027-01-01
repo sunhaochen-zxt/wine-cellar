@@ -121,10 +121,12 @@ class _CellarHomeState extends State<CellarHome> {
     try {
       final components = await widget.client.listComponents();
       final tasks = await widget.client.listInstallTasks();
+      final runtimes = await widget.client.listRuntimes();
       if (mounted) {
         setState(() {
           _components = components;
           _installTasks = tasks;
+          _runtimes = runtimes;
           _componentError = null;
         });
       }
@@ -247,16 +249,10 @@ class _CellarHomeState extends State<CellarHome> {
     );
     if (choice == null || !mounted) return;
     try {
-      final updated = await widget.client.selectDxvk(
-        environment.id,
-        choice.key,
-      );
+      await widget.client.selectDxvk(environment.id, choice.key);
+      final environments = await widget.client.listEnvironments();
       if (mounted) {
-        setState(
-          () => _environments = _environments
-              .map((e) => e.id == updated.id ? updated : e)
-              .toList(),
-        );
+        setState(() => _environments = environments);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Graphics selection saved for the next launch'),
@@ -334,10 +330,29 @@ class _CellarHomeState extends State<CellarHome> {
   }
 
   String? _sessionError;
+  List<RuntimeInfo> _availableRuntimes(CellarEnvironment environment) =>
+      _runtimes
+          .where(
+            (runtime) =>
+                environment.managedRuntimeId == null ||
+                runtime.id == environment.managedRuntimeId,
+          )
+          .toList();
+
+  String _runnerLabel(CellarEnvironment environment) {
+    if (environment.managedRuntimeId == null) return 'Choose runtime on launch';
+    final matches = _availableRuntimes(environment);
+    return matches.isEmpty
+        ? 'Locked runner unavailable'
+        : 'Locked: ${matches.first.name}';
+  }
+
   Future<void> _launch(CellarEnvironment environment) async {
+    final runtimes = _availableRuntimes(environment);
+    if (runtimes.isEmpty) return;
     final selection = await showDialog<(LaunchRequest, String?)>(
       context: context,
-      builder: (_) => _LaunchDialog(environment, _runtimes),
+      builder: (_) => _LaunchDialog(environment, runtimes),
     );
     if (!mounted || selection == null) return;
     setState(() => _loading = true);
@@ -375,6 +390,8 @@ class _CellarHomeState extends State<CellarHome> {
       _sessionError = null;
     });
     await _refreshSessions();
+    final environments = await widget.client.listEnvironments();
+    if (mounted) setState(() => _environments = environments);
   }
 
   Future<void> _launchSaved(CellarApplication application) async {
@@ -633,7 +650,7 @@ class _CellarHomeState extends State<CellarHome> {
           leading: const Icon(Icons.folder_outlined),
           title: Text(environment.name),
           subtitle: Text(
-            '${environment.template.label} · ${environment.dxvk == null ? "Wine builtin" : "DXVK ${environment.dxvk!.key.version}"} (next launch)',
+            '${environment.template.label} · ${environment.dxvk == null ? "Wine builtin" : "DXVK ${environment.dxvk!.key.version}"} (next launch) · ${_runnerLabel(environment)}',
           ),
           trailing: Wrap(
             spacing: 8,
@@ -646,7 +663,7 @@ class _CellarHomeState extends State<CellarHome> {
               FilledButton.tonalIcon(
                 onPressed:
                     _loading ||
-                        _runtimes.isEmpty ||
+                        _availableRuntimes(environment).isEmpty ||
                         _sessions.any(
                           (s) =>
                               s.environmentId == environment.id &&
@@ -666,7 +683,7 @@ class _CellarHomeState extends State<CellarHome> {
   List<Widget> _componentPanel() => [
     const _Notice(
       'Verified component catalog',
-      'Downloads stay in immutable version directories. Choose verified DXVK versions per environment in Graphics; other component activation is not implemented.',
+      'Downloads stay in immutable version directories. Choose DXVK in Graphics, or a managed Wine runner when launching a fresh environment.',
     ),
     Align(
       alignment: Alignment.centerLeft,
@@ -694,7 +711,7 @@ class _CellarHomeState extends State<CellarHome> {
                 ),
               if (entry.installed) ...[
                 const Text('Verified · staged'),
-                if (entry.kind == 'dxvk')
+                if (entry.kind == 'dxvk' || entry.kind == 'runner')
                   Wrap(
                     spacing: 8,
                     children: [
@@ -778,13 +795,13 @@ class _CellarHomeState extends State<CellarHome> {
 
   List<Widget> _runtimePanel() => [
     const _Notice(
-      'System runtimes',
-      'Detected executables on the host PATH. Availability does not prove compatibility.',
+      'Wine runtimes',
+      'System Wine and installed managed versions. Managed runners check integrity and host loader compatibility before launch.',
     ),
     if (_runtimes.isEmpty)
       const _Notice(
         'No Wine executable found',
-        'Install Wine on the host to make it discoverable. The component installer is not implemented.',
+        'Install a managed Wine runner from the catalog or install Wine on your host.',
       ),
     for (final runtime in _runtimes)
       Card(
@@ -1040,6 +1057,13 @@ class _LaunchDialogState extends State<_LaunchDialog> {
                   if (value != null) setState(() => _runtime = value);
                 },
               ),
+              if (_runtime.startsWith('managed-'))
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text(
+                    'Managed Wine binds to a fresh prefix on first launch. Create a new environment to try another version; automatic migration is not supported.',
+                  ),
+                ),
               const SizedBox(height: 16),
               DropdownButtonFormField<DisplayPreference>(
                 initialValue: _display,

@@ -168,7 +168,18 @@ fn builtin_catalog() -> Result<Vec<ComponentManifest>> {
     // no network access occurs when the catalog is opened.
     let manifest = serde_json::from_str(include_str!("../../catalog/dxvk-3.1-linux-x86_64.json"))?;
     let older = serde_json::from_str(include_str!("../../catalog/dxvk-2.7.1-linux-x86_64.json"))?;
-    Ok(vec![validate(manifest)?, validate(older)?])
+    let wine10 = serde_json::from_str(include_str!(
+        "../../catalog/wine-10.0-linux-x86_64-wow64.json"
+    ))?;
+    let wine11 = serde_json::from_str(include_str!(
+        "../../catalog/wine-11.0-linux-x86_64-wow64.json"
+    ))?;
+    Ok(vec![
+        validate(manifest)?,
+        validate(older)?,
+        validate(wine10)?,
+        validate(wine11)?,
+    ])
 }
 struct Store {
     data: PathBuf,
@@ -351,7 +362,9 @@ impl Store {
             .into_iter()
             .map(|m| {
                 Ok(ComponentEntry {
-                    host_compatible: compatible(&m.key),
+                    host_compatible: compatible(&m.key)
+                        && (m.kind != ComponentKind::Runner
+                            || crate::runner_integrity::supported(&m)),
                     installed: Self::installed(&root, &m)?.is_some(),
                     manifest: m,
                 })
@@ -426,17 +439,31 @@ impl Store {
         {
             let _guard = Self::lock(&root)?;
             if let Some(installed) = Self::installed(&root, manifest)? {
-                if manifest.kind != ComponentKind::Dxvk {
-                    return Ok(installed);
-                }
                 let payload = Path::new(&installed.payload_path);
-                if crate::dxvk_integrity::index_path(payload).exists() {
-                    crate::dxvk_integrity::resolve(payload, manifest)?;
-                    return Ok(installed);
+                match manifest.kind {
+                    ComponentKind::Dxvk => {
+                        if crate::dxvk_integrity::index_path(payload).exists() {
+                            crate::dxvk_integrity::resolve(payload, manifest)?;
+                            return Ok(installed);
+                        }
+                    }
+                    ComponentKind::Runner => {
+                        if crate::runner_integrity::index_path(payload).exists() {
+                            crate::runner_integrity::describe(payload, manifest, true)?;
+                            return Ok(installed);
+                        }
+                    }
+                    _ => return Ok(installed),
                 }
                 // Legacy staging predates the per-DLL integrity index. Reverify
                 // against the original pinned archive rather than trusting files.
             }
+        }
+        if manifest.kind == ComponentKind::Runner && !crate::runner_integrity::supported(manifest) {
+            return Err(error(
+                "unsupported_runner",
+                "Runner target is not supported by this platform adapter",
+            ));
         }
         task.check()?;
         let stage = Builder::new().prefix(".install-").tempdir_in(&root)?;
@@ -544,6 +571,14 @@ impl Store {
         } else {
             None
         };
+        let runner_index = if manifest.kind == ComponentKind::Runner {
+            task.phase("verifying_runner");
+            let index = crate::runner_integrity::build_index(&payload, manifest)?;
+            crate::runner_integrity::write_index(&payload, &index)?;
+            Some(index)
+        } else {
+            None
+        };
         let path = result.join("manifest.json");
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         serde_json::to_writer_pretty(&mut file, manifest)?;
@@ -570,6 +605,25 @@ impl Store {
                     let mut state = task.state.lock().unwrap();
                     task.check()?;
                     crate::dxvk_integrity::write_json(&path, &index)?;
+                    state.status = TaskStatus::Succeeded;
+                    state.phase = "complete".into();
+                    state.installed = Some(installed.clone());
+                }
+            }
+            if let Some(index) = runner_index {
+                let existing = Path::new(&installed.payload_path);
+                if crate::runner_integrity::build_index(existing, manifest)? != index {
+                    return Err(error(
+                        "component_modified",
+                        "Existing runner differs from verified archive",
+                    ));
+                }
+                if crate::runner_integrity::index_path(existing).exists() {
+                    crate::runner_integrity::describe(existing, manifest, true)?;
+                } else {
+                    let mut state = task.state.lock().unwrap();
+                    task.check()?;
+                    crate::runner_integrity::write_index(existing, &index)?;
                     state.status = TaskStatus::Succeeded;
                     state.phase = "complete".into();
                     state.installed = Some(installed.clone());
@@ -859,8 +913,10 @@ fn extract(file: File, format: ArchiveFormat, payload: &Path, task: &SharedTask)
     let mut links = Vec::<(PathBuf, PathBuf, bool)>::new();
     let mut seen = HashSet::new();
     let mut directories = HashSet::new();
-    // Raw iteration avoids unbounded allocation of GNU longname/PAX data.
-    // Extended metadata is deliberately rejected by this first format profile.
+    // Raw iteration bounds metadata allocation. Support only a single GNU
+    // long pathname/link record per member; PAX and other extensions stay rejected.
+    let mut long_path: Option<PathBuf> = None;
+    let mut long_link: Option<PathBuf> = None;
     for item in archive.entries()?.raw(true) {
         task.check()?;
         let mut entry = item?;
@@ -868,8 +924,35 @@ fn extract(file: File, format: ArchiveFormat, payload: &Path, task: &SharedTask)
         if count > MAX_ENTRIES {
             return Err(error("archive_limit", "Too many archive entries"));
         }
-        let rel = relative(&entry.path()?)?;
         let kind = entry.header().entry_type();
+        if kind.is_gnu_longname() || kind.is_gnu_longlink() {
+            let slot = if kind.is_gnu_longname() {
+                &mut long_path
+            } else {
+                &mut long_link
+            };
+            if slot.is_some() || entry.size() < 2 || entry.size() > 4097 {
+                return Err(error("unsafe_archive", "Invalid GNU long path record"));
+            }
+            let size = entry.size() as usize;
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes)?;
+            if bytes.len() != size || bytes.pop() != Some(0) || bytes.contains(&0) {
+                return Err(error("unsafe_archive", "Invalid GNU path terminator"));
+            }
+            let value = String::from_utf8(bytes)
+                .map_err(|_| error("unsafe_archive", "GNU path must be UTF-8"))?;
+            *slot = Some(PathBuf::from(value));
+            continue;
+        }
+        let rel = match long_path.take() {
+            Some(path) => relative(&path)?,
+            None => relative(&entry.path()?)?,
+        };
+        let extended_link = long_link.take();
+        if extended_link.is_some() && !kind.is_symlink() && !kind.is_hard_link() {
+            return Err(error("unsafe_archive", "GNU link metadata without a link"));
+        }
         if rel.as_os_str().is_empty() {
             if kind.is_dir() {
                 continue;
@@ -930,10 +1013,13 @@ fn extract(file: File, format: ArchiveFormat, payload: &Path, task: &SharedTask)
             if entry.size() != 0 {
                 return Err(error("invalid_archive", "Link has a data payload"));
             }
-            let target = entry
-                .link_name()?
-                .ok_or_else(|| error("unsafe_archive", "Missing link target"))?
-                .into_owned();
+            let target = match extended_link {
+                Some(target) => target,
+                None => entry
+                    .link_name()?
+                    .ok_or_else(|| error("unsafe_archive", "Missing link target"))?
+                    .into_owned(),
+            };
             if kind.is_symlink() {
                 safe_link(&rel, &target)?;
             } else {
@@ -946,6 +1032,9 @@ fn extract(file: File, format: ArchiveFormat, payload: &Path, task: &SharedTask)
                 "Special archive entry types are not permitted",
             ));
         }
+    }
+    if long_path.is_some() || long_link.is_some() {
+        return Err(error("unsafe_archive", "Orphaned GNU long path metadata"));
     }
     if seen.is_empty() {
         return Err(error(
@@ -1121,6 +1210,48 @@ impl ComponentService for ComponentManager {
             )
         })?;
         crate::dxvk_integrity::resolve(Path::new(&installed.payload_path), &manifest)
+    }
+    fn managed_runtimes(&self) -> Result<Vec<crate::domain::Runtime>> {
+        let root = self.store.root()?;
+        let _guard = Store::lock(&root)?;
+        let catalog = Store::load(&root)?;
+        let mut result = vec![];
+        for manifest in &catalog.manifests {
+            if !crate::runner_integrity::supported(manifest) {
+                continue;
+            }
+            if let Some(installed) = Store::installed(&root, manifest)?
+                && let Ok(runtime) = crate::runner_integrity::describe(
+                    Path::new(&installed.payload_path),
+                    manifest,
+                    false,
+                )
+            {
+                result.push(runtime);
+            }
+        }
+        Ok(result)
+    }
+    fn resolve_runner(&self, id: &str) -> Result<crate::domain::Runtime> {
+        let root = self.store.root()?;
+        let _guard = Store::lock(&root)?;
+        let catalog = Store::load(&root)?;
+        let manifest = catalog
+            .manifests
+            .iter()
+            .find(|m| {
+                crate::runner_integrity::supported(m)
+                    && crate::runner_integrity::runtime_id(m).is_ok_and(|v| v == id)
+            })
+            .ok_or_else(|| error("runtime_not_found", "Unknown managed runner"))?;
+        Store::relations(&root, &catalog, manifest)?;
+        let installed = Store::installed(&root, manifest)?.ok_or_else(|| {
+            error(
+                "component_not_installed",
+                "Install the selected runner first",
+            )
+        })?;
+        crate::runner_integrity::describe(Path::new(&installed.payload_path), manifest, true)
     }
     fn has_active(&self) -> bool {
         self.tasks

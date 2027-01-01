@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use crate::{
+    components::ComponentService,
     contracts::*,
     domain::*,
     launch::{CommandSpec, SessionPlan},
@@ -14,35 +15,31 @@ use std::{
     path::{Path, PathBuf},
 };
 
-struct LinuxRuntime;
+struct LinuxRuntime {
+    root: PathBuf,
+}
 impl RuntimeService for LinuxRuntime {
     fn discover(&self) -> Result<Vec<Runtime>> {
-        let mut runtimes = vec![];
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        for name in ["wine", "wine64"] {
-            let executable = std::env::split_paths(&path)
-                .filter(|p| p.is_absolute())
-                .map(|p| p.join(name))
-                .find(|p| is_executable(p));
-            if let Some(executable) = executable {
-                runtimes.push(Runtime {
-                    id: format!("system-{name}"),
-                    name: format!("System {name}"),
-                    executable: executable.to_string_lossy().into_owned(),
-                });
-            }
-        }
+        let mut runtimes = system_runtimes();
+        runtimes.extend(
+            crate::component_store::ComponentManager::new(self.root.clone()).managed_runtimes()?,
+        );
         Ok(runtimes)
     }
 
     fn plan(&self, request: &LaunchRequest, prefix: PathBuf) -> Result<SessionPlan> {
-        let runtime = self
-            .discover()?
-            .into_iter()
-            .find(|r| r.id == request.runtime_id)
-            .ok_or_else(|| {
-                CellarError::new("runtime_not_found", "Selected Wine runtime is not on PATH")
-            })?;
+        let managed = request.runtime_id.starts_with("managed-");
+        let runtime = if managed {
+            crate::component_store::ComponentManager::new(self.root.clone())
+                .resolve_runner(&request.runtime_id)?
+        } else {
+            system_runtimes()
+                .into_iter()
+                .find(|r| r.id == request.runtime_id)
+                .ok_or_else(|| {
+                    CellarError::new("runtime_not_found", "Selected Wine runtime is not on PATH")
+                })?
+        };
         let wine = PathBuf::from(&runtime.executable);
         let parent = wine.parent().ok_or_else(|| {
             CellarError::new("invalid_runtime", "Runtime has no parent directory")
@@ -58,6 +55,10 @@ impl RuntimeService for LinuxRuntime {
                     "Matching wineserver was not found next to the selected Wine executable",
                 )
             })?;
+        if managed {
+            probe_version(&wine)?;
+            probe_version(&server)?;
+        }
         let executable = PathBuf::from(&request.executable);
         if !executable.is_absolute()
             || !executable.is_file()
@@ -132,6 +133,24 @@ impl RuntimeService for LinuxRuntime {
         {
             env.insert("WINELOADER".into(), loader.into());
         }
+        let mut unset_environment = vec![];
+        if managed {
+            let loader = wine
+                .to_str()
+                .ok_or_else(|| CellarError::new("invalid_runtime", "Loader path must be UTF-8"))?;
+            env.insert("WINELOADER".into(), loader.into());
+            unset_environment.extend(
+                [
+                    "WINEDLLPATH",
+                    "WINEARCH",
+                    "WINELOADERNOEXEC",
+                    "LD_PRELOAD",
+                    "LD_LIBRARY_PATH",
+                ]
+                .into_iter()
+                .map(str::to_owned),
+            );
+        }
         let init_env = env.clone();
         env.remove("WINEDLLOVERRIDES");
         let build =
@@ -139,14 +158,14 @@ impl RuntimeService for LinuxRuntime {
                 program,
                 args,
                 environment: env.clone(),
-                unset_environment: vec![],
+                unset_environment: unset_environment.clone(),
                 working_directory,
             };
         let init = CommandSpec {
             program: wine.clone(),
             args: vec!["wineboot.exe".into(), "--init".into()],
             environment: init_env,
-            unset_environment: vec![],
+            unset_environment: unset_environment.clone(),
             working_directory: Some(prefix.clone()),
         };
         let exe = executable.to_str().ok_or_else(|| {
@@ -173,7 +192,7 @@ impl RuntimeService for LinuxRuntime {
         } else {
             None
         };
-        Ok(SessionPlan {
+        let plan = SessionPlan {
             prefix: prefix.clone(),
             windows_probe: probe,
             dxvk: None,
@@ -190,8 +209,81 @@ impl RuntimeService for LinuxRuntime {
                 Some(prefix.clone()),
             ),
             force_stop: build(server, vec!["-k".into()], Some(prefix)),
-        })
+        };
+        Ok(plan)
     }
+}
+
+fn probe_version(program: &Path) -> Result<()> {
+    use std::{
+        process::{Command, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+    let mut child = Command::new(program)
+        .arg("--version")
+        .env_remove("WINEPREFIX")
+        .env_remove("WINESERVER")
+        .env_remove("WINELOADER")
+        .env_remove("WINEDLLPATH")
+        .env_remove("WINEARCH")
+        .env_remove("WINELOADERNOEXEC")
+        .env_remove("LD_PRELOAD")
+        .env_remove("LD_LIBRARY_PATH")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            CellarError::new(
+                "runner_incompatible",
+                format!("Cannot execute {}: {e}", program.display()),
+            )
+        })?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(CellarError::new(
+                    "runner_incompatible",
+                    format!(
+                        "{} --version returned {status}; check host dependencies",
+                        program.display()
+                    ),
+                ))
+            };
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(CellarError::new(
+                "runner_incompatible",
+                "Wine version probe timed out",
+            ));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn system_runtimes() -> Vec<Runtime> {
+    let mut runtimes = vec![];
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for name in ["wine", "wine64"] {
+        let executable = std::env::split_paths(&path)
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join(name))
+            .find(|p| is_executable(p));
+        if let Some(executable) = executable {
+            runtimes.push(Runtime {
+                id: format!("system-{name}"),
+                name: format!("System {name}"),
+                executable: executable.to_string_lossy().into_owned(),
+            });
+        }
+    }
+    runtimes
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -301,7 +393,7 @@ impl CapabilityService for LinuxHost {
 }
 pub fn services(root: PathBuf) -> Services {
     Services {
-        runtime: Box::new(LinuxRuntime),
+        runtime: Box::new(LinuxRuntime { root: root.clone() }),
         components: Box::new(crate::component_store::ComponentManager::new(root.clone())),
         storage: Box::new(JsonStorage::new(root)),
         display: Box::new(LinuxDisplay),

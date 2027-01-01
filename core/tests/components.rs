@@ -439,3 +439,112 @@ fn dxvk_index_checks_machine_and_detects_modified_payload_and_legacy_reverify() 
         "invalid_dxvk_dll"
     );
 }
+
+#[test]
+fn bounded_gnu_long_paths_and_traversal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = ComponentManager::new(tmp.path().join("data"));
+    let long = format!("root/{}.dll", "long".repeat(40));
+    let valid = tmp.path().join("long.tar");
+    let mut b = tar::Builder::new(fs::File::create(&valid).unwrap());
+    let mut h = tar::Header::new_gnu();
+    h.set_mode(0o644);
+    h.set_size(4);
+    b.append_data(&mut h, &long, Cursor::new(b"test")).unwrap();
+    b.finish().unwrap();
+    drop(b);
+    let m = manifest("gnu", "1", &valid, ArchiveFormat::Tar);
+    manager.register(m.clone()).unwrap();
+    let task = install(&manager, &m, &valid);
+    assert_eq!(task.status, TaskStatus::Succeeded, "{task:?}");
+    assert_eq!(
+        fs::read(Path::new(&task.installed.unwrap().payload_path).join(long)).unwrap(),
+        b"test"
+    );
+    // Raw long-path header must not bypass the same validation as a normal name.
+    for (i, bad) in [
+        b"../escape\0".to_vec(),
+        vec![b'x'; 4098],
+        b"bad\0path\0".to_vec(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = tmp.path().join(format!("bad-long-{i}.tar"));
+        let mut bytes = Vec::new();
+        let mut b = tar::Builder::new(&mut bytes);
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::GNULongName);
+        h.set_path("././@LongLink").unwrap();
+        h.set_mode(0o644);
+        h.set_size(bad.len() as u64);
+        h.set_cksum();
+        b.append(&h, Cursor::new(bad)).unwrap();
+        let mut h = tar::Header::new_gnu();
+        h.set_mode(0o644);
+        h.set_size(4);
+        b.append_data(&mut h, "ordinary", Cursor::new(b"test"))
+            .unwrap();
+        b.finish().unwrap();
+        drop(b);
+        fs::write(&path, bytes).unwrap();
+        let m = manifest("gnu-unsafe", &i.to_string(), &path, ArchiveFormat::Tar);
+        manager.register(m.clone()).unwrap();
+        assert_eq!(install(&manager, &m, &path).status, TaskStatus::Failed);
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+fn runner_versions_verified_and_tampering_detected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("runner.tar");
+    let tree = tmp.path().join("fixture");
+    fs::create_dir_all(tree.join("bin")).unwrap();
+    for name in ["wine", "wineserver"] {
+        fs::copy("/bin/true", tree.join("bin").join(name)).unwrap();
+        fs::set_permissions(
+            tree.join("bin").join(name),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    for dir in ["x86_64-unix", "x86_64-windows", "i386-windows"] {
+        fs::create_dir_all(tree.join("lib/wine").join(dir)).unwrap();
+        fs::write(tree.join("lib/wine").join(dir).join("fixture"), b"data").unwrap();
+    }
+    let mut b = tar::Builder::new(fs::File::create(&archive).unwrap());
+    b.append_dir_all("wine", &tree).unwrap();
+    b.finish().unwrap();
+    drop(b);
+    let manager = ComponentManager::new(tmp.path().join("data"));
+    let mut m = manifest("test-wine", "1", &archive, ArchiveFormat::Tar);
+    m.kind = ComponentKind::Runner;
+    m.key.abi = "glibc-wow64".into();
+    manager.register(m.clone()).unwrap();
+    let installed = install(&manager, &m, &archive);
+    assert_eq!(installed.status, TaskStatus::Succeeded, "{installed:?}");
+    let mut m2 = m.clone();
+    m2.key.version = "2".into();
+    manager.register(m2.clone()).unwrap();
+    assert_eq!(
+        install(&manager, &m2, &archive).status,
+        TaskStatus::Succeeded
+    );
+    let runtimes = manager.managed_runtimes().unwrap();
+    assert_eq!(runtimes.len(), 2);
+    assert_ne!(runtimes[0].id, runtimes[1].id);
+    let first = manager.resolve_runner(&runtimes[0].id).unwrap();
+    assert_eq!(first, runtimes[0]);
+    let payload = Path::new(&installed.installed.unwrap().payload_path).to_path_buf();
+    fs::write(
+        payload.join("wine/lib/wine/x86_64-unix/fixture"),
+        b"modified",
+    )
+    .unwrap();
+    assert_eq!(
+        manager.resolve_runner(&first.id).unwrap_err().code,
+        "component_modified"
+    );
+    assert!(manager.resolve_runner(&runtimes[1].id).is_ok());
+}

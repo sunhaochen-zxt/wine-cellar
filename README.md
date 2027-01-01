@@ -4,7 +4,7 @@ An open-source, cross-platform Wine environment manager for Android and Linux, b
 
 > Wine Cellar 是一个面向 Android 和 Linux 的跨平台 Wine 环境管理器。核心理念是像 Bottles 一样管理相互独立的 Windows 应用环境，而不是只做游戏启动器。
 
-**Status: M1 Linux development preview.** Linux supports private Wine prefixes, saved application shortcuts, launching EXEs, prefix-scoped sessions, local reconnect, bounded logs, Linux host command metrics and optional Windows process enumeration and identity-checked termination. The component catalog supports verified version staging via HTTPS or local archives, and per-environment DXVK selection with transactional version switch and restoration. Managed Wine runner selection, other component activation, and Android support remain in progress. Wine compatibility depends on the installed runtime and display; see [validation](docs/DEVELOPMENT.md). No releases are available.
+**Status: M1 Linux development preview.** Linux supports private Wine prefixes, saved application shortcuts, launching EXEs, prefix-scoped sessions, local reconnect, bounded logs, Linux host command metrics and optional Windows process enumeration and identity-checked termination. The component catalog supports verified version staging via HTTPS or local archives, and per-environment DXVK selection with transactional version switch and restoration. Linux x86-64 glibc WoW64 Wine runners can also be installed and pinned to fresh prefixes; other component activation and Android support remain in progress. Wine compatibility depends on the installed runtime and display; see [validation](docs/DEVELOPMENT.md). No releases are available.
 
 ## Goals
 
@@ -39,7 +39,8 @@ Existing open-source projects (Wine, Box64, DXVK, VKD3D-Proton and others) may b
 - [ ] Android backend: runtime packaging, display, input and audio integration
 - [x] Versioned component catalog, HTTPS/offline downloads, SHA-256 verification, bounded safe extraction and cancellable installation tasks
 - [x] Per-environment DXVK version lock, transactional DLL activation/switch/restore and crash-journal recovery
-- [ ] Managed Wine runner selection and other component-specific activation providers
+- [x] Linux x86-64 managed Wine runner installation, compatibility preflight and fresh-prefix version binding
+- [ ] Safe prefix migration/snapshot and other component-specific activation providers
 - [ ] Dependency management, export/import and snapshots
 - [ ] Automated tests and device compatibility documentation
 
@@ -84,8 +85,10 @@ Click Download or Install local archive to explicitly begin a background
 install. Downloads use the Linux curl provider over HTTPS with normal
 certificate verification; the Rust core checks the declared size and
 SHA-256 before extracting tar, tar.gz or tar.xz to an immutable version
-directory. Installation stages components only; it does not execute an archive's contents or automatically enable DXVK. To explicitly select an installed DXVK version, open an environment's Graphics settings. Its exact version and archive digest are stored per environment and applied only on the next launch. The managed activation verifies PE architecture and per-DLL integrity, backs up and restores original prefix DLL files or symbolic links, and sets native Wine DLL overrides only for that application's launch. Select Wine builtin/original to restore the original files on the next launch. A crash journal protects interrupted switches; changed external files fail closed. Current implementation supports x86-64 Wine prefixes containing system32/syswow64; other component kinds are still staged only.
+directory. Installation stages components only; it does not execute an archive's contents or automatically enable DXVK. To explicitly select an installed DXVK version, open an environment's Graphics settings. Its exact version and archive digest are stored per environment and applied only on the next launch. The managed activation verifies PE architecture and per-DLL integrity, backs up and restores original prefix DLL files or symbolic links, and sets native Wine DLL overrides only for that application's launch. Select Wine builtin/original to restore the original files on the next launch. A crash journal protects interrupted switches; changed external files fail closed. Current DXVK implementation supports x86-64 Wine prefixes containing system32/syswow64.
+
+For managed Wine, install a Wine 10.0 or 11.0 WoW64 runner from Components, then choose it in the EXE launch dialog for a fresh environment. Versions coexist independently; the exact component key and artifact SHA-256 determine the runtime ID. The immutable payload is reverified at launch and the matching loader/server must pass version probes. Existing prefixes are not silently upgraded or downgraded: a managed prefix remains bound to its first chosen version. Create a separate environment to try another Wine version. System Wine remains available. Only Linux x86-64 glibc WoW64 archives with the supported relocatable layout are currently supported; host library/graphics compatibility is not guaranteed. Other component kinds remain staged only.
 See [the protocol](docs/PROTOCOL.md) for limits and [validation](docs/DEVELOPMENT.md).
 
 DXVK is independently licensed under [Zlib](https://github.com/doitsujin/dxvk/blob/v3.1/LICENSE).
-The catalog contains upstream release metadata, not a redistributed runtime.
+Wine itself is licensed under the LGPL-2.1-or-later; its [Kron4ek builds](https://github.com/Kron4ek/Wine-Builds) also retain the licenses of included dependencies. The catalog contains upstream release metadata, not a redistributed runtime.

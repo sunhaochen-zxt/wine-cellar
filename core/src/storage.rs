@@ -25,6 +25,26 @@ impl JsonStorage {
         Self { root }
     }
 
+    fn describe_binding(&self, environment: &mut Environment) -> Result<()> {
+        #[cfg(unix)]
+        if environment.id.starts_with("env-")
+            && environment
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            let base = self.root.join("environments");
+            let parent = base.join(&environment.id);
+            if fs::symlink_metadata(&base).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                && fs::symlink_metadata(&parent)
+                    .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+            {
+                environment.managed_runtime_id = crate::runner_binding::read(&parent)?;
+            }
+        }
+        Ok(())
+    }
+
     // OS advisory lock serializes writers across separate manager processes.
     fn lock_catalog(&self) -> Result<File> {
         fs::create_dir_all(&self.root)?;
@@ -111,7 +131,11 @@ pub fn validate_name(name: &str) -> Result<&str> {
 impl StorageService for JsonStorage {
     fn list(&self) -> Result<Vec<Environment>> {
         let _guard = self.lock_catalog()?;
-        Ok(self.load()?.environments)
+        let mut environments = self.load()?.environments;
+        for environment in &mut environments {
+            self.describe_binding(environment)?;
+        }
+        Ok(environments)
     }
 
     fn prefix_capability(&self) -> Capability {
@@ -178,8 +202,9 @@ impl StorageService for JsonStorage {
             .find(|e| e.id == environment_id)
             .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
         env.dxvk = lock;
-        let result = env.clone();
+        let mut result = env.clone();
         self.save(&catalog)?;
+        self.describe_binding(&mut result)?;
         Ok(result)
     }
     fn applications(&self) -> Result<Vec<Application>> {
@@ -291,6 +316,7 @@ impl StorageService for JsonStorage {
             name: name.into(),
             template,
             dxvk: None,
+            managed_runtime_id: None,
         };
         catalog.environments.push(environment.clone());
         self.save(&catalog)?;

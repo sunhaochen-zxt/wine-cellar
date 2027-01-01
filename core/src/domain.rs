@@ -63,6 +63,9 @@ pub struct Environment {
     pub template: Template,
     #[serde(default)]
     pub dxvk: Option<crate::components::LockedDxvk>,
+    /// Read-only binding derived from the prefix metadata, never trusted from catalog JSON.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub managed_runtime_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

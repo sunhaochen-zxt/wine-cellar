@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "key": {
+    "id": "kron4ek-wine",
+    "version": "11.0",
+    "os": "linux",
+    "arch": "x86_64",
+    "abi": "glibc-wow64"
+  },
+  "name": "Wine 11.0 (WoW64)",
+  "kind": "runner",
+  "provider": "Kron4ek/Wine-Builds",
+  "license": "LGPL-2.1-or-later",
+  "source_url": "https://github.com/Kron4ek/Wine-Builds/tree/11.0",
+  "dependencies": [],
+  "conflicts": [],
+  "capabilities": [
+    "wine",
+    "wow64"
+  ],
+  "artifact": {
+    "url": "https://github.com/Kron4ek/Wine-Builds/releases/download/11.0/wine-11.0-amd64-wow64.tar.xz",
+    "sha256": "39574efa1132c3ca0d5c77dd2eddbe4a49cca0d6cc2c290ff4924493a1c40314",
+    "size_bytes": 73144724,
+    "format": "tar_xz"
+  }
+}

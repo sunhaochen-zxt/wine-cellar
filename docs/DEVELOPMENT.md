@@ -212,3 +212,56 @@ and DXVK 3.1. The test compiled a real x86-64 Windows D3D9 probe from
 This proves actual native library loading, API initialization with a software
 Vulkan adapter and exact tested file restoration, not rendered-game
 performance or physical GPU/driver compatibility. No hosted workflows ran.
+
+## M3 managed Wine runner versions
+
+Both stable WoW64 artifacts were fetched from their upstream
+[Kron4ek Wine 10.0 release](https://github.com/Kron4ek/Wine-Builds/releases/tag/10.0)
+and [Wine 11.0 release](https://github.com/Kron4ek/Wine-Builds/releases/tag/11.0).
+Their exact byte lengths (65,074,156 and 73,144,724) and upstream SHA-256
+digests match the shipped manifests. The production component installer
+installed both offline archives into independent immutable version paths
+(`COMPONENT_INSTALL_SMOKE_PASS` twice). This also tested the real GNU long
+pathname entry contained in both archives. The actual loaders and matching
+wineservers printed Wine 10.0 and Wine 11.0, with successful exit status.
+
+In an offline local QEMU x86-64 Debian 13 guest (Linux 6.12.117, Xvfb),
+`linux_managed_runner_smoke` used the real session IPC and two independently
+initialized Wine prefixes. Each exact installed runner executed both its real
+x86-64 and i386 Windows `cmd.exe /c echo` fixture. All four sessions logged the
+expected marker and exited 0. Both cross-version launch attempts returned
+`runner_locked`, left the existing registry bytes unchanged, and both prefix
+bindings survived restarting the core. Result:
+`REAL_MANAGED_WINE_RUNNERS_PASS`, `MANAGED_GUEST_EXIT=0`.
+The cloud host command sandbox itself denied Wine's Unix socket creation
+(`Operation not permitted`), so the actual Windows execution was performed
+in the isolated guest, not on the unrestricted host.
+
+The full guest run used the feature build before final small refinements to
+system-only discovery, read-only binding reporting, GNU metadata length
+checking, and the early rejection of a mismatched runner. The final core
+passed 25 Rust regression tests, Clippy, and release compilation; a separate
+direct IPC regression against both previously bound environments verified
+the final early rejection and that DXVK selection preserves the reported
+runner binding. Nine Flutter tests passed, including the pinned-runner UI
+and the real stdio client; Dart analysis had no issues, and the Linux release
+bundle compiled with its optional PE32+ process probe. The bundled core is
+byte-identical to the independently built final release core (SHA-256
+`cd9881105ac10fe8164b22e5a6587d812b6e97127088f083a77ec87180327bf9`).
+No GitHub Actions workflows were triggered.
+
+To reproduce after installing the two pinned archives into a fresh data root:
+
+```sh
+cd core
+cargo build --release --locked --examples --bin wine-cellar-core
+DATA="$(mktemp -d)"
+target/release/examples/component_install_smoke "$PWD/target/release/wine-cellar-core" "$PWD/../catalog/wine-10.0-linux-x86_64-wow64.json" "$DATA" /absolute/wine-10.0-amd64-wow64.tar.xz
+target/release/examples/component_install_smoke "$PWD/target/release/wine-cellar-core" "$PWD/../catalog/wine-11.0-linux-x86_64-wow64.json" "$DATA" /absolute/wine-11.0-amd64-wow64.tar.xz
+target/release/examples/linux_managed_runner_smoke "$PWD/target/release/wine-cellar-core" "$DATA"
+```
+
+Run on a Linux desktop or an isolated Linux guest with a working Wine host
+library/display environment. This is real 32/64-bit console application and
+prefix lifecycle testing, not a managed-runner graphical-game, physical GPU,
+Android or macOS compatibility test.

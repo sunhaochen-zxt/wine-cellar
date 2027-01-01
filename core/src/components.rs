@@ -123,6 +123,12 @@ pub trait ComponentService: Send + Sync {
     fn resolve_dxvk(&self, _key: &ComponentKey) -> Result<DxvkBundle> {
         unsupported()
     }
+    fn managed_runtimes(&self) -> Result<Vec<crate::domain::Runtime>> {
+        Ok(vec![])
+    }
+    fn resolve_runner(&self, _id: &str) -> Result<crate::domain::Runtime> {
+        unsupported()
+    }
     fn has_active(&self) -> bool {
         false
     }

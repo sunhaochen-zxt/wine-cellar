@@ -139,10 +139,6 @@ impl Core {
     }
     fn launch(&self, request: LaunchRequest) -> Result<Value> {
         let prefix = self.services.storage.prefix(&request.environment_id)?;
-        let mut plan = self.services.runtime.plan(&request, prefix)?;
-        self.services
-            .display
-            .configure(request.display, &mut plan)?;
         let environment = self
             .services
             .storage
@@ -150,6 +146,22 @@ impl Core {
             .into_iter()
             .find(|e| e.id == request.environment_id)
             .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
+        // Fast rejection before probing a different runner. The supervisor
+        // repeats this check while holding the actual exclusive session lock.
+        if environment
+            .managed_runtime_id
+            .as_ref()
+            .is_some_and(|id| id != &request.runtime_id)
+        {
+            return Err(CellarError::new(
+                "runner_locked",
+                "This prefix is bound to another managed Wine version; create a new environment to use a different runner",
+            ));
+        }
+        let mut plan = self.services.runtime.plan(&request, prefix)?;
+        self.services
+            .display
+            .configure(request.display, &mut plan)?;
         if let Some(locked) = environment.dxvk {
             let bundle = self.services.components.resolve_dxvk(&locked.key)?;
             if bundle.locked != locked {
@@ -182,7 +194,7 @@ impl Core {
                     Capability::new(
                         Feature::RuntimeDiscovery,
                         true,
-                        "Discover executables on host PATH (not yet launched)",
+                        "Discover host Wine and verified installed runner versions (not yet launched)",
                     ),
                     self.services.storage.prefix_capability(),
                 ];

@@ -1,6 +1,6 @@
 # Wine Cellar — architecture
 
-**Status:** M0 and Linux M1 launch, private session daemon/reconnect, saved application shortcuts and Windows/host process supervision implemented. See [local protocol](PROTOCOL.md) and [validation](DEVELOPMENT.md). Native Wayland and X11 window creation tested on Linux; M3 component catalog, immutable verified staging and transactional per-environment DXVK selection implemented. Remaining component-specific activation, Android and daemon-crash recovery are planned.
+**Status:** M0 and Linux M1 launch, private session daemon/reconnect, saved application shortcuts and Windows/host process supervision implemented. See [local protocol](PROTOCOL.md) and [validation](DEVELOPMENT.md). Native Wayland and X11 window creation tested on Linux; M3 component catalog, immutable verified staging and transactional per-environment DXVK selection implemented. Linux managed x86-64 glibc WoW64 runner staging, integrity revalidation, and initial-version prefix binding are implemented. Remaining component-specific activation, safe prefix migration, Android and daemon-crash recovery are planned.
 
 ## 1. Principles
 
@@ -75,7 +75,7 @@ Separate three kinds of data:
 
 Each persisted format has a schema version, stable IDs, validation and migrations; preserve unknown forward-compatible fields in extension namespaces. Separate portable settings from host-specific data. Use environment-relative paths or explicit user-authorized external mappings; do not export arbitrary absolute host paths or personal files in shareable profiles.
 
-Resolve defaults → template → environment → application → explicit launch overrides. Record exact resolved component versions and checksums in a lock record, so catalog updates cannot silently change execution. Standard templates: application, gaming and custom.
+Resolve defaults → template → environment → application → explicit launch overrides. Record exact resolved component versions and checksums in a lock record, so catalog updates cannot silently change execution. Standard templates: application, gaming and custom. The first managed Wine launch binds a fresh prefix to an immutable runner ID (SHA-256 of the exact component key and artifact SHA-256), under the session lock. Never switch initialized prefixes across managed or system runners automatically; snapshot/migration is a separate future service. The Linux adapter supports one relocatable glibc WoW64 layout and version probes, not Android or arbitrary Proton launch wrappers.
 
 A component manifest contains ID, kind, provider, version, release channel, target OS/architecture, ABI/runtime family (e.g. Bionic/glibc/ARM64EC), dependencies/conflicts, capabilities, artifact URL/size/SHA-256, license and source reference. Validate artifacts against a trusted catalog and extract into temporary storage before publishing atomically. Reject unsafe archive paths. Support trusted third-party catalogs, local/offline packages and controlled declarative dependency recipes, without granting arbitrary privileged host scripts. Preserve previous versions for rollback.
 

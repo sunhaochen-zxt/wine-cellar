@@ -1,6 +1,6 @@
 # Local core protocol (v1, experimental)
 
-The Flutter Linux manager creates a short-lived Rust stdio bridge over inherited pipes. The bridge connects to a per-data-directory, same-user Unix socket daemon (see below); direct stdio remains available for tests. No network listener, shell, root or runtime downloads are involved. The client
+The Flutter Linux manager creates a short-lived Rust stdio bridge over inherited pipes. The bridge connects to a per-data-directory, same-user Unix socket daemon (see below); direct stdio remains available for tests. No network listener, shell or root is involved in the IPC transport; explicit component installs may use HTTPS. The client
 interface is transport-independent; mobile may later use FFI or a native service.
 
 Each request is one UTF-8 JSON line. Responses are one JSON line with the same
@@ -22,7 +22,7 @@ Environment metadata is schema-versioned, atomically installed and protected by
 an advisory catalog lock. Linux defaults to `$XDG_DATA_HOME/wine-cellar` or
 `$HOME/.local/share/wine-cellar`. The core also accepts an explicit absolute
 `--data-dir` for isolated testing. Profiles do not initialize a Wine prefix until first launch. Runtime discovery
-checks executable paths without executing candidates. Linux display selection
+checks system executable paths and installed managed-runner layouts without executing candidates. Linux display selection
 is an independent provider; explicit input/audio adapters are not implemented. No Android/macOS adapter is claimed.
 
 
@@ -144,11 +144,10 @@ Artifact archive maximum 1 GiB; unpacked payload maximum 3 GiB, maximum
 65,536 files/directories and 48 path components. Tar, tar.gz and tar.xz
 support regular files, directories and validated payload-internal symlinks
 and hardlinks. Absolute/traversal paths, special files, escaping/dangling
-links, duplicate files, GNU longname/PAX extended metadata and oversized
-XZ dictionaries are rejected (128 MiB decoder memory limit).
+links, duplicate files, PAX extensions, malformed/duplicate/orphaned GNU long-path metadata and oversized XZ dictionaries are rejected (128 MiB decoder memory limit). GNU long pathname/link records are bounded to 4,097 bytes including the NUL terminator and undergo the same path/link safety checks as normal tar entries.
 Setuid/setgid permissions are discarded. Extraction uses a private staging
 directory, verifies and syncs its files before atomic rename under the store
-lock. Installation alone never executes or activates a component. DXVK has an explicit, separate per-environment activation provider. Component removal, managed Wine runners and other activation providers remain later work.
+lock. Installation alone never executes or activates a component. DXVK has an explicit, separate per-environment activation provider. Managed Wine runners have a separate Linux runtime provider. Component removal and other activation providers remain later work.
 
 
 ## Per-environment DXVK version lock and activation
@@ -189,3 +188,43 @@ a structured failure. Clearing the lock restores original DLL files or
 symbolic links rather than assuming every prefix began with Wine builtins.
 The first activation provider is for DXVK in x86-64 Wine system32/syswow64
 prefixes only. Other component kinds remain staged.
+
+
+## Managed Wine runner versions (Linux x86-64 glibc WoW64)
+
+The built-in catalog pins Wine 10.0 and 11.0 from Kron4ek/Wine-Builds. Install
+with the existing `install_component` API (HTTPS or the exact local archive).
+A supported `runner` has target `linux/x86_64/glibc-wow64` and one relocatable
+layout containing `bin/wine`, `bin/wineserver`, and the WoW64 lib/wine trees.
+The two executables must be x86-64 ELF executable files within that payload.
+Verified archive extraction creates a deterministic full-tree SHA-256 index
+covering relative paths, ordinary mode bits, regular-file contents, directory
+entries and internal symbolic-link targets. Older unindexed staged runners
+must be reverified against their exact trusted archive; a changed payload is
+not silently overwritten.
+
+`list_runtimes` includes named installed managed runners with IDs of the form
+`managed-<sha256>` (digest of the exact component key and upstream artifact
+SHA-256), alongside the existing system IDs. The list checks the supported
+layout and index metadata without running Wine. `start_session` resolves the
+requested managed ID, rehashes the full payload and runs bounded five-second
+`--version` checks on the exact matching loader and server. This catches
+loader/host library failures but is not a guarantee of graphics or
+application compatibility. Runtime resolution/preflight may take time before
+the session request returns. The managed launch removes inherited Wine
+loader/library and host preload/library-path overrides, uses the matching
+loader/server, and preserves the existing explicit DXVK activation pipeline.
+
+The first managed launch of a **fresh, empty** prefix writes a schema-versioned
+binding beside the prefix under its existing exclusive session lock.
+`list_environments` includes the read-only optional `managed_runtime_id`
+for bound prefixes. The same ID must be used for later launches or saved
+shortcuts, including across core restarts. A different ID (including system
+Wine) fails with `runner_locked` before any prefix operation; adopting a
+previously initialized or interrupted unmanaged prefix fails with
+`runner_migration_required`. A failed first initialization conservatively
+retains the binding. Create a new environment for a different version; no
+automatic registry migration/downgrade, cloning or rollback is implemented.
+System-Wine-only prefixes keep their existing behavior. Only explicitly
+trusted runner archives and Windows programs should be executed; this is not
+a security sandbox.

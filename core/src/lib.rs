@@ -16,4 +16,8 @@ pub mod platform_linux;
 #[cfg(target_os = "linux")]
 pub mod process_linux;
 pub mod protocol;
+#[cfg(unix)]
+pub mod runner_binding;
+#[cfg(unix)]
+pub mod runner_integrity;
 pub mod storage;
