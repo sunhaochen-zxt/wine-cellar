@@ -1,9 +1,7 @@
 name: Linux checks
 
+# Use local checks for ordinary commits; spend hosted runner minutes only on demand.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
