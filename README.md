@@ -1,10 +1,12 @@
 # Wine Cellar
 
+[简体中文](README.zh-CN.md)
+
 An open-source, cross-platform Wine environment manager for Android and Linux, built with Flutter.
 
 > Wine Cellar 是一个面向 Android 和 Linux 的跨平台 Wine 环境管理器。核心理念是像 Bottles 一样管理相互独立的 Windows 应用环境，而不是只做游戏启动器。
 
-**Status: Linux development preview.** Linux supports private Wine prefixes, editable saved shortcuts and literal launch arguments, concurrent per-program launches, reconnectable session management, bounded persistent logs and identity-checked Windows process control. The catalog includes verified standard glibc WoW64 and multilib Wine runners, explicit local archive import, DXVK, VKD3D-Proton and DXVK-NVAPI with independent DLL transactions, and reference-aware component removal. Desktop entries, a native CLI, explicit Start Menu discovery, and direct environment duplication/config/external import are available. Environment defaults and per-program overrides, optional MangoHud/GameMode/Gamescope, explicit trusted launch hooks/wrappers and per-program graphics bypass are available. Typed native Wine tools are supported. Stopped-prefix snapshots (including explicit incremental mode and optional strict reflink), alternate library roots, portable backup/import, explicit deletion, direct runner switching and optional isolated migration are implemented. Dependency installation remains manual with an extension contract; Android is deferred until Linux is stable. GPU and application compatibility depend on the selected runtime, host and display; see [validation](docs/DEVELOPMENT.md) and [Linux compatibility](docs/LINUX_COMPATIBILITY.md). No releases are available.
+**Status: Linux development preview.** Linux supports private Wine prefixes, editable saved shortcuts and literal launch arguments, concurrent per-program launches, reconnectable session management, bounded persistent logs and identity-checked Windows process control. The catalog includes verified standard glibc WoW64 and multilib Wine runners, explicit local archive import, DXVK, VKD3D-Proton and DXVK-NVAPI with independent DLL transactions, and reference-aware component removal. Desktop entries, a native CLI, explicit Start Menu discovery, and direct environment duplication/config/external import are available. Bottle-level defaults (including a persistent runner preference) and per-program overrides, optional MangoHud/GameMode/Gamescope, explicit trusted launch hooks/wrappers and per-program graphics bypass are available. Typed native Wine tools are supported. Stopped-prefix snapshots (including explicit incremental mode and optional strict reflink), alternate library roots, portable backup/import, explicit deletion, direct runner switching and optional isolated migration are implemented. Dependency installation remains manual with an extension contract; Android is deferred until Linux is stable. GPU and application compatibility depend on the selected runtime, host and display; see [validation](docs/DEVELOPMENT.md), [code audit](docs/AUDIT.md), and [Linux compatibility](docs/LINUX_COMPATIBILITY.md). The manager is available in English and Simplified Chinese. No releases are available.
 
 ## Goals
 
@@ -95,7 +97,9 @@ stored identifiers, prefix layout, CLI and IPC are unchanged.
 The interface supports English and Simplified Chinese, follows the system
 language by default, and allows a persistent override in Settings. Language
 resources are extensible JSON catalogs in app/assets/l10n/; program names,
-paths, provider metadata and original Wine logs remain literal.
+paths, provider metadata and original Wine logs remain literal. A small bundled
+OFL-licensed Cellar Han UI font subset covers the interface glyphs; install
+normal system CJK fonts for wider user-name/path coverage.
 
 The **Wine tools** entry on the Bottle detail page opens Wine's own configuration
 (winecfg includes Windows version, library overrides, drive mappings and virtual
@@ -130,7 +134,7 @@ certificate verification; the Rust core checks the declared size and
 SHA-256 before extracting tar, tar.gz, tar.xz or tar.zst to an immutable version
 directory. Installation stages components only; it does not execute an archive's contents or automatically enable DXVK. To explicitly select an installed DXVK version, open an environment's Graphics settings. Its exact version and archive digest are stored per environment and applied only on the next launch. The managed activation verifies PE architecture and per-DLL integrity, backs up and restores original prefix DLL files or symbolic links, and sets native Wine DLL overrides only for that application's launch. Select Wine builtin/original to restore the original files on the next launch. A crash journal protects interrupted switches; changed external files fail closed. DXVK and VKD3D-Proton both support x86-64 Wine prefixes containing system32/syswow64. VKD3D-Proton uses DXVK 2.1 or newer for DXGI; DirectX 12 selection offers an installed compatible DXVK version if needed. The two layers retain only their own DLL backups (10 for DXVK, 4 for VKD3D-Proton); switching them never creates a full prefix snapshot.
 
-For managed Wine, install a Wine 10.0 or 11.0, Wine 11.0 Staging or Staging-TKG (Kron4ek), Caffe 10.0 (pure WoW64), or Soda 11.0-10 (multilib) runner from Components, then select it as the default runner in the environment’s **Launch defaults**, or choose it in the EXE launch dialog for a fresh environment. The default preselects the runner in launch, Wine tools and new shortcut dialogs; it does not bind or initialize a prefix. Existing explicitly configured shortcuts keep their selected runner until a managed binding takes precedence. Versions coexist independently; the exact component key and artifact SHA-256 determine the runtime ID. The immutable payload is reverified at launch and the matching loader/server must pass version probes. Existing prefixes are not silently upgraded or downgraded: a managed prefix remains bound to its first chosen version. Use Switch Wine runner to change that binding directly, without a full snapshot. The next launch updates the prefix with the new Wine version. System Wine remains available. Linux x86-64 glibc pure WoW64 and multilib archives with the supported relocatable layouts are currently supported; runtime selection is ABI/layout-based, not brand-specific. Multilib runners require an executable i386 glibc loader at `/lib/ld-linux.so.2` and the distribution’s 32-bit Wine host libraries. If you already have a trusted compatible build, use **Import local Wine runner** in Components, supply the absolute archive path and a name/ID/version, and let the installer pin its exact SHA-256 and size. The local-only entry has no download URL; keep the archive for future explicit reinstalls. Other trusted compatible releases can be imported via a pinned component manifest. Wine64-only releases and launchers requiring Steam/Proton-specific setup are not accepted as supported runner profiles. Host library/graphics compatibility is not guaranteed. Other component kinds remain staged only.
+For managed Wine, install a Wine 10.0 or 11.0, Wine 11.0 Staging or Staging-TKG (Kron4ek), Caffe 10.0 (pure WoW64), or Soda 11.0-10 (multilib) runner from Components, then select it as the default runner in the environment’s **Launch defaults**, or choose it in the EXE launch dialog for a fresh environment. The default preselects the runner in launch, Wine tools and new shortcut dialogs; it does not bind or initialize a prefix. Existing explicitly configured shortcuts keep their selected runner while the Bottle is unbound; after first managed binding all its shortcuts follow the bound version, including shortcuts previously saved with System Wine. Versions coexist independently; the exact component key and artifact SHA-256 determine the runtime ID. The immutable payload is reverified at launch and the matching loader/server must pass version probes. Existing prefixes are not silently upgraded or downgraded: a managed prefix remains bound to its first chosen version. Use Switch Wine runner to change that binding directly, without a full snapshot. The next launch updates the prefix with the new Wine version. System Wine remains available when a matching executable wineserver is detected next to its Wine executable. Linux x86-64 glibc pure WoW64 and multilib archives with the supported relocatable layouts are currently supported; runtime selection is ABI/layout-based, not brand-specific. Multilib runners require an executable i386 glibc loader at `/lib/ld-linux.so.2` and the distribution’s 32-bit Wine host libraries. If you already have a trusted compatible build, use **Import local Wine runner** in Components, supply the absolute archive path and a name/ID/version, and let the installer pin its exact SHA-256 and size. The local-only entry has no download URL; keep the archive for future explicit reinstalls. Other trusted compatible releases can be imported via a pinned component manifest. Wine64-only releases and launchers requiring Steam/Proton-specific setup are not accepted as supported runner profiles. Host library/graphics compatibility is not guaranteed. Other component kinds remain staged only.
 See [the protocol](docs/PROTOCOL.md) for limits and [validation](docs/DEVELOPMENT.md).
 
 VKD3D-Proton is independently licensed under [LGPL-2.1-or-later](https://github.com/HansKristian-Work/vkd3d-proton).
@@ -204,21 +208,22 @@ are copied as links, never as the contents of the external target.
 
 No running or interrupted Wine session, external mount, special file, unsupported
 privileged attribute, or unknown environment-level object is silently backed up.
-Snapshots use full copies, so allow additional local disk space; there is no
-automatic deletion or compression. Internal snapshots can be deleted explicitly. On system Wine, the OS package version
+Ordinary copies attempt filesystem reflink and fall back to a verified byte copy. Explicit incremental snapshots reuse unchanged internal snapshot data; strict reflink mode fails if unsupported. Allow additional local disk space for staging. There is no automatic creation, deletion or compression. Internal snapshots can be deleted explicitly. On system Wine, the OS package version
 is not pinned. Managed Wine snapshots can restore their recorded installed runner across versions; system-Wine-to-managed conversion is not supported. A restore does not migrate or restore application shortcuts or external drives. See [snapshot protocol and limitations](docs/PROTOCOL.md).
 
 
 
 ### Portable backups and explicit deletion (Linux)
 
-Use the environment **Export backup** action and choose a new absolute local
-filename. **Import backup** creates a distinct verified environment with a new
+Open the Bottle, choose **Export backup**, and choose a new absolute local
+filename outside the managed internal directories of any Cellar library. **Import backup** creates a distinct verified environment with a new
 ID/name, prefix data, saved shortcuts and the recorded configuration. Archives
 never replace an existing file or environment. They retain link mappings as
 text without copying external drive contents; internal paths are rebased and
 nonportable settings are reported. Runner and component packages are not
-embedded. See the [format and limitations](docs/PROTOCOL.md#portable-environment-backups-linux).
+embedded. Trusted host wrappers and pre/post commands are removed from the
+archive copy, not the live Bottle. Cross-library prefix imports must use portable
+export/import through the owning library rather than bypassing its lease. See the [format and limitations](docs/PROTOCOL.md#portable-environment-backups-linux).
 
 Environment and snapshot deletion are separate, explicit actions with
 confirmation. Stop the prefix, resolve interrupted recovery markers, and
@@ -250,8 +255,8 @@ Normal application launches are not sandboxed by this migration provider.
 
 To roll back, select the pre-migration snapshot and confirm Restore. Its
 recorded managed runner must still be installed and intact; keep the same
-desired graphics selections or explicitly reselect them first. Managed application
-shortcuts follow the current environment binding, so moving a prefix between
+desired graphics selections or explicitly reselect them first. All saved application
+shortcuts follow the current managed Bottle binding, so moving a prefix between
 versions does not require editing each shortcut. Direct launch requests still
 must match the bound runner. Wine's own update and 32/64-bit console tests
 are not proof that every application works; attempting a downgrade can fail,

@@ -157,3 +157,16 @@ the persistent IPC smoke. The Debian 13 real X11 manager and CLI shared
 the private daemon; the advanced graphics and incremental real-Wine
 regressions passed separately. The tests do not imply physical GPU,
 native Gamescope compositor or arbitrary application compatibility.
+
+### Bottle navigation, localization and audit update
+
+The audited Linux release bundle core
+`21484e741c393cda5e2579d9f4f59c2e9f5fbd174adaeef58b62e845edc397bc`
+retains maximum strong GLIBC_2.34 and weak GLIBC_2.39 imports. The Flutter
+entry point retains GLIBC_2.34, GLIBCXX_3.4 and CXXABI_1.3; the engine retains
+strong GLIBC_2.17 and weak GLIBC_2.18. The bundled core passed
+hello/create/list/restart under the authenticated Noble and Bookworm loaders.
+Noble again resolved 73 GUI and 70 engine dependencies in the isolated root.
+This does not establish actual GPU/app compatibility; the Chinese UI has a
+bundled OFL fallback for its interface glyphs, with wider CJK input dependent
+on installed host fonts.

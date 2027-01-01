@@ -940,6 +940,39 @@ fn duplicate(
         warnings,
     )
 }
+/// Recognize alternate Cellar libraries from their existing storage files,
+/// not from directory names alone. This is a bounded ancestor-path check;
+/// never scan other libraries or open their catalogs.
+fn known_library(root: &Path) -> bool {
+    let present = |name| fs::symlink_metadata(root.join(name)).is_ok();
+    present(".cellar-storage-root")
+        || (present(".catalog.lock") && present("environments.json"))
+        || present(".ipc/daemon.lock")
+}
+fn managed_tree(path: &Path, current_root: &Path) -> bool {
+    const INTERNAL: &[&str] = &[
+        "environments",
+        "snapshots",
+        "components",
+        ".deletion-pending",
+        ".session-history",
+        ".ipc",
+    ];
+    path.ancestors().any(|root| {
+        (root == current_root || known_library(root))
+            && path
+                .strip_prefix(root)
+                .ok()
+                .and_then(|p| p.components().next())
+                .is_some_and(|part| match part {
+                    Component::Normal(name) => {
+                        INTERNAL.iter().any(|n| name == std::ffi::OsStr::new(n))
+                    }
+                    _ => false,
+                })
+    })
+}
+
 fn external_import(
     root: &Path,
     path: &Path,
@@ -961,9 +994,13 @@ fn external_import(
     }
     fs::create_dir_all(root)?;
     let managed_root = root.canonicalize()?;
-    if source.starts_with(&managed_root) || managed_root.starts_with(&source) {
+    if source.starts_with(&managed_root)
+        || managed_root.starts_with(&source)
+        || managed_tree(&source, &managed_root)
+        || known_library(&source)
+    {
         return Err(invalid(
-            "Use Duplicate for Cellar environments; external source may not overlap managed data",
+            "Use Duplicate in the owning Cellar library or a portable backup to move between libraries; external source may not overlap managed data",
         ));
     }
     for registry in ["system.reg", "user.reg"] {
@@ -1029,12 +1066,9 @@ fn export_destination(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf)> {
         .ok_or_else(|| invalid("Backup path has no parent"))?
         .canonicalize()?;
     let managed_root = root.canonicalize()?;
-    if ["environments", "snapshots", ".deletion-pending"]
-        .iter()
-        .any(|part| out_parent.starts_with(managed_root.join(part)))
-    {
+    if managed_tree(&out_parent, &managed_root) {
         return Err(invalid(
-            "Choose a backup destination outside managed environment and snapshot data directories",
+            "Choose a backup destination outside managed environment, snapshot, component and internal data directories (including other Cellar libraries)",
         ));
     }
     let destination = out_parent.join(
@@ -1062,9 +1096,13 @@ fn export(
     let live = prefix.parent().unwrap();
     let _lease = crate::prefix_lock::acquire(&prefix)?;
     quiescent(&prefix)?;
-    let (mut environment, mut applications) = storage.portable_metadata(environment_id)?;
-    environment.launch_settings.clear_host_commands();
-    for app in &mut applications {
+    // Compare the original, unsanitized metadata at the end. Clearing
+    // host commands only changes the archived copy, not the source catalog.
+    let (environment, applications) = storage.portable_metadata(environment_id)?;
+    let mut archived_environment = environment.clone();
+    let mut archived_applications = applications.clone();
+    archived_environment.launch_settings.clear_host_commands();
+    for app in &mut archived_applications {
         app.launch.launch_settings.clear_host_commands();
     }
     runtime.check_stopped(&prefix, environment.managed_runtime_id.as_deref())?;
@@ -1076,12 +1114,12 @@ fn export(
     let manifest = Manifest {
         schema_version: 2,
         managed_runtime_id: environment.managed_runtime_id.clone(),
-        environment: environment.clone(),
+        environment: archived_environment,
         source_prefix: prefix
             .to_str()
             .ok_or_else(|| invalid("Prefix path is not UTF-8"))?
             .into(),
-        applications: applications.clone(),
+        applications: archived_applications,
     };
     let manifest_bytes = frame_bytes(&manifest)?;
     work.phase("exporting_prefix");

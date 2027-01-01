@@ -1442,3 +1442,142 @@ fn manual_catalog_update_comparison_is_pinned_and_provider_scoped() {
     assert_eq!(bad["error"]["code"], "artifact_changed");
     assert!(!data.join("components/store/catalog-update/1.10").exists());
 }
+
+#[test]
+fn reject_corrupt_compression_trailers_and_hidden_tar_tail() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = ComponentManager::new(tmp.path().join("data"));
+    let mut accepted = Vec::new();
+    for (name, format, drop_bytes) in [
+        ("gzip-missing-trailer", ArchiveFormat::TarGz, 8),
+        ("xz-missing-trailer", ArchiveFormat::TarXz, 8),
+        ("zstd-truncated", ArchiveFormat::TarZst, 1),
+    ] {
+        let path = tmp.path().join(name);
+        fixture(&path, format);
+        let mut data = fs::read(&path).unwrap();
+        data.truncate(data.len() - drop_bytes);
+        fs::write(&path, data).unwrap();
+        let m = manifest(name, "1", &path, format);
+        manager.register(m.clone()).unwrap();
+        let task = install(&manager, &m, &path);
+        eprintln!("{name}: {:?} {:?}", task.status, task.error);
+        if task.status == TaskStatus::Succeeded {
+            accepted.push(name);
+        } else {
+            assert!(task.installed.is_none());
+            assert!(
+                !manager
+                    .catalog()
+                    .unwrap()
+                    .into_iter()
+                    .find(|entry| entry.manifest.key == m.key)
+                    .unwrap()
+                    .installed
+            );
+        }
+    }
+    for (name, data) in [
+        ("hidden-after-end", {
+            let mut data = tar_bytes("first", tar::EntryType::Regular, None, b"first");
+            data.extend(tar_bytes(
+                "hidden",
+                tar::EntryType::Regular,
+                None,
+                b"hidden",
+            ));
+            data
+        }),
+        ("root-directory-data", {
+            let mut data = tar_bytes(
+                ".",
+                tar::EntryType::Directory,
+                None,
+                b"hidden directory content",
+            );
+            data.truncate(data.len() - 1024);
+            data.extend(tar_bytes(
+                "normal",
+                tar::EntryType::Regular,
+                None,
+                b"normal",
+            ));
+            data
+        }),
+    ] {
+        let path = tmp.path().join(name);
+        fs::write(&path, data).unwrap();
+        let m = manifest(name, "1", &path, ArchiveFormat::Tar);
+        manager.register(m.clone()).unwrap();
+        let task = install(&manager, &m, &path);
+        eprintln!("{name}: {:?} {:?}", task.status, task.error);
+        if task.status == TaskStatus::Succeeded {
+            accepted.push(name);
+        } else {
+            assert!(task.installed.is_none());
+            assert!(
+                !manager
+                    .catalog()
+                    .unwrap()
+                    .into_iter()
+                    .find(|entry| entry.manifest.key == m.key)
+                    .unwrap()
+                    .installed
+            );
+        }
+    }
+    let valid = tmp.path().join("zero-padded-tar");
+    let mut padded = tar_bytes("normal", tar::EntryType::Regular, None, b"normal");
+    padded.extend([0u8; 4096]);
+    fs::write(&valid, padded).unwrap();
+    let manifest = manifest("zero-padded", "1", &valid, ArchiveFormat::Tar);
+    manager.register(manifest.clone()).unwrap();
+    assert_eq!(
+        install(&manager, &manifest, &valid).status,
+        TaskStatus::Succeeded
+    );
+    assert!(
+        accepted.is_empty(),
+        "malformed archives were published: {accepted:?}"
+    );
+}
+
+#[test]
+fn unsupported_graphics_targets_are_not_advertised_or_staged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = ComponentManager::new(tmp.path().join("data"));
+    let archive = tmp.path().join("graphics.tar");
+    dxvk_fixture(&archive, false);
+    let mut wrong_abi = manifest("wrong-graphics-abi", "1", &archive, ArchiveFormat::Tar);
+    wrong_abi.kind = ComponentKind::Dxvk;
+    wrong_abi.key.abi = "arbitrary-abi".into();
+    let mut any_arch = wrong_abi.clone();
+    any_arch.key.id = "wrong-graphics-arch".into();
+    any_arch.key.abi = "windows-pe".into();
+    any_arch.key.arch = "any".into();
+    for m in [wrong_abi, any_arch] {
+        manager.register(m.clone()).unwrap();
+        let advertised = manager
+            .catalog()
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.manifest.key == m.key)
+            .unwrap();
+        let task = manager.install(InstallRequest {
+            key: m.key.clone(),
+            local_archive: Some(archive.to_str().unwrap().into()),
+        });
+        let staged = match task {
+            Ok(task) => wait(&manager, &task.id).status == TaskStatus::Succeeded,
+            Err(_) => false,
+        };
+        eprintln!(
+            "{}: advertised {}, staged {}",
+            m.key.id, advertised.host_compatible, staged
+        );
+        assert!(
+            !advertised.host_compatible && !staged,
+            "unsupported graphics ABI/arch must not be advertised or staged"
+        );
+    }
+}

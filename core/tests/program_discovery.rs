@@ -102,6 +102,9 @@ fn bounded_discovery_add_ignore_refresh_and_no_external_paths() {
     let wine = bin.join("wine");
     fs::write(&wine, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
     fs::set_permissions(&wine, fs::Permissions::from_mode(0o700)).unwrap();
+    // A candidate is a complete loader/server pair; neither may run during discovery.
+    let server = bin.join("wineserver");
+    fs::copy(&wine, &server).unwrap();
     let prefix = storage.prefix(&env.id).unwrap();
     let drive = prefix.join("drive_c");
     let dir = drive.join("Program Files/测试");

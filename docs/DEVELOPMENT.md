@@ -828,3 +828,32 @@ page at 1280x720 in Debian 13's Xvfb session with disposable sample
 environments; no user data or physical GPU was used. The UI retains
 manual component changes and snapshots, and a running environment no
 longer prevents a second application launch.
+
+## Bottle detail, localization and integrated audit (2027-01-01)
+
+The Bottle list was separated from its detailed management page without
+changing stored environment IDs or the IPC schema; program discovery in the
+detail view is scoped to the selected Bottle. A user-selected default runner
+is persisted independently of managed-prefix binding. The new frontend
+supports English and Simplified Chinese and a saved language override. The
+484-entry Chinese catalog preserves numbered placeholders, typed argument
+vectors, environment variable identifiers and original Wine logs. The
+Cellar Han UI fallback covers 489 catalog/interface CJK glyphs and is
+licensed separately under OFL 1.1.
+
+Nine reproduced code-audit findings were fixed in the storage, snapshot,
+runner discovery, shortcut binding, component integrity and compatibility,
+and frontend polling paths. See [audit findings and test names](AUDIT.md).
+The integrated Rust suite passed 92 ordinary tests plus one separately
+executed pinned upstream NVAPI archive activation/restore test; the
+Flutter suite passed all 46 tests, including real Rust IPC, locale switch,
+preference persistence and stale session poll regression. Rust fmt,
+Clippy all-targets with warnings denied, Dart analyzer and native Linux
+release build completed successfully. The exact bundled core SHA-256 was
+`21484e741c393cda5e2579d9f4f59c2e9f5fbd174adaeef58b62e845edc397bc`;
+the AOT library SHA-256 was
+`00f15795d859a7bfab584d90df29bb01d5078dfad472cc9fa6e2a9ba72e78539`.
+These are separate from historical release artifacts documented above.
+
+Isolated Ubuntu Noble loader closure and Debian Bookworm core IPC smoke
+again passed on the new bundled binary. No Actions workflow was dispatched.

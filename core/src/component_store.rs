@@ -7,7 +7,7 @@ use crate::{
     components::*,
     domain::{CellarError, Result},
 };
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -90,6 +90,22 @@ fn key_check(key: &ComponentKey) -> Result<()> {
 }
 fn compatible(key: &ComponentKey) -> bool {
     key.os == std::env::consts::OS && (key.arch == std::env::consts::ARCH || key.arch == "any")
+}
+fn graphics_target(key: &ComponentKey) -> bool {
+    key.arch == "x86_64" && key.abi == "windows-pe"
+}
+/// Keep install/catalog/update eligibility aligned with the actual provider
+/// that can activate a staged component. A generic host arch match alone
+/// does not make an unsupported DLL ABI usable.
+fn manifest_compatible(manifest: &ComponentManifest) -> bool {
+    compatible(&manifest.key)
+        && if manifest.kind == ComponentKind::Runner {
+            crate::runner_integrity::supported(manifest)
+        } else if GraphicsLayer::from_kind(manifest.kind).is_some() {
+            graphics_target(&manifest.key)
+        } else {
+            true
+        }
 }
 fn validate(mut manifest: ComponentManifest) -> Result<ComponentManifest> {
     if manifest.schema_version != 1 {
@@ -430,9 +446,7 @@ impl Store {
             .into_iter()
             .map(|m| {
                 Ok(ComponentEntry {
-                    host_compatible: compatible(&m.key)
-                        && (m.kind != ComponentKind::Runner
-                            || crate::runner_integrity::supported(&m)),
+                    host_compatible: manifest_compatible(&m),
                     host_dependency: crate::runner_integrity::RunnerProfile::for_manifest(&m)
                         .and_then(|p| p.host_readiness().err())
                         .map(|e| e.message),
@@ -468,9 +482,7 @@ impl Store {
         let mut groups: std::collections::BTreeMap<_, Vec<_>> = std::collections::BTreeMap::new();
         let mut report = CatalogUpdateReport::default();
         for m in &catalog.manifests {
-            if !compatible(&m.key)
-                || (m.kind == ComponentKind::Runner && !crate::runner_integrity::supported(m))
-            {
+            if !manifest_compatible(m) {
                 continue;
             }
             // A numeric tag alone does not make a development build a
@@ -672,6 +684,19 @@ impl Store {
                     "Register the component manifest first",
                 )
             })?;
+        if !manifest_compatible(manifest) {
+            return Err(if manifest.kind == ComponentKind::Runner {
+                error(
+                    "unsupported_runner",
+                    "Runner target is not supported by this platform adapter",
+                )
+            } else {
+                error(
+                    "unsupported_component",
+                    "Graphics components require x86-64 Windows-PE ABI",
+                )
+            });
+        }
         Self::relations(&root, &catalog, manifest)?;
         Ok(manifest.clone())
     }
@@ -1089,7 +1114,7 @@ fn ensure_payload_dirs(
 fn extract(file: File, format: ArchiveFormat, payload: &Path, task: &SharedTask) -> Result<()> {
     let read: Box<dyn Read> = match format {
         ArchiveFormat::Tar => Box::new(file),
-        ArchiveFormat::TarGz => Box::new(GzDecoder::new(file)),
+        ArchiveFormat::TarGz => Box::new(MultiGzDecoder::new(file)),
         ArchiveFormat::TarZst => {
             let mut decoder = zstd::stream::read::Decoder::new(file)?;
             decoder.window_log_max(27)?;
@@ -1097,7 +1122,7 @@ fn extract(file: File, format: ArchiveFormat, payload: &Path, task: &SharedTask)
         }
         ArchiveFormat::TarXz => Box::new(XzDecoder::new_stream(
             file,
-            xz2::stream::Stream::new_stream_decoder(128 * 1024 * 1024, 0)
+            xz2::stream::Stream::new_stream_decoder(128 * 1024 * 1024, xz2::stream::CONCATENATED)
                 .map_err(|e| error("invalid_archive", e.to_string()))?,
         )),
     };
@@ -1150,6 +1175,11 @@ fn extract(file: File, format: ArchiveFormat, payload: &Path, task: &SharedTask)
         if extended_link.is_some() && !kind.is_symlink() && !kind.is_hard_link() {
             return Err(error("unsafe_archive", "GNU link metadata without a link"));
         }
+        // Even a "." directory may not declare data. Checking this before
+        // the empty-root shortcut prevents tar iteration silently skipping it.
+        if kind.is_dir() && entry.size() != 0 {
+            return Err(error("invalid_archive", "Directory has a data payload"));
+        }
         if rel.as_os_str().is_empty() {
             if kind.is_dir() {
                 continue;
@@ -1159,9 +1189,6 @@ fn extract(file: File, format: ArchiveFormat, payload: &Path, task: &SharedTask)
         }
         let dest = payload.join(&rel);
         if kind.is_dir() {
-            if entry.size() != 0 {
-                return Err(error("invalid_archive", "Directory has a data payload"));
-            }
             ensure_payload_dirs(payload, &rel, &mut directories, seen.len())?;
             continue;
         }
@@ -1228,6 +1255,28 @@ fn extract(file: File, format: ArchiveFormat, payload: &Path, task: &SharedTask)
                 "unsafe_archive",
                 "Special archive entry types are not permitted",
             ));
+        }
+    }
+    // tar stops on the first zero header, before a compressed stream has
+    // necessarily consumed its integrity trailer. Drain the SAME bounded
+    // reader to EOF so gzip/xz/zstd can check their complete streams. Only
+    // zero tar padding after the terminator is allowed; a second archive
+    // or hidden nonzero suffix is not part of the verified extraction.
+    let mut tail = archive.into_inner();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        task.check()?;
+        let n = tail.read(&mut buffer).map_err(|e| {
+            error(
+                "invalid_archive",
+                format!("Archive stream did not finish cleanly: {e}"),
+            )
+        })?;
+        if n == 0 {
+            break;
+        }
+        if buffer[..n].iter().any(|byte| *byte != 0) {
+            return Err(error("invalid_archive", "Nonzero data after tar end"));
         }
     }
     if long_path.is_some() || long_link.is_some() {
@@ -1371,10 +1420,7 @@ impl ComponentManager {
 impl ComponentManager {
     fn resolve_layer(&self, key: &ComponentKey, layer: GraphicsLayer) -> Result<GraphicsBundle> {
         let manifest = self.store.manifest_for(key)?;
-        if GraphicsLayer::from_kind(manifest.kind) != Some(layer)
-            || key.abi != "windows-pe"
-            || key.arch != "x86_64"
-        {
+        if GraphicsLayer::from_kind(manifest.kind) != Some(layer) || !graphics_target(key) {
             return Err(error(
                 "unsupported_component",
                 format!("Select an x86-64 Windows-PE {} component", layer.name()),

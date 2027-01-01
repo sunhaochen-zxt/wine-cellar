@@ -10,9 +10,11 @@ Numbered placeholders must be retained; they may be reordered to match
 the target language. The localization test verifies every translated
 message preserves its placeholders. Add a locale catalog and register
 its locale, language choice and asset mapping in cellar_localizations.dart.
-A Linux desktop should provide the usual font packages for its languages
-(for Simplified Chinese, e.g. Noto Sans CJK). The manager does not bundle or
-install system fonts.
+The bundled Cellar Han UI fallback covers the Chinese catalog at small size.
+It is a separately licensed SIL OFL 1.1 subset of Noto Sans CJK SC, not a system
+font installation. For additional glyphs in user-supplied names or paths, use the
+desktop font packages (e.g. Noto Sans CJK). Rebuild the subset when the catalog
+changes using scripts/subset-ui-font.py.
 
 The app follows its system language by default; the language menu in
 Settings saves an explicit override outside the Bottle/library.

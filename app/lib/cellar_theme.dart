@@ -10,6 +10,12 @@ ThemeData cellarTheme(Brightness brightness) {
   return ThemeData(
     colorScheme: scheme,
     useMaterial3: true,
+    fontFamilyFallback: const [
+      "Cellar Han UI",
+      "Noto Sans CJK SC",
+      "Noto Sans SC",
+      "WenQuanYi Zen Hei",
+    ],
     scaffoldBackgroundColor: scheme.surface,
     cardTheme: CardThemeData(
       color: scheme.surfaceContainerLow,

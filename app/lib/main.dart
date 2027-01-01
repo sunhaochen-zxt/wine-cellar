@@ -175,7 +175,8 @@ class _CellarHomeState extends State<CellarHome> {
   String? _logSession;
   SessionLogs? _logs;
   Timer? _pollTimer;
-  bool _polling = false;
+  Future<void>? _sessionPoll;
+  int _sessionGeneration = 0;
   bool _probing = false;
   String? _pendingOpenFile;
 
@@ -193,7 +194,8 @@ class _CellarHomeState extends State<CellarHome> {
       }),
     );
     _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!_probing &&
+      if (!_loading &&
+          !_probing &&
           (_selected == 3 || _sessions.any((s) => !s.state.terminal))) {
         unawaited(_refreshSessions());
       }
@@ -205,6 +207,7 @@ class _CellarHomeState extends State<CellarHome> {
   }
 
   Future<void> _refresh() async {
+    final sessionGeneration = ++_sessionGeneration;
     setState(() {
       _loading = true;
       _error = null;
@@ -225,7 +228,7 @@ class _CellarHomeState extends State<CellarHome> {
           _bottleId = null;
         }
         _runtimes = runtimes;
-        _sessions = sessions;
+        if (sessionGeneration == _sessionGeneration) _sessions = sessions;
         _applications = applications;
         _components = components;
         _installTasks = tasks;
@@ -858,13 +861,38 @@ class _CellarHomeState extends State<CellarHome> {
     }
   }
 
-  Future<void> _refreshSessions() async {
-    if (_polling) return;
-    _polling = true;
+  // A forced refresh follows a user action and must see a response newer than
+  // any background poll already in flight. The generation also prevents
+  // older results from dropping the newly selected session or log cursor.
+  Future<void> _refreshSessions({bool force = false}) async {
+    if (force) _sessionGeneration++;
+    final active = _sessionPoll;
+    if (active != null) {
+      if (!force) return;
+      await active;
+      if (!mounted) return;
+    }
+    final newer = _sessionPoll;
+    if (newer != null) {
+      await newer;
+      return;
+    }
+    final generation = _sessionGeneration;
+    final poll = _pollSessions(generation);
+    _sessionPoll = poll;
+    try {
+      await poll;
+    } finally {
+      if (identical(_sessionPoll, poll)) _sessionPoll = null;
+    }
+  }
+
+  Future<void> _pollSessions(int generation) async {
+    final selected = _logSession;
+    final previous = _logs;
     try {
       final sessions = await widget.client.listSessions();
-      final selected = _logSession;
-      final previous = _logs;
+      if (!mounted || generation != _sessionGeneration) return;
       final after = previous == null || previous.entries.isEmpty
           ? 0
           : previous.entries.last.sequence;
@@ -878,7 +906,7 @@ class _CellarHomeState extends State<CellarHome> {
                 if (entry.sequence > delta.droppedBefore) entry,
               ...delta.entries,
             ], delta.droppedBefore);
-      if (!mounted) return;
+      if (!mounted || generation != _sessionGeneration) return;
       setState(() {
         _sessions = sessions;
         _sessionError = null;
@@ -890,12 +918,10 @@ class _CellarHomeState extends State<CellarHome> {
         }
       });
     } catch (error) {
-      // Background polls must not continually open error dialogs.
-      if (mounted && _selected == 3) {
+      // A stale poll is not allowed to replace the newer selection's status.
+      if (mounted && generation == _sessionGeneration && _selected == 3) {
         setState(() => _sessionError = error.toString());
       }
-    } finally {
-      _polling = false;
     }
   }
 
@@ -1195,13 +1221,13 @@ class _CellarHomeState extends State<CellarHome> {
   Future<void> _openSession(CellarSession session) async {
     if (!mounted) return;
     setState(() {
-      _sessions = [..._sessions, session];
+      _sessions = [..._sessions.where((s) => s.id != session.id), session];
       _selected = 3;
       _logSession = session.id;
       _logs = null;
       _sessionError = null;
     });
-    await _refreshSessions();
+    await _refreshSessions(force: true);
     final environments = await widget.client.listEnvironments();
     if (mounted) setState(() => _environments = environments);
   }
@@ -1243,7 +1269,7 @@ class _CellarHomeState extends State<CellarHome> {
       context: context,
       builder: (_) => PrefixDiagnosticsDialog(widget.client, environmentId),
     );
-    if (mounted) unawaited(_refreshSessions());
+    if (mounted) unawaited(_refreshSessions(force: true));
   }
 
   bool get _diagnosticsAvailable =>
@@ -1261,7 +1287,7 @@ class _CellarHomeState extends State<CellarHome> {
       );
     } finally {
       _probing = false;
-      if (mounted) unawaited(_refreshSessions());
+      if (mounted) unawaited(_refreshSessions(force: true));
     }
   }
 
@@ -1292,7 +1318,7 @@ class _CellarHomeState extends State<CellarHome> {
     }
     try {
       await widget.client.stopSession(session.id, mode);
-      await _refreshSessions();
+      await _refreshSessions(force: true);
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -2268,7 +2294,7 @@ class _CellarHomeState extends State<CellarHome> {
                         _logSession = session.id;
                         _logs = null;
                       });
-                      unawaited(_refreshSessions());
+                      unawaited(_refreshSessions(force: true));
                     },
                     child: Text(context.tr("View logs")),
                   ),

@@ -830,3 +830,126 @@ fn duplicate_config_and_external_import_preserve_source_and_never_execute_foreig
         json!([])
     );
 }
+
+#[test]
+fn export_with_host_commands_sanitizes_archive_without_modifying_live_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = fixture(tmp.path());
+    let root = tmp.path().join("data");
+    let mut c = Client::new(&root, &bin);
+    let env = c.env("Hooks");
+    let bootstrap = tmp.path().join("bootstrap.exe");
+    fs::write(&bootstrap, b"MZ").unwrap();
+    let session = result_id(&c.start(&env, &bootstrap, &[]));
+    c.wait(&session, &["exited", "failed"]);
+    let parent = root.join("environments").join(&env);
+    let prefix = parent.join("prefix");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while parent.join(".session-active").exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let exe = prefix.join("app.exe");
+    fs::write(&exe, b"MZ").unwrap();
+    // No executable is run in this test. Its explicit local path is metadata;
+    // exporting must sanitize only the copy, not compare it to the live data.
+    let settings = json!({
+        "pre_launch":{"kind":"command","executable":"/bin/true","arguments":[]},
+        "post_launch":{"kind":"disabled"},
+        "environment":{"FIXTURE":"keep"}
+    });
+    c.ok(
+        "set_launch_settings",
+        json!({"environment_id":env,"sync":"runner_default","settings":settings}),
+    );
+    let app = c.ok(
+        "register_application",
+        json!({"name":"App","launch":{
+            "environment_id":env,"runtime_id":"system-wine","executable":exe,
+            "launch_settings":{"wrapper":{"kind":"disabled"}}
+        }}),
+    );
+    let original_env = c.ok("list_environments", Value::Null);
+    let original_apps = c.ok("list_applications", Value::Null);
+    let backup = tmp.path().join("hooks.cellar");
+    let task = c.ok("export_backup", json!({"environment_id":env,"path":backup}));
+    let done = wait_backup(&mut c, &task);
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert_eq!(c.ok("list_environments", Value::Null), original_env);
+    assert_eq!(c.ok("list_applications", Value::Null), original_apps);
+    let imported = c.ok("import_backup", json!({"path":backup,"name":"Restored"}));
+    let imported = wait_backup(&mut c, &imported);
+    assert_eq!(imported["status"], "succeeded", "{imported}");
+    assert_eq!(
+        imported["environment"]["launch_settings"]["pre_launch"],
+        Value::Null
+    );
+    assert_eq!(
+        imported["environment"]["launch_settings"]["post_launch"],
+        Value::Null
+    );
+    assert_eq!(
+        imported["environment"]["launch_settings"]["environment"]["FIXTURE"],
+        "keep"
+    );
+    let apps = c.ok("list_applications", Value::Null);
+    let copy = apps
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] != app["id"])
+        .unwrap();
+    assert_eq!(copy["launch"]["launch_settings"]["wrapper"], Value::Null);
+}
+
+#[test]
+fn exports_and_external_prefix_import_cannot_bypass_an_alternate_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = fixture(tmp.path());
+    let root = tmp.path().join("data");
+    let other_root = tmp.path().join("other-library");
+    let mut c = Client::new(&root, &bin);
+    let env = c.env("Export source");
+    let mut other = Client::new(&other_root, &bin);
+    let target = other.env("Other prefix");
+    let exe = tmp.path().join("bootstrap.exe");
+    fs::write(&exe, b"MZ").unwrap();
+    let session = result_id(&other.start(&target, &exe, &[]));
+    other.wait(&session, &["exited", "failed"]);
+    let parent = other_root.join("environments").join(&target);
+    let prefix = parent.join("prefix");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while parent.join(".session-active").exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let config = prefix.join("config.json");
+    let task = c.ok("export_config", json!({"environment_id":env,"path":config}));
+    let export = wait_backup(&mut c, &task);
+    let task = c.ok(
+        "import_external_prefix",
+        json!({"path":prefix,"name":"Bypass owning library","confirmed_stopped":true}),
+    );
+    let imported = wait_backup(&mut c, &task);
+    assert_eq!(
+        export["status"], "failed",
+        "export={export}; import={imported}"
+    );
+    assert!(!config.exists());
+    assert_eq!(imported["status"], "failed", "{imported}");
+    assert_eq!(
+        c.ok("list_environments", Value::Null)
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        other
+            .ok("list_environments", Value::Null)
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}

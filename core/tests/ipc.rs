@@ -121,6 +121,9 @@ fn linux_runtime_discovery_does_not_execute_candidates() {
     // Deliberately not an executable format: only discover the path.
     std::fs::write(&executable, b"not an executable binary").unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let server = dir.path().join("wineserver");
+    std::fs::write(&server, b"not an executable binary").unwrap();
+    std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_wine-cellar-core"))
         .args(["--data-dir", dir.path().to_str().unwrap()])
         .env("PATH", dir.path())
@@ -218,7 +221,7 @@ fn default_runner_selection_persists_without_initializing_prefix() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
-    for name in ["wine", "wine64"] {
+    for name in ["wine", "wine64", "wineserver"] {
         std::fs::write(bin.join(name), "not executed").unwrap();
         std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o700)).unwrap();
     }
@@ -268,4 +271,46 @@ fn default_runner_selection_persists_without_initializing_prefix() {
     let cleared = exchange_with_path(&data, &[set(Value::Null), list], Some(&bin));
     assert_eq!(cleared[0]["status"], "ok");
     assert!(cleared[1]["result"][0]["default_runtime_id"].is_null());
+}
+
+#[test]
+fn catalog_symlink_never_reads_or_replaces_another_library() {
+    use std::{fs, os::unix::fs::symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let original = tmp.path().join("original");
+    let other = tmp.path().join("other");
+    let create = |name: &str| json!({"api_version":1,"id":1,"method":"create_environment","params":{"name":name,"template":"custom"}});
+    let list = json!({"api_version":1,"id":2,"method":"list_environments"});
+    assert_eq!(
+        exchange(&original, &[create("Original")])[0]["status"],
+        "ok"
+    );
+    fs::create_dir(&other).unwrap();
+    let catalog = original.join("environments.json");
+    let old = fs::read(&catalog).unwrap();
+    let link = other.join("environments.json");
+    symlink(&catalog, &link).unwrap();
+    let result = exchange(&other, &[list, create("Two")]);
+    assert_eq!(result[0]["error"]["code"], "unsafe_catalog", "{result:?}");
+    assert_eq!(result[1]["error"]["code"], "unsafe_catalog", "{result:?}");
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(&catalog).unwrap(), old);
+    fs::remove_file(&link).unwrap();
+    fs::hard_link(&catalog, &link).unwrap();
+    let result = exchange(&other, &[create("Two")]);
+    assert_eq!(result[0]["error"]["code"], "unsafe_catalog", "{result:?}");
+    assert_eq!(fs::read(&catalog).unwrap(), old);
+    fs::remove_file(&link).unwrap();
+    let lock = other.join(".catalog.lock");
+    fs::remove_file(&lock).unwrap();
+    symlink(original.join(".catalog.lock"), &lock).unwrap();
+    let result = exchange(&other, &[create("Two")]);
+    assert_eq!(result[0]["error"]["code"], "unsafe_catalog", "{result:?}");
+    assert!(!link.exists());
+    assert_eq!(fs::read(&catalog).unwrap(), old);
 }

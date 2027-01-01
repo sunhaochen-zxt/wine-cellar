@@ -391,9 +391,9 @@ fn publish_exchange(
         ));
     }
     recovery.pending_recovery = false;
-    state.status = TaskStatus::Succeeded;
     state.snapshot = Some(recovery.clone());
-    state.phase = "complete".into();
+    // The worker publishes terminal status only after this function returns,
+    // the prefix lease drops, and the outer usage guard is released.
     Ok(recovery)
 }
 
@@ -498,13 +498,21 @@ fn perform(
             sync_dir(stage.path())?;
             let mut state = work.state.lock().unwrap();
             work.check()?;
+            state.phase = "publishing_snapshot".into();
             let dest = records.join(&snapshot.id);
             rename_flags(stage.path(), &dest, libc::RENAME_NOREPLACE)?;
-            sync_dir(&records)?;
-            state.deduplicated_bytes = deduplicated_bytes;
-            state.status = TaskStatus::Succeeded;
             state.snapshot = Some(snapshot.clone());
-            state.phase = "complete".into();
+            sync_dir(&records).map_err(|e| {
+                err(
+                    "snapshot_publication_pending",
+                    format!(
+                        "Snapshot {} may already be present; final directory sync failed: {}",
+                        snapshot.id, e.message
+                    ),
+                )
+            })?;
+            state.deduplicated_bytes = deduplicated_bytes;
+            // No Succeeded until both the prefix lease and component gate are released.
             Ok(snapshot)
         }
         Request::Restore(snap_id) => {
@@ -904,7 +912,7 @@ impl SnapshotService for LinuxSnapshots {
             .find(|t| t.state.lock().unwrap().id == task_id)
             .ok_or_else(|| err("task_not_found", "Unknown snapshot task"))?;
         let state = task.state.lock().unwrap();
-        if !state.status.terminal() {
+        if !state.status.terminal() && !state.phase.starts_with("publishing_") {
             task.cancelled.store(true, Ordering::Release);
         }
         Ok(state.clone())
@@ -1040,6 +1048,61 @@ mod migration_tests {
         fs::write(prefix.join("user.reg"), b"original-user").unwrap();
         fs::write(prefix.join("user-data"), b"precious").unwrap();
         (env.id, prefix)
+    }
+    #[test]
+    fn publication_stays_nonterminal_until_outer_usage_guard_is_released() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (env_id, prefix) = fixture(tmp.path());
+        let runtime = FixtureRuntime { available: true };
+        let new_work = |operation| Work {
+            state: Mutex::new(SnapshotTask {
+                id: id("snapshot-task").unwrap(),
+                environment_id: env_id.clone(),
+                operation,
+                status: TaskStatus::Running,
+                phase: "checking_stopped".into(),
+                bytes_processed: 0,
+                deduplicated_bytes: 0,
+                error: None,
+                snapshot: None,
+            }),
+            cancelled: AtomicBool::new(false),
+        };
+        let work = new_work(SnapshotOperation::Create);
+        let guard = crate::component_usage::shared(tmp.path()).unwrap();
+        let result = perform(
+            tmp.path(),
+            &runtime,
+            &env_id,
+            Request::Create("Base".into(), false, None),
+            &work,
+        );
+        let base = result.as_ref().unwrap().clone();
+        assert_eq!(work.state.lock().unwrap().status, TaskStatus::Running);
+        assert!(crate::component_usage::exclusive(tmp.path()).is_err());
+        drop(guard);
+        work.complete(result);
+        assert_eq!(work.state.lock().unwrap().status, TaskStatus::Succeeded);
+        assert!(crate::component_usage::exclusive(tmp.path()).is_ok());
+
+        fs::write(prefix.join("user-data"), b"later").unwrap();
+        let work = new_work(SnapshotOperation::Restore);
+        let guard = crate::component_usage::shared(tmp.path()).unwrap();
+        let result = perform(
+            tmp.path(),
+            &runtime,
+            &env_id,
+            Request::Restore(base.id),
+            &work,
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(work.state.lock().unwrap().status, TaskStatus::Running);
+        assert!(crate::component_usage::exclusive(tmp.path()).is_err());
+        drop(guard);
+        work.complete(result);
+        assert_eq!(work.state.lock().unwrap().status, TaskStatus::Succeeded);
+        assert!(crate::component_usage::exclusive(tmp.path()).is_ok());
+        assert_eq!(fs::read(prefix.join("user-data")).unwrap(), b"precious");
     }
     #[test]
     fn staged_migration_and_cross_version_restore_are_reversible() {

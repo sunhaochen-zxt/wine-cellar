@@ -22,10 +22,18 @@ impl Client {
         Self::with_display(root, bin, None, None)
     }
     fn with_display(root: &Path, bin: &Path, wayland: Option<&str>, x11: Option<&str>) -> Self {
+        Self::with_path(
+            root,
+            &format!("{}:/usr/bin:/bin", bin.display()),
+            wayland,
+            x11,
+        )
+    }
+    fn with_path(root: &Path, path: &str, wayland: Option<&str>, x11: Option<&str>) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_wine-cellar-core"));
         command
             .args(["--data-dir", root.to_str().unwrap()])
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("PATH", path)
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("DISPLAY")
             .stdin(Stdio::piped())
@@ -1691,4 +1699,114 @@ fn strict_reflink_snapshot_is_truthful_on_current_filesystem_and_normal_copy_wor
     );
     let done = wait_snapshot(&mut c, task["id"].as_str().unwrap());
     assert_eq!(done["status"], "succeeded", "{done}");
+}
+
+#[test]
+fn discovery_does_not_offer_unpaired_system_wine_or_hide_complete_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken = dir.path().join("broken");
+    fs::create_dir(&broken).unwrap();
+    executable(&broken.join("wine"), "#!/bin/sh\nexit 99\n");
+    executable(&broken.join("wine64"), "#!/bin/sh\nexit 99\n");
+    let good = fixture(dir.path());
+    let root = dir.path().join("data");
+    // First PATH entry has loaders without a wineserver, second has a complete pair.
+    let path = format!("{}:{}:/usr/bin:/bin", broken.display(), good.display());
+    let mut c = Client::with_path(&root, &path, None, None);
+    let runtimes = c.ok("list_runtimes", Value::Null);
+    let wine = runtimes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "system-wine")
+        .unwrap();
+    assert_eq!(wine["executable"], json!(good.join("wine")), "{runtimes}");
+    let exe = dir.path().join("Test.exe");
+    fs::write(&exe, b"MZ fixture").unwrap();
+    let env = c.env("Complete pair");
+    let id = result_id(&c.start(&env, &exe, &["fixture"]));
+    assert_eq!(c.wait(&id, &["exited", "failed"])["exit_code"], 0);
+    // No paired runner at all, no phantom runtime presented.
+    let mut c = Client::with_path(
+        &dir.path().join("isolated"),
+        broken.to_str().unwrap(),
+        None,
+        None,
+    );
+    assert_eq!(c.ok("list_runtimes", Value::Null), json!([]));
+}
+
+#[test]
+fn saved_system_shortcut_follows_later_explicit_managed_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let data = dir.path().join("data");
+    let mut c = Client::new(&data, &bin);
+    let env = c.env("Future managed");
+    let exe = dir.path().join("Test.exe");
+    fs::write(&exe, b"MZ fixture").unwrap();
+    // Register a shortcut while the prefix is still fresh/unbound.
+    let app=c.ok("register_application",json!({"name":"Saved prior to binding","launch":{"environment_id":env,"runtime_id":"system-wine","executable":exe}}));
+    let src = dir.path().join("runner");
+    fs::create_dir_all(src.join("bin")).unwrap();
+    for n in ["wine", "wineserver"] {
+        fs::copy("/bin/true", src.join("bin").join(n)).unwrap();
+        fs::set_permissions(src.join("bin").join(n), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for n in ["x86_64-unix", "x86_64-windows", "i386-windows"] {
+        fs::create_dir_all(src.join("lib/wine").join(n)).unwrap();
+        fs::write(src.join("lib/wine").join(n).join("fixture"), b"layout").unwrap();
+    }
+    let archive = dir.path().join("fixture.tar");
+    let mut tar = tar::Builder::new(fs::File::create(&archive).unwrap());
+    tar.append_dir_all("fixture", &src).unwrap();
+    tar.finish().unwrap();
+    drop(tar);
+    let task = c.ok(
+        "import_local_runner",
+        json!({"path":archive,"id":"audit-runner","version":"1","name":"Audit fixture"}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let tasks = c.ok("list_install_tasks", Value::Null);
+        let state = tasks
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == task["id"])
+            .unwrap();
+        if state["status"] == "succeeded" {
+            break;
+        }
+        assert_ne!(state["status"], "failed", "{state}");
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let runtimes = c.ok("list_runtimes", Value::Null);
+    let id = runtimes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "Audit fixture")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The archive intentionally contains ELF /bin/true, not Wine; produce
+    // the registry fixture after taking the real binding path under lease.
+    let prefix = data.join("environments").join(&env).join("prefix");
+    fs::create_dir_all(&prefix).unwrap();
+    let lease = wine_cellar_core::prefix_lock::acquire(&prefix).unwrap();
+    wine_cellar_core::runner_binding::bind(&prefix, &id).unwrap();
+    fs::write(prefix.join("system.reg"), b"fixture").unwrap();
+    fs::write(prefix.join("user.reg"), b"fixture").unwrap();
+    drop(lease);
+    let session = c.ok("launch_application", json!({"application_id":app["id"]}));
+    assert_eq!(session["runtime_id"], id);
+    assert_eq!(
+        c.wait(session["id"].as_str().unwrap(), &["exited", "failed"])["exit_code"],
+        0
+    );
+    // Direct user selection still cannot bypass the binding.
+    assert_eq!(c.start(&env, &exe, &[])["error"]["code"], "runner_locked");
 }

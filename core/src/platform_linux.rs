@@ -68,20 +68,14 @@ impl LinuxRuntime {
                 })?
         };
         let wine = PathBuf::from(&runtime.executable);
-        let parent = wine.parent().ok_or_else(|| {
-            CellarError::new("invalid_runtime", "Runtime has no parent directory")
+        // Discovery and launch share the same pair check. A loader on
+        // PATH without a sibling server is not a usable runtime.
+        let server = matching_server(&wine).ok_or_else(|| {
+            CellarError::new(
+                "runtime_incomplete",
+                "Matching wineserver was not found next to the selected Wine executable",
+            )
         })?;
-        // Do not mix an arbitrary PATH wineserver with the selected launcher.
-        let server = ["wineserver", "wineserver64"]
-            .into_iter()
-            .map(|n| parent.join(n))
-            .find(|p| is_executable(p))
-            .ok_or_else(|| {
-                CellarError::new(
-                    "runtime_incomplete",
-                    "Matching wineserver was not found next to the selected Wine executable",
-                )
-            })?;
         Ok((wine, server))
     }
 }
@@ -481,7 +475,7 @@ fn system_runtimes() -> Vec<Runtime> {
         let executable = std::env::split_paths(&path)
             .filter(|p| p.is_absolute())
             .map(|p| p.join(name))
-            .find(|p| is_executable(p));
+            .find(|p| is_executable(p) && matching_server(p).is_some());
         if let Some(executable) = executable {
             runtimes.push(Runtime {
                 id: format!("system-{name}"),
@@ -491,6 +485,14 @@ fn system_runtimes() -> Vec<Runtime> {
         }
     }
     runtimes
+}
+
+fn matching_server(wine: &Path) -> Option<PathBuf> {
+    let parent = wine.parent()?;
+    ["wineserver", "wineserver64"]
+        .into_iter()
+        .map(|name| parent.join(name))
+        .find(|path| is_executable(path))
 }
 
 fn is_executable(path: &Path) -> bool {

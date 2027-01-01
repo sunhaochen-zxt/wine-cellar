@@ -897,17 +897,16 @@ impl Core {
                         CellarError::new("application_not_found", "Unknown application shortcut")
                     })?;
                 let mut request = app.launch;
-                // Once a prefix is bound, managed shortcuts follow an explicit
-                // environment migration/rollback. Direct StartSession requests
-                // still require the exact selected runtime ID.
-                if request.runtime_id.starts_with("managed-")
-                    && let Some(bound) = self
-                        .services
-                        .storage
-                        .list()?
-                        .into_iter()
-                        .find(|e| e.id == request.environment_id)
-                        .and_then(|e| e.managed_runtime_id)
+                // Once a prefix is bound, all its shortcuts follow the current
+                // binding, including system-Wine shortcuts created while it was
+                // still fresh. Direct StartSession requests remain strict.
+                if let Some(bound) = self
+                    .services
+                    .storage
+                    .list()?
+                    .into_iter()
+                    .find(|e| e.id == request.environment_id)
+                    .and_then(|e| e.managed_runtime_id)
                 {
                     request.runtime_id = bound;
                 }

@@ -16,10 +16,10 @@ request ID, status and API version. Stdout is reserved for protocol messages.
 Successful response: `{"api_version":1,"id":4,"status":"ok","result":[]}`.
 Errors have `status:"error"` and `error:{"code":"...","message":"..."}`.
 Unknown versions and methods fail explicitly, without executing commands.
-This is a request/response prototype; typed event streams and cancellation are M1+.
+This is a request/response protocol. Typed polling and explicit task cancellation are implemented; push event streams remain future work.
 
 Environment metadata is schema-versioned, atomically installed and protected by
-an advisory catalog lock. Linux defaults to `$XDG_DATA_HOME/wine-cellar` or
+an advisory catalog lock. On Linux, the root must be owned and not writable by other users; catalog and lock files must be independent regular owned files, not symbolic or hard links into another library. Linux defaults to `$XDG_DATA_HOME/wine-cellar` or
 `$HOME/.local/share/wine-cellar`. The core also accepts an explicit absolute
 `--data-dir` for isolated testing. Profiles do not initialize a Wine prefix until first launch. Runtime discovery
 checks system executable paths and installed managed-runner layouts without executing candidates. Linux display selection
@@ -246,19 +246,31 @@ certificate verification. The core validates the final byte count (when
 declared) and SHA-256 independently of the downloader. No credentials are
 supplied. Importing a catalog does not authorize execution or download.
 
-Only compatible host targets are installable; exact declared dependencies
-must already be installed and declared conflicting versions are rejected.
+Only compatible host targets are installable; the same compatibility
+predicate drives the catalog, update candidates and installation. Graphics
+DLL layers require the x86-64 Windows-PE ABI and runners must match a
+supported generic ABI profile. Exact declared dependencies must already
+be installed and declared conflicting versions are rejected.
 Registration and installation of distinct nonconflicting versions are separate.
-Workers have typed queued/running/succeeded/failed/cancelled status, phase
-and progress. Cancellation deletes temporary staging, never an already
-published version. Maximum two installs at once; active installation also
-keeps the local daemon alive when the UI is detached. History is in memory.
+Workers have typed queued/running/succeeded/failed/cancelled/paused status,
+phase and progress. Cancellation deletes temporary staging, never an already
+published version. A pinned-size HTTPS download can be paused explicitly;
+committed range-checked cache bytes survive manager restart and can be resumed
+or discarded. See [catalog and download controls](COMPONENT_DOWNLOADS.md)
+for explicit update checks, upstream metadata lookup and cache semantics.
+Maximum two installs at once; active installation also keeps the local
+daemon alive when the UI is detached. Task history is in memory.
 
 Artifact archive maximum 1 GiB; unpacked payload maximum 3 GiB, maximum
-65,536 files/directories and 48 path components. Tar, tar.gz and tar.xz
-support regular files, directories and validated payload-internal symlinks
-and hardlinks. Absolute/traversal paths, special files, escaping/dangling
+65,536 files/directories and 48 path components. Tar, tar.gz, tar.xz and
+tar.zst support regular files, directories and validated payload-internal
+symlinks and hardlinks. Absolute/traversal paths, special files, escaping/dangling
 links, duplicate files, PAX extensions, malformed/duplicate/orphaned GNU long-path metadata and oversized XZ dictionaries are rejected (128 MiB decoder memory limit). GNU long pathname/link records are bounded to 4,097 bytes including the NUL terminator and undergo the same path/link safety checks as normal tar entries.
+Zstandard decoding is also limited to a 128 MiB window. The bounded decoder
+is consumed to its end, including compression integrity trailers; only zero
+tar padding after the end marker is allowed. Truncated or corrupt compression
+trailers, nonzero data after the tar end, and directory entries declaring
+data (including the archive root) are rejected before publication.
 Setuid/setgid permissions are discarded. Extraction uses a private staging
 directory, verifies and syncs its files before atomic rename under the store
 lock. Installation alone never executes or activates a component. DXVK, VKD3D-Proton and DXVK-NVAPI have explicit, separate per-environment activation layers. Managed Wine runners have a separate Linux runtime provider. Reference-aware removal is explicit; dependency installation remains manual with an extension contract.
@@ -280,8 +292,8 @@ Values are measurements, not guarantees of free-space changes (e.g. hardlinks
 and filesystem sharing).
 
 Removal checks installed dependency relationships, catalog desired graphics,
-applied/transaction graphics state, runner bindings, unbound application
-shortcuts, all retained snapshot manifests and their actual applied graphics
+applied/transaction graphics state, runner bindings, unbound environment
+default runners and unbound application shortcuts, all retained snapshot manifests and their actual applied graphics
 and runner state. Active or unresolved environments and in-flight tasks
 block deletion. Cross-process reference updates use a shared usage lock;
 removal checks it exclusively and holds existing environment session locks
@@ -397,8 +409,9 @@ not silently overwritten.
 
 `list_runtimes` includes named installed managed runners with IDs of the form
 `managed-<sha256>` (digest of the exact component key and upstream artifact
-SHA-256), alongside the existing system IDs. The list checks the supported
-layout and index metadata without running Wine. `start_session` resolves the
+SHA-256), alongside usable system IDs (a PATH loader and its sibling wineserver must
+both be executable). The list checks the supported layout and index metadata
+without running Wine. `start_session` resolves the
 requested managed ID, rehashes the full payload and runs bounded five-second
 `--version` checks on the exact matching loader and server. This catches
 loader/host library failures but is not a guarantee of graphics or
@@ -410,8 +423,13 @@ loader/server, and preserves the existing explicit DXVK activation pipeline.
 The first managed launch of a **fresh, empty** prefix writes a schema-versioned
 binding beside the prefix under its existing exclusive session lock.
 `list_environments` includes the read-only optional `managed_runtime_id`
-for bound prefixes. The same ID must be used for later direct launches, including across core restarts. A different ID (including system Wine) fails with `runner_locked` before any prefix operation; managed saved shortcuts resolve the current environment binding after an explicit direct switch, migration or rollback; adopting a
-previously initialized or interrupted unmanaged prefix fails with
+for bound prefixes. The same ID must be used for later direct launches,
+including across core restarts. A different ID (including system Wine) fails
+with `runner_locked` before any prefix operation. All saved shortcuts in a
+bound environment resolve its current binding, including ones created while
+it was fresh with System Wine selected, after an explicit first managed
+launch, direct switch, migration or rollback. Adopting a previously
+initialized or interrupted unmanaged prefix fails with
 `runner_migration_required`. A failed first initialization conservatively
 retains the binding. Select another installed managed runner with switch_runner for normal in-place updates, or explicitly use the optional isolated migration/rollback operation below.
 System-Wine-only prefixes keep their existing behavior. Only explicitly
@@ -463,8 +481,7 @@ privileged attributes, sockets/devices/FIFOs, real or bind-mounted descendants,
 and unknown environment-level objects fail closed. Sparse layout, symlink
 timestamps, invisible privileged attributes and environment-parent mode are not
 preserved. Full copies are limited to 64 GiB of unique regular-file bytes,
-1,000,000 objects, depth 96 and 256 snapshot records per environment. No
-compression, automatic deletion or portable archive importer is implemented.
+1,000,000 objects, depth 96 and 256 snapshot records per environment. Snapshot compression and automatic deletion are not implemented. Portable backup import/export is a distinct service, documented below. Explicit reflink and incremental options are described in the storage section.
 
 Creation checks the copied tree, verifies the original again, fsyncs the
 staged data and publishes only a complete snapshot. Restore first copies and
@@ -480,7 +497,7 @@ data are always verified against its recorded digest before use. Pending
 records of incomplete pre-exchange operations may fail verification but are
 not silently deleted. Unsupported atomic exchange, insufficient space or
 invalid metadata fails without replacing the original. Restoring requires
-space for an additional copy and may retain sizeable recovery data.
+space for an additional copy and may retain sizeable recovery data. Successful terminal task status is published only after the prefix and usage locks are released, so the next explicit operation can acquire them.
 
 
 ## Explicit Wine runner migration (Linux)
@@ -735,8 +752,8 @@ records are never overwritten or imported as part of this archive.
 ## Explicit local Wine runner import (Linux)
 
 A user who already has a trusted compatible Wine build can use the normal
-generic relocatable WoW64 profile without writing a component manifest or
-providing a download URL:
+generic relocatable Linux x86-64 glibc Wine profiles without writing a
+component manifest or providing a download URL:
 
 ```json
 {"api_version":1,"id":46,"method":"import_local_runner","params":{"path":"/absolute/custom-wine.tar.xz","id":"local-wine","version":"11.0-custom","name":"My Wine 11.0"}}
@@ -750,9 +767,10 @@ pinned bytes and invokes the existing safe archive extraction and generic
 runner layout/index checks. Supported filename suffixes are `.tar`,
 `.tar.xz`, `.tar.gz`, and `.tar.zst`. Archive data is limited to 1 GiB
 compressed and the existing bounded extraction limits. No archive code,
-installer script or per-brand bootstrap is executed. This remains
-Linux x86-64 glibc WoW64 only; archives missing 32-bit Windows components
-are rejected.
+installer script or per-brand bootstrap is executed. The generic Linux
+x86-64 glibc WoW64 and multilib profiles are detected during verified
+extraction; archives missing either required Windows architecture are
+rejected.
 
 Schema-1 HTTPS manifests retain their original fields and behavior:
 `artifact.source` defaults to `https` (omitted on serialization), with
@@ -836,8 +854,8 @@ review. Bottles metadata, when detected inside the selected directory, is
 copied as inert data. Bottles/Lutris runner, graphics settings and application
 launchers are not translated. The imported prefix is unbound and intended for
 compatible system Wine; managed runner adoption of pre-existing prefixes is
-not implicit. Untrusted sources, symlink ancestors, overlapping Cellar data,
-special files, unsupported ownership and nested mounts are rejected.
+not implicit. Untrusted sources, symlink ancestors, overlapping Cellar data (including existing alternate Cellar library internal trees),
+special files, unsupported ownership and nested mounts are rejected. Use the owning library’s export or duplicate operation instead of bypassing its lease.
 
 ### Direct common prefix configuration
 
@@ -965,7 +983,7 @@ The latter accepts an owned, non-shared empty directory (or creates its final
 directory under an existing real parent), or validates an existing Cellar
 library; it rejects symlinks, overlapping roots, and unrelated nonempty
 directories. It does not move or remove anything from either library. This
-is an alternate whole-library root, not automatic per-prefix relocation.
+is an alternate whole-library root, not automatic per-prefix relocation. Export destinations must be outside managed internal trees of any recognized Cellar library.
 
 Ordinary stopped-prefix copying (including duplicate, snapshot create and
 restore) attempts native Linux FICLONE on fresh independent file inodes and

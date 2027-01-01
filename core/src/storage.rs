@@ -3,7 +3,7 @@ use crate::{contracts::StorageService, domain::*};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -48,12 +48,23 @@ impl JsonStorage {
     // OS advisory lock serializes writers across separate manager processes.
     fn lock_catalog(&self) -> Result<File> {
         fs::create_dir_all(&self.root)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.root.join(".catalog.lock"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = fs::metadata(&self.root)?;
+            if !meta.is_dir()
+                || meta.uid() != unsafe { libc::geteuid() }
+                || meta.mode() & 0o022 != 0
+            {
+                return Err(CellarError::new(
+                    "unsafe_catalog",
+                    "Storage directory must be owned and not writable by other users",
+                ));
+            }
+        }
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        let file = open_catalog_file(&mut options, &self.root.join(".catalog.lock"))?;
         file.lock()?;
         Ok(file)
     }
@@ -63,17 +74,21 @@ impl JsonStorage {
     }
 
     fn load(&self) -> Result<Catalog> {
-        let content = match fs::read(self.path()) {
-            Ok(content) => content,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        let file = match open_catalog_file(&mut options, &self.path()) {
+            Ok(file) => file,
+            Err(error) if error.code == "catalog_absent" => {
                 return Ok(Catalog {
                     schema_version: SCHEMA_VERSION,
                     environments: vec![],
                     applications: vec![],
                 });
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error),
         };
+        let mut content = Vec::new();
+        (&file).read_to_end(&mut content)?;
         let mut catalog: Catalog = serde_json::from_slice(&content)?;
         if (1..SCHEMA_VERSION).contains(&catalog.schema_version) {
             catalog.schema_version = SCHEMA_VERSION;
@@ -97,7 +112,14 @@ impl JsonStorage {
             .root
             .join(format!(".environments-{}-{nonce}.tmp", std::process::id()));
         let result = (|| -> Result<()> {
-            let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&tmp)?;
             file.write_all(&serde_json::to_vec_pretty(catalog)?)?;
             file.sync_all()?;
             fs::rename(&tmp, self.path())?;
@@ -111,6 +133,50 @@ impl JsonStorage {
         }
         result
     }
+}
+
+/// Catalog and lease files are private to exactly one local data root.
+/// A symbolic/hard link to another library must not be treated as the
+/// current library (or silently replaced by a subsequent atomic write).
+fn open_catalog_file(options: &mut OpenOptions, path: &Path) -> Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .mode(0o600);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(CellarError::new("catalog_absent", "Catalog file absent"));
+        }
+        #[cfg(unix)]
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(CellarError::new(
+                "unsafe_catalog",
+                "Catalog and lock files must not be symbolic links",
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let meta = file.metadata()?;
+    let valid = meta.is_file();
+    #[cfg(unix)]
+    let valid = {
+        use std::os::unix::fs::MetadataExt;
+        valid
+            && meta.uid() == unsafe { libc::geteuid() }
+            && meta.nlink() == 1
+            && meta.mode() & 0o022 == 0
+    };
+    if !valid {
+        return Err(CellarError::new(
+            "unsafe_catalog",
+            "Catalog and lock files must be owned regular files, not shared with another library",
+        ));
+    }
+    Ok(file)
 }
 
 fn timestamp() -> Result<u128> {

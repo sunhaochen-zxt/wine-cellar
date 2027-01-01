@@ -1,6 +1,6 @@
 # Wine Cellar — architecture
 
-**Status:** Linux x86-64 development preview. Implemented: concurrent per-prefix Wine launch supervision; private daemon/reconnect and bounded persistent history with explicit idle recovery; environment and shortcut edits; typed native Wine tools; generic glibc WoW64/multilib runner profiles and local-only archives; transactional DXVK, VKD3D-Proton and DXVK-NVAPI selection; optional game-tool wrappers; stopped-prefix snapshots, portable backup/import, explicit deletion and reference-aware component removal; direct runner switch and optional isolated migration. See [protocol](PROTOCOL.md), [validation](DEVELOPMENT.md) and [Linux compatibility](LINUX_COMPATIBILITY.md). Linux is the first supported platform; Android native runtime/display/input/audio and macOS remain planned. Native NVIDIA GPU functionality and broad Windows application compatibility remain unverified.
+**Status:** Linux x86-64 development preview. Implemented: Bottle management pages with English/Simplified Chinese localization; concurrent per-prefix Wine launch supervision; private daemon/reconnect and bounded persistent history with explicit idle recovery; environment and shortcut edits; typed native Wine tools; generic glibc WoW64/multilib runner profiles and local-only archives; transactional DXVK, VKD3D-Proton and DXVK-NVAPI selection; optional game-tool wrappers; stopped-prefix snapshots, portable backup/import, explicit deletion and reference-aware component removal; direct runner switch and optional isolated migration. See [protocol](PROTOCOL.md), [validation](DEVELOPMENT.md) and [Linux compatibility](LINUX_COMPATIBILITY.md). Linux is the first supported platform; Android native runtime/display/input/audio and macOS remain planned. Native NVIDIA GPU functionality and broad Windows application compatibility remain unverified.
 
 ## 1. Principles
 
@@ -32,13 +32,13 @@ Logical modules (not necessarily separate processes or repositories):
 | Module | Responsibility |
 | --- | --- |
 | domain | Typed environment, application, component, task, session and process models |
-| catalog | Component manifests, dependency graph, validation and resolution |
+| catalog | Component manifests, dependency metadata, validation and resolution (manual installation) |
 | storage | Versioned metadata, installed component store, environments and snapshots |
 | orchestration | Task coordination, session lifecycle, logging and cleanup |
 | contracts | Small service interfaces, structured errors and capabilities |
 | bridge | Flutter request/response API and state/event streams |
 | platform_android / platform_linux | Host-specific implementations and adapters |
-| app | Flutter responsive screens and user interaction |
+| app | Flutter responsive Bottle pages, program library, typed interaction and localized display resources |
 
 The shared core owns configuration and tasks. The UI should not build arbitrary shell strings or write directly to prefixes. Use typed arguments, validated paths and structured errors. Flutter uses versioned JSON-lines over private inherited stdin/stdout to a short-lived Rust bridge. M1 forwards to a same-user Unix-domain socket daemon that owns live sessions. The typed client interface keeps FFI or mobile-native transports replaceable; no TCP listener is exposed.
 
@@ -70,12 +70,12 @@ Candidate references to review and test, not fixed dependencies:
 Separate three kinds of data:
 
 1. **Components:** immutable versioned artifacts (Wine/Proton, DXVK, VKD3D-Proton, CPU translators, drivers, etc.). Share installed copies where compatible; never overwrite a version in active use.
-2. **Environments:** mutable independent Wine prefix, selected components, registry, defaults, drive mappings, dependencies and user data.
+2. **Environments (Bottles in the UI):** mutable independent Wine prefix, selected components, registry, defaults, drive mappings, dependencies and user data.
 3. **Application entries:** identify an environment, executable, arguments and optional per-app overrides. An environment can host multiple applications.
 
 Each persisted format has a schema version, stable IDs, validation and migrations; preserve unknown forward-compatible fields in extension namespaces. Separate portable settings from host-specific data. Use environment-relative paths or explicit user-authorized external mappings; do not export arbitrary absolute host paths or personal files in shareable profiles.
 
-Resolve defaults → template → environment → application → explicit launch overrides. Record exact resolved component versions and checksums in a lock record, so catalog updates cannot silently change execution. Standard templates: application, gaming and custom. The first managed Wine launch binds a fresh prefix to an immutable runner ID (SHA-256 of the exact component key and artifact SHA-256), under the session lock. Never switch initialized prefixes across managed or system runners automatically. Explicit direct managed-runner switching records the selected version and updates the stopped prefix on next launch without a full snapshot. For optional migration and rollback, snapshot/migration and runtime services collaborate: the snapshot service owns the verified staged copy and recovery exchange, while the Linux runtime provider owns the bubblewrap-isolated Wine update/probe. Managed shortcuts resolve the current environment lock; direct launch requests cannot bypass it. The Linux adapter supports relocatable glibc pure WoW64 and multilib profiles with generic host readiness and version probes, not Android or arbitrary Proton/Steam-specific launch wrappers.
+Resolve defaults → template → environment → application → explicit launch overrides. Record exact resolved component versions and checksums in a lock record, so catalog updates cannot silently change execution. Standard templates: application, gaming and custom. A saved default runner is a preference for an unbound Bottle and is not a prefix binding. The first managed Wine launch binds a fresh prefix to an immutable runner ID (SHA-256 of the exact component key and artifact SHA-256), under the session lock. Never switch initialized prefixes across managed or system runners automatically. Explicit direct managed-runner switching records the selected version and updates the stopped prefix on next launch without a full snapshot. For optional migration and rollback, snapshot/migration and runtime services collaborate: the snapshot service owns the verified staged copy and recovery exchange, while the Linux runtime provider owns the bubblewrap-isolated Wine update/probe. All shortcuts in a managed Bottle resolve the current binding; direct launch requests cannot bypass it. System Wine discovery accepts only an executable Wine/wineserver pair from the same directory; discovery does not run the binaries. The Linux adapter supports relocatable glibc pure WoW64 and multilib profiles with generic host readiness and version probes, not Android or arbitrary Proton/Steam-specific launch wrappers.
 
 A component manifest contains ID, kind, provider, version, release channel, target OS/architecture, ABI/runtime family (e.g. Bionic/glibc/ARM64EC), dependencies/conflicts, capabilities, artifact source (HTTPS or explicit local-only), pinned size/SHA-256, license and source reference when available. Validate artifacts against a trusted catalog and extract into temporary storage before publishing atomically. Reject unsafe archive paths. Support trusted third-party manifests and explicit local/offline packages without arbitrary privileged scripts. Dependency installation is currently manual; a typed extension contract is reserved. Preserve previous versions until the user explicitly removes unused versions.
 
@@ -97,7 +97,7 @@ Capture Wine stdout/stderr, exit status and selectable WINEDEBUG categories. Tag
 
 ## 6. Snapshots, permissions and extensibility
 
-- Implemented on Linux: a stopped-prefix snapshot service shares the exact session lock inode, verifies a deterministic tree digest, and retains the pre-restore environment through a same-filesystem atomic directory exchange. Copy external symlinks only; reject mounted descendants, special files and unsupported metadata. This version uses complete local copies including prefix-local caches; automatic cache exclusions and content-addressed deduplication remain later work. Portable backup streams a verified archive and imports into a fresh environment, preserving source data and treating external symlinks as text. Explicit snapshot/environment deletion is guarded by prefix and component-use locks and transactional staging; no automatic snapshot or cleanup. Explicit managed-to-managed migration uses the same recovery exchange, a private staged-prefix mount at the production absolute path, read-only system/runner mounts, a private home/PID/network namespace and no fallback to a direct host Wine update.
+- Implemented on Linux: a stopped-prefix snapshot service shares the exact session lock inode, verifies a deterministic tree digest, and retains the pre-restore environment through a same-filesystem atomic directory exchange. Copy external symlinks only; reject mounted descendants, special files and unsupported metadata. The stored tree is complete, including prefix-local caches. Ordinary copies attempt reflink and fall back to a byte copy; explicit strict reflink mode refuses unsupported filesystems, and explicit incremental mode deduplicates verified unchanged internal snapshot files without sharing live prefix inodes. Restoring and deleting the base remain independent. Automatic cache exclusions and a global content-addressed store remain later work. Portable backup streams a verified archive and imports into a fresh environment, preserving source data and treating external symlinks as text. Host wrapper/hooks are stripped from only disposable archive/config copies. An alternate whole-library root opens in a separate manager; catalog and lease files must be independent owned regular files. Internal directories of a recognized Cellar library are not valid cross-library export destinations or external-prefix import sources. Explicit snapshot/environment deletion is guarded by prefix and component-use locks and transactional staging; no automatic snapshot or cleanup. Explicit managed-to-managed migration uses the same recovery exchange, a private staged-prefix mount at the production absolute path, read-only system/runner mounts, a private home/PID/network namespace and no fallback to a direct host Wine update.
 - Share portable profiles separately from full backups. Importing a manifest or profile does not authorize arbitrary host commands.
 - Wine prefixes are not themselves security sandboxes. Default to environment-private paths; allow only user-granted external paths and scoped devices/network where enforceable. Disclose unavailable isolation capabilities.
 - Apply schema migrations transactionally. Verify package checksums, licenses/source and archive contents.
@@ -105,7 +105,23 @@ Capture Wine stdout/stderr, exit status and selectable WINEDEBUG categories. Tag
 
 ## 7. Application layout
 
-Adaptive common Flutter UI: Library (application entries and launch), Environments (create/edit/clone/snapshots), Components (versions/install/tasks), Sessions and Processes (owned process management/logs), Settings (templates/repositories/permissions). Provide basic and advanced settings, with options enabled by reported capabilities and reasons for unsupported features. A running Windows program is displayed in its own native execution window, not inside the manager UI.
+Adaptive common Flutter UI: Library aggregates saved programs; Bottles
+lists independent prefixes and opens a scoped details page with programs,
+configuration, tools and maintenance. The details page groups operations
+in two columns on wide windows, one column on narrow windows, with a
+persistent back action. Components manages versions and installation tasks;
+Sessions tracks owned processes and logs; Settings contains host capabilities,
+language, desktop integration and alternate library roots. A running Windows
+program is displayed in its own native execution window, outside the manager.
+
+The UI consumes a typed CellarClient; it polls the core for task and session
+changes. A forced session refresh after a user action invalidates older
+in-flight polls, so a newly launched program's log selection cannot be
+cleared by a stale response. English message keys and independent JSON
+catalogs supply localization; user paths, arguments and logs remain literal.
+Language follows the system or a persisted explicit preference, outside the
+Wine library. An OFL-licensed CJK fallback subset supplies the interface
+glyphs without installing system fonts.
 
 ## 8. Implementation milestones
 
@@ -122,4 +138,4 @@ Use mock adapters for deterministic UI tests and the same contract tests on both
 
 ## 9. Deferred decisions
 
-The Linux bridge uses private process pipes and versioned JSON metadata at M0; event streams, production storage, component packaging details, Android runtime provider and compositor remain choices to validate through small proofs of concept. The public contracts should survive these decisions. macOS and an external plugin SDK are future extensions, not MVP blockers.
+The Linux bridge uses private process pipes and a same-user daemon with versioned JSON metadata; typed task polling, transactional component storage and portable backups are implemented. Event streams, wider distribution packaging, Android runtime provider and compositor remain choices to validate through small proofs of concept. The public contracts should survive these decisions. macOS and an external plugin SDK are future extensions, not MVP blockers.
