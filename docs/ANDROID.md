@@ -91,3 +91,46 @@ Primary upstream references:
   in the cloud environment (Gradle Kotlin DSL plugin 6.5.7 is available via
   the official repository but Gradle cannot resolve it here). No device
   installation, Android Wine execution, or GPU verification has been done.
+
+## Winlator source review and native runtime gate
+
+Reviewed the upstream [winlator-app 6179f85](https://github.com/brunodev85/winlator-app/tree/6179f856dc9b16f6c632e4d9ca2691180af0d181).
+Useful patterns:
+- [GuestProgramLauncherComponent](https://github.com/brunodev85/winlator-app/blob/6179f856dc9b16f6c632e4d9ca2691180af0d181/app/src/main/java/com/winlator/xenvironment/components/GuestProgramLauncherComponent.java)
+  uses a translator and a matched guest runtime with explicit environment
+  variables (guest HOME, library path, X server and shared-memory endpoint).
+- [XServerDisplayActivity](https://github.com/brunodev85/winlator-app/blob/6179f856dc9b16f6c632e4d9ca2691180af0d181/app/src/main/java/com/winlator/XServerDisplayActivity.java)
+  starts display/shared-memory/audio and optional graphics services before Wine.
+- [XEnvironment](https://github.com/brunodev85/winlator-app/blob/6179f856dc9b16f6c632e4d9ca2691180af0d181/app/src/main/java/com/winlator/xenvironment/XEnvironment.java)
+  manages lifecycle components separately. Cellar should scope these resources
+  to the Bottle/session and unwind in reverse order on partial startup failure,
+  not clear global temporary files or use a single static guest PID.
+
+The reference app's targetSdk is 28; its writable rootfs loader and reflective
+process PID handling are not a direct implementation for our targetSdk 36.
+Our launch plan must use literal argument vectors, a source-built native
+bootstrap installed via the package manager, private mutable guest data, and
+a verified compatible runner/translator, with no lowering targetSdk or relaxing
+platform security. No upstream code has been copied into this diagnostic.
+
+A small independent device probe APK now tests whether a package-installed
+ARM64 PIE child can start using Android's ordinary process API. It is built
+with NDK r28c, SDK 36, 16 KiB ELF and ZIP alignment, no permissions, target 36.
+It tests Unicode/space/empty arguments, explicit environment, child exit status,
+whether the child can open `/dev/ntsync`, and Vulkan loader visibility (not actual
+GPU rendering). No Wine executable is included. It is intentionally a different
+package from the Wine Cellar app; it does not modify the existing app or data.
+
+```sh
+export ANDROID_SDK_ROOT=/path/to/android-sdk
+export JAVA_HOME=/path/to/jdk
+scripts/build-android-runtime-probe.sh /path/to/new/runtime-probe.apk
+```
+
+Install on an ARM64 Android test phone, open "Wine Cellar Runtime Probe" and
+capture the output. A `CELLAR_NATIVE_CHILD=PASS` plus exit code 0 validates
+child startup and argument transport only. An NTSYNC open failure is informative,
+not a reason to alter permissions; choose the Wine runner's verified fallback.
+The probe APK's signature, target ABI, resource manifest and alignment have been
+checked. The same C test runs successfully on the Linux host. Android device
+execution is still pending; only infer capability from actual device output.
