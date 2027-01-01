@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Services are injected individually rather than branching on the host OS in core logic.
 //! Operational contracts expand when their first real vertical slice is implemented.
-use crate::{domain::*, launch::SessionPlan};
+use crate::{components::ComponentService, domain::*, launch::SessionPlan};
 use std::path::PathBuf;
 
 pub trait RuntimeService: Send + Sync {
@@ -106,6 +106,7 @@ pub trait CapabilityService: Send + Sync {
 
 pub struct Services {
     pub runtime: Box<dyn RuntimeService>,
+    pub components: Box<dyn ComponentService>,
     pub storage: Box<dyn StorageService>,
     pub display: Box<dyn DisplayService>,
     pub input: Box<dyn InputService>,

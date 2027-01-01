@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use crate::{contracts::Services, domain::*};
+use crate::{components::*, contracts::Services, domain::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -20,6 +20,16 @@ pub enum Action {
         template: Template,
     },
     ListRuntimes,
+    ListComponents,
+    RegisterComponent(Box<ComponentManifest>),
+    ImportComponent {
+        manifest_path: String,
+    },
+    InstallComponent(InstallRequest),
+    ListInstallTasks,
+    CancelInstall {
+        task_id: String,
+    },
     ListApplications,
     RegisterApplication {
         name: String,
@@ -121,7 +131,7 @@ impl Core {
     }
 
     pub fn active_sessions(&self) -> bool {
-        self.services.process.has_active()
+        self.services.process.has_active() || self.services.components.has_active()
     }
     fn launch(&self, request: LaunchRequest) -> Result<Value> {
         let prefix = self.services.storage.prefix(&request.environment_id)?;
@@ -165,6 +175,16 @@ impl Core {
                 })
             }
             Action::ListRuntimes => json!(self.services.runtime.discover()?),
+            Action::ListComponents => json!(self.services.components.catalog()?),
+            Action::RegisterComponent(manifest) => {
+                json!(self.services.components.register(*manifest)?)
+            }
+            Action::ImportComponent { manifest_path } => {
+                json!(self.services.components.import(&manifest_path)?)
+            }
+            Action::InstallComponent(request) => json!(self.services.components.install(request)?),
+            Action::ListInstallTasks => json!(self.services.components.tasks()?),
+            Action::CancelInstall { task_id } => json!(self.services.components.cancel(&task_id)?),
             Action::StartSession(request) => self.launch(request)?,
             Action::ListApplications => json!(self.services.storage.applications()?),
             Action::RegisterApplication { name, launch } => {

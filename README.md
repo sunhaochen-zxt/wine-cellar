@@ -4,7 +4,7 @@ An open-source, cross-platform Wine environment manager for Android and Linux, b
 
 > Wine Cellar 是一个面向 Android 和 Linux 的跨平台 Wine 环境管理器。核心理念是像 Bottles 一样管理相互独立的 Windows 应用环境，而不是只做游戏启动器。
 
-**Status: M1 Linux development preview.** Linux supports private Wine prefixes, saved application shortcuts, launching EXEs, prefix-scoped sessions, local reconnect, bounded logs, Linux host command metrics and optional Windows process enumeration and identity-checked termination. Android and managed runtimes are not implemented. Wine compatibility depends on the installed runtime and display; see [validation](docs/DEVELOPMENT.md). No releases are available.
+**Status: M1 Linux development preview.** Linux supports private Wine prefixes, saved application shortcuts, launching EXEs, prefix-scoped sessions, local reconnect, bounded logs, Linux host command metrics and optional Windows process enumeration and identity-checked termination. The first component catalog supports verified version staging via HTTPS or local archives; managed runtime selection and prefix activation, and Android support, remain in progress. Wine compatibility depends on the installed runtime and display; see [validation](docs/DEVELOPMENT.md). No releases are available.
 
 ## Goals
 
@@ -37,7 +37,8 @@ Existing open-source projects (Wine, Box64, DXVK, VKD3D-Proton and others) may b
 - [x] Saved application shortcuts, prefix-local Windows process probe, owned Linux command metrics and manager reconnect
 - [ ] Broader Linux runtime compatibility matrix, persistent history across daemon crash, component installation and additional per-app settings
 - [ ] Android backend: runtime packaging, display, input and audio integration
-- [ ] Runner/component downloads with verified checksums
+- [x] Versioned component catalog, HTTPS/offline downloads, SHA-256 verification, bounded safe extraction and cancellable installation tasks
+- [ ] Managed runner selection and transactional per-prefix component activation/rollback
 - [ ] Dependency management, export/import and snapshots
 - [ ] Automated tests and device compatibility documentation
 
@@ -45,7 +46,7 @@ Existing open-source projects (Wine, Box64, DXVK, VKD3D-Proton and others) may b
 
 Install Flutter 3.50.4 / Dart 3.14.4, Rust 1.101.0 (minimum core Rust 1.89),
 and the usual Flutter Linux build dependencies: clang, cmake, ninja-build,
-pkg-config, libgtk-3-dev and liblzma-dev. Install MinGW-w64 (e.g. gcc-mingw-w64-x86-64-posix on Debian/Ubuntu) to build the optional Windows process probe for x86-64 Wine. No root is needed to run the manager.
+pkg-config, libgtk-3-dev and liblzma-dev, plus curl for Linux HTTPS component downloads. Install MinGW-w64 (e.g. gcc-mingw-w64-x86-64-posix on Debian/Ubuntu) to build the optional Windows process probe for x86-64 Wine. No root is needed to run the manager.
 
 ```sh
 cd app
@@ -63,8 +64,7 @@ Install a supported system Wine distribution including its matching wineserver.
 From Environments, create a profile, choose **Run EXE**, enter an absolute path
 to a trusted executable and select the runtime/display. Arguments are provided
 one per line (no shell expansion). The first launch initializes the prefix.
-Auto display prefers native Wayland when detected; explicit X11 is available
-for compatibility. The Sessions screen lists owned Linux command PIDs and their cumulative CPU time/working set, exit status and logs. With the optional probe it also lists Windows PIDs within the selected prefix and allows explicit identity-checked termination of non-protected processes. The Windows app opens its own native window. Use **Save shortcut** to register a reusable launch entry without running it; deleting the entry never deletes the EXE or prefix.
+Auto display prefers native Wayland when detected; explicit X11 is available for compatibility. Native Wine Wayland window creation was verified locally with Weston headless/Pixman and no X11/XWayland; GPU acceleration remains unverified. The Sessions screen lists owned Linux command PIDs and their cumulative CPU time/working set, exit status and logs. With the optional probe it also lists Windows PIDs within the selected prefix and allows explicit identity-checked termination of non-protected processes. The Windows app opens its own native window. Use **Save shortcut** to register a reusable launch entry without running it; deleting the entry never deletes the EXE or prefix.
 
 **Isolation and lifecycle:** a Wine prefix is not a security sandbox. Run
 trusted applications only. The manager allows one active session per prefix
@@ -73,3 +73,19 @@ and uses Wine's prefix-scoped shutdown or explicit force stop. Closing the manag
 ## License
 
 Wine Cellar is licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE).
+
+
+### Component catalog
+
+The Components page includes a reviewed, pinned DXVK 3.1 manifest from the
+official upstream release, and allows importing a trusted local JSON manifest.
+Click Download or Install local archive to explicitly begin a background
+install. Downloads use the Linux curl provider over HTTPS with normal
+certificate verification; the Rust core checks the declared size and
+SHA-256 before extracting tar, tar.gz or tar.xz to an immutable version
+directory. Installation stages components only; it does not execute an
+archive's contents, overwrite Wine prefix DLLs, or enable DXVK automatically.
+See [the protocol](docs/PROTOCOL.md) for limits and [validation](docs/DEVELOPMENT.md).
+
+DXVK is independently licensed under [Zlib](https://github.com/doitsujin/dxvk/blob/v3.1/LICENSE).
+The catalog contains upstream release metadata, not a redistributed runtime.

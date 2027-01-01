@@ -240,6 +240,38 @@ class StdioCellarClient implements CellarClient {
   }
 
   @override
+  Future<List<ComponentEntry>> listComponents() async =>
+      (await _call('list_components') as List)
+          .map((e) => ComponentEntry.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false);
+  @override
+  Future<void> importComponent(String manifestPath) async {
+    await _call('import_component', {'manifest_path': manifestPath});
+  }
+
+  @override
+  Future<ComponentTask> installComponent(
+    ComponentKey key, {
+    String? localArchive,
+  }) async => ComponentTask.fromJson(
+    await _call('install_component', {
+      'key': key.toJson(),
+      'local_archive': localArchive,
+    }) as Map<String, dynamic>,
+  );
+  @override
+  Future<List<ComponentTask>> listInstallTasks() async =>
+      (await _call('list_install_tasks') as List)
+          .map((e) => ComponentTask.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false);
+  @override
+  Future<ComponentTask> cancelInstall(String taskId) async =>
+      ComponentTask.fromJson(
+        await _call('cancel_install', {'task_id': taskId})
+            as Map<String, dynamic>,
+      );
+
+  @override
   Future<void> close() async {
     _closed = true;
     // EOF detaches this bridge. The private manager remains available for

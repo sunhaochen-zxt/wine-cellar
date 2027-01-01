@@ -1,0 +1,1172 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Verified, immutable component staging. No downloaded program is executed,
+//! no prefix DLLs are overwritten, and no component is auto-activated.
+use crate::{
+    components::*,
+    domain::{CellarError, Result},
+};
+use flate2::read::GzDecoder;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    fs::{self, File, OpenOptions, Permissions},
+    io::{Read, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink},
+    path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use tempfile::Builder;
+use url::{Host, Url};
+use xz2::read::XzDecoder;
+
+const MAX_ARCHIVE: u64 = 1024 * 1024 * 1024;
+const MAX_UNPACKED: u64 = 3 * 1024 * 1024 * 1024;
+const MAX_ENTRIES: usize = 65_536;
+const MAX_CATALOG: usize = 8 * 1024 * 1024;
+
+fn error(code: &str, msg: impl Into<String>) -> CellarError {
+    CellarError::new(code, msg)
+}
+fn token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 80
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+fn metadata_string(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 200 && !s.chars().any(char::is_control)
+}
+fn https(value: &str) -> Result<Url> {
+    if value.len() > 4096 {
+        return Err(error("invalid_url", "URL exceeds length limit"));
+    }
+    let url = Url::parse(value).map_err(|e| error("invalid_url", e.to_string()))?;
+    let Host::Domain(domain) = url
+        .host()
+        .ok_or_else(|| error("invalid_url", "URL requires a public DNS hostname"))?
+    else {
+        return Err(error(
+            "invalid_url",
+            "IP literal URLs are not allowed in catalogs",
+        ));
+    };
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || !domain.contains('.')
+        || domain == "localhost"
+        || domain.ends_with(".localhost")
+        || domain.ends_with(".local")
+        || domain.ends_with(".internal")
+    {
+        return Err(error(
+            "invalid_url",
+            "Use a public HTTPS URL without embedded credentials or fragment",
+        ));
+    }
+    Ok(url)
+}
+fn key_check(key: &ComponentKey) -> Result<()> {
+    if [&key.id, &key.version, &key.os, &key.arch, &key.abi]
+        .into_iter()
+        .all(|s| token(s))
+    {
+        Ok(())
+    } else {
+        Err(error(
+            "invalid_component_key",
+            "Component key contains an invalid identifier",
+        ))
+    }
+}
+fn compatible(key: &ComponentKey) -> bool {
+    key.os == std::env::consts::OS && (key.arch == std::env::consts::ARCH || key.arch == "any")
+}
+fn validate(mut manifest: ComponentManifest) -> Result<ComponentManifest> {
+    if manifest.schema_version != 1 {
+        return Err(error(
+            "unsupported_manifest",
+            "Only component schema version 1 is supported",
+        ));
+    }
+    key_check(&manifest.key)?;
+    if ![&manifest.name, &manifest.provider, &manifest.license]
+        .into_iter()
+        .all(|s| metadata_string(s))
+        || manifest.capabilities.len() > 64
+        || !manifest.capabilities.iter().all(|s| token(s))
+    {
+        return Err(error(
+            "invalid_manifest",
+            "Missing or invalid descriptive metadata",
+        ));
+    }
+    https(&manifest.source_url)?;
+    https(&manifest.artifact.url)?;
+    let digest = &mut manifest.artifact.sha256;
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(error(
+            "invalid_manifest",
+            "A complete SHA-256 digest is required",
+        ));
+    }
+    digest.make_ascii_lowercase();
+    if manifest
+        .artifact
+        .size_bytes
+        .is_some_and(|n| n == 0 || n > MAX_ARCHIVE)
+    {
+        return Err(error(
+            "invalid_manifest",
+            "Artifact size is zero or exceeds the 1 GiB limit",
+        ));
+    }
+    if manifest.dependencies.len() > 64 || manifest.conflicts.len() > 64 {
+        return Err(error(
+            "invalid_manifest",
+            "Too many dependencies or conflicts",
+        ));
+    }
+    for relation in manifest.dependencies.iter().chain(&manifest.conflicts) {
+        key_check(relation)?;
+        if relation == &manifest.key {
+            return Err(error(
+                "invalid_manifest",
+                "Component cannot depend on or conflict with itself",
+            ));
+        }
+    }
+    if manifest
+        .dependencies
+        .iter()
+        .any(|d| manifest.conflicts.contains(d))
+    {
+        return Err(error(
+            "invalid_manifest",
+            "A dependency also appears in conflicts",
+        ));
+    }
+    Ok(manifest)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Catalog {
+    schema_version: u32,
+    manifests: Vec<ComponentManifest>,
+}
+fn builtin_catalog() -> Result<Vec<ComponentManifest>> {
+    // Reviewed official release metadata only; no executable is embedded and
+    // no network access occurs when the catalog is opened.
+    let manifest = serde_json::from_str(include_str!("../../catalog/dxvk-3.1-linux-x86_64.json"))?;
+    Ok(vec![validate(manifest)?])
+}
+struct Store {
+    data: PathBuf,
+    downloader: Box<dyn ArtifactDownloader>,
+}
+fn plain_dir(path: &Path) -> Result<()> {
+    match fs::create_dir(path) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+        Err(e) => return Err(e.into()),
+    }
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(error(
+            "unsafe_store",
+            "Non-directory or symlink in component storage",
+        ));
+    }
+    Ok(())
+}
+impl Store {
+    fn root(&self) -> Result<PathBuf> {
+        fs::create_dir_all(&self.data)?;
+        let root = self.data.canonicalize()?.join("components");
+        plain_dir(&root)?;
+        Ok(root)
+    }
+    fn lock(root: &Path) -> Result<File> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .mode(0o600)
+            .open(root.join(".store.lock"))?;
+        if !file.metadata()?.is_file() {
+            return Err(error("unsafe_store", "Unsafe component lock"));
+        }
+        file.lock()?;
+        Ok(file)
+    }
+    fn load(root: &Path) -> Result<Catalog> {
+        let mut file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(root.join("catalog.json"))
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Catalog {
+                    schema_version: 1,
+                    manifests: builtin_catalog()?,
+                });
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if !file.metadata()?.is_file() {
+            return Err(error("unsafe_store", "Catalog is not a regular file"));
+        }
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(MAX_CATALOG as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_CATALOG {
+            return Err(error("invalid_catalog", "Catalog too large"));
+        }
+        let mut catalog: Catalog = serde_json::from_slice(&bytes)?;
+        if catalog.schema_version != 1 {
+            return Err(error(
+                "unsupported_catalog",
+                "Unsupported component catalog version",
+            ));
+        }
+        // Validate stored keys before ever using them as filesystem paths.
+        for entry in &catalog.manifests {
+            validate(entry.clone())?;
+        }
+        for builtin in builtin_catalog()? {
+            if !catalog.manifests.iter().any(|m| m.key == builtin.key) {
+                catalog.manifests.push(builtin);
+            }
+        }
+        Ok(catalog)
+    }
+    fn save(root: &Path, catalog: &Catalog) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(catalog)?;
+        if bytes.len() > MAX_CATALOG {
+            return Err(error(
+                "catalog_limit",
+                "Component catalog size limit reached",
+            ));
+        }
+        let mut temp = Builder::new().prefix(".catalog-").tempfile_in(root)?;
+        temp.write_all(&bytes)?;
+        temp.as_file().sync_all()?;
+        temp.persist(root.join("catalog.json"))
+            .map_err(|e| error("catalog_write_failed", e.to_string()))?;
+        File::open(root)?.sync_all()?;
+        Ok(())
+    }
+    fn installed(root: &Path, manifest: &ComponentManifest) -> Result<Option<InstalledComponent>> {
+        let mut path = root.to_path_buf();
+        for part in [
+            "store",
+            &manifest.key.id,
+            &manifest.key.version,
+            &manifest.key.os,
+            &manifest.key.arch,
+            &manifest.key.abi,
+        ] {
+            path.push(part);
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e.into()),
+            };
+            if !meta.is_dir() || meta.file_type().is_symlink() {
+                return Err(error(
+                    "corrupt_install",
+                    "Component installation path contains a non-directory or symlink",
+                ));
+            }
+        }
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path.join("manifest.json"))?;
+        if !file.metadata()?.is_file() {
+            return Err(error(
+                "corrupt_install",
+                "Installed manifest is not a regular file",
+            ));
+        }
+        let mut bytes = Vec::new();
+        (&mut file).take(256 * 1024 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > 256 * 1024 {
+            return Err(error(
+                "corrupt_install",
+                "Installed manifest exceeds size limit",
+            ));
+        }
+        let actual: ComponentManifest = serde_json::from_slice(&bytes)?;
+        let payload = fs::symlink_metadata(path.join("payload"))?;
+        if actual != *manifest || !payload.is_dir() || payload.file_type().is_symlink() {
+            return Err(error(
+                "corrupt_install",
+                "Installed component metadata differs from catalog; no automatic replacement",
+            ));
+        }
+        Ok(Some(InstalledComponent {
+            manifest: manifest.clone(),
+            payload_path: path.join("payload").to_string_lossy().into_owned(),
+        }))
+    }
+    fn register(&self, manifest: ComponentManifest) -> Result<ComponentManifest> {
+        let manifest = validate(manifest)?;
+        let root = self.root()?;
+        let _guard = Self::lock(&root)?;
+        let mut catalog = Self::load(&root)?;
+        if let Some(existing) = catalog.manifests.iter().find(|m| m.key == manifest.key) {
+            if existing == &manifest {
+                return Ok(manifest);
+            }
+            return Err(error(
+                "immutable_version",
+                "This component version already has a different manifest",
+            ));
+        }
+        catalog.manifests.push(manifest.clone());
+        Self::save(&root, &catalog)?;
+        Ok(manifest)
+    }
+    fn entries(&self) -> Result<Vec<ComponentEntry>> {
+        let root = self.root()?;
+        let _guard = Self::lock(&root)?;
+        let catalog = Self::load(&root)?;
+        catalog
+            .manifests
+            .into_iter()
+            .map(|m| {
+                Ok(ComponentEntry {
+                    host_compatible: compatible(&m.key),
+                    installed: Self::installed(&root, &m)?.is_some(),
+                    manifest: m,
+                })
+            })
+            .collect()
+    }
+    fn relations(root: &Path, catalog: &Catalog, manifest: &ComponentManifest) -> Result<()> {
+        for dep in &manifest.dependencies {
+            let entry = catalog
+                .manifests
+                .iter()
+                .find(|m| &m.key == dep)
+                .ok_or_else(|| {
+                    error(
+                        "dependency_missing",
+                        format!("Register dependency {} {}", dep.id, dep.version),
+                    )
+                })?;
+            if Self::installed(root, entry)?.is_none() {
+                return Err(error(
+                    "dependency_missing",
+                    format!("Install dependency {} {}", dep.id, dep.version),
+                ));
+            }
+        }
+        for other in &catalog.manifests {
+            if (manifest.conflicts.contains(&other.key) || other.conflicts.contains(&manifest.key))
+                && Self::installed(root, other)?.is_some()
+            {
+                return Err(error(
+                    "component_conflict",
+                    format!(
+                        "Conflicts with installed {} {}",
+                        other.key.id, other.key.version
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+    fn manifest_for(&self, key: &ComponentKey) -> Result<ComponentManifest> {
+        key_check(key)?;
+        if !compatible(key) {
+            return Err(error(
+                "incompatible_component",
+                "Component target does not match this host",
+            ));
+        }
+        let root = self.root()?;
+        let _guard = Self::lock(&root)?;
+        let catalog = Self::load(&root)?;
+        let manifest = catalog
+            .manifests
+            .iter()
+            .find(|m| &m.key == key)
+            .ok_or_else(|| {
+                error(
+                    "component_not_found",
+                    "Register the component manifest first",
+                )
+            })?;
+        Self::relations(&root, &catalog, manifest)?;
+        Ok(manifest.clone())
+    }
+    fn perform(
+        &self,
+        manifest: &ComponentManifest,
+        local: Option<PathBuf>,
+        task: &SharedTask,
+    ) -> Result<InstalledComponent> {
+        let root = self.root()?;
+        {
+            let _guard = Self::lock(&root)?;
+            if let Some(installed) = Self::installed(&root, manifest)? {
+                return Ok(installed);
+            }
+        }
+        task.check()?;
+        let stage = Builder::new().prefix(".install-").tempdir_in(&root)?;
+        let archive = stage.path().join("artifact");
+        let max_size = manifest.artifact.size_bytes.unwrap_or(MAX_ARCHIVE);
+        let mut buffer = [0u8; 64 * 1024];
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&archive)?;
+        if let Some(path) = local {
+            task.phase("copying");
+            let mut source = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)?;
+            if !source.metadata()?.is_file() {
+                return Err(error(
+                    "invalid_archive",
+                    "Local archive is not a regular file",
+                ));
+            }
+            let mut count = 0u64;
+            loop {
+                task.check()?;
+                let n = source.read(&mut buffer)?;
+                if n == 0 {
+                    break;
+                }
+                count += n as u64;
+                if count > max_size {
+                    return Err(error(
+                        "archive_limit",
+                        "Artifact exceeds declared or maximum size",
+                    ));
+                }
+                output.write_all(&buffer[..n])?;
+                task.progress(count);
+            }
+            output.sync_all()?;
+            drop(output);
+        } else {
+            drop(output);
+            task.phase("downloading");
+            self.downloader
+                .fetch(&manifest.artifact.url, &archive, max_size, task)?;
+            File::open(&archive)?.sync_all()?;
+        }
+        task.check()?;
+        task.phase("verifying");
+        let mut reader = File::open(&archive)?;
+        let mut hash = Sha256::new();
+        let mut count = 0u64;
+        loop {
+            task.check()?;
+            let n = reader.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            count += n as u64;
+            if count > max_size {
+                return Err(error(
+                    "archive_limit",
+                    "Artifact exceeds declared or maximum size",
+                ));
+            }
+            hash.update(&buffer[..n]);
+        }
+        if count == 0
+            || manifest
+                .artifact
+                .size_bytes
+                .is_some_and(|size| count != size)
+        {
+            return Err(error(
+                "size_mismatch",
+                "Artifact size does not match manifest",
+            ));
+        }
+        if format!("{:x}", hash.finalize()) != manifest.artifact.sha256 {
+            return Err(error(
+                "checksum_mismatch",
+                "Artifact SHA-256 does not match manifest",
+            ));
+        }
+        task.check()?;
+        let result = stage.path().join("result");
+        let payload = result.join("payload");
+        fs::create_dir(&result)?;
+        fs::create_dir(&payload)?;
+        task.phase("extracting");
+        extract(
+            File::open(archive)?,
+            manifest.artifact.format,
+            &payload,
+            task,
+        )?;
+        let path = result.join("manifest.json");
+        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        serde_json::to_writer_pretty(&mut file, manifest)?;
+        file.sync_all()?;
+        File::open(&result)?.sync_all()?;
+        // Only publish a complete, verified extraction. No operation follows
+        // an archive-created symlink while extracting any file.
+        let _guard = Self::lock(&root)?;
+        let catalog = Self::load(&root)?;
+        Self::relations(&root, &catalog, manifest)?;
+        if let Some(installed) = Self::installed(&root, manifest)? {
+            return Ok(installed);
+        }
+        let mut destination = root.clone();
+        for part in [
+            "store",
+            &manifest.key.id,
+            &manifest.key.version,
+            &manifest.key.os,
+            &manifest.key.arch,
+        ] {
+            destination.push(part);
+            plain_dir(&destination)?;
+        }
+        destination.push(&manifest.key.abi);
+        // The task mutex serializes cancellation against the irreversible
+        // publish step. Once renamed the task has succeeded, not cancelled.
+        let mut state = task.state.lock().unwrap();
+        task.check()?;
+        state.phase = "publishing".into();
+        if fs::symlink_metadata(&destination).is_ok() {
+            return Err(error(
+                "immutable_version",
+                "Component destination already exists",
+            ));
+        }
+        fs::rename(&result, &destination)?;
+        File::open(destination.parent().unwrap())?.sync_all()?;
+        let installed = InstalledComponent {
+            manifest: manifest.clone(),
+            payload_path: destination.join("payload").to_string_lossy().into_owned(),
+        };
+        state.status = TaskStatus::Succeeded;
+        state.phase = "complete".into();
+        state.installed = Some(installed.clone());
+        Ok(installed)
+    }
+}
+
+trait ArtifactDownloader: Send + Sync {
+    fn fetch(&self, url: &str, destination: &Path, max_size: u64, task: &SharedTask) -> Result<()>;
+}
+struct LinuxCurl;
+impl ArtifactDownloader for LinuxCurl {
+    fn fetch(
+        &self,
+        value: &str,
+        destination: &Path,
+        max_size: u64,
+        task: &SharedTask,
+    ) -> Result<()> {
+        let mut url = https(value)?;
+        let deadline = Instant::now() + Duration::from_secs(300);
+        for _ in 0..=5 {
+            task.check()?;
+            let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
+            if remaining == 0 {
+                return Err(error("download_timeout", "Component download timed out"));
+            }
+            // curl is a replaceable Linux transfer provider. Disable user
+            // configuration and automatic redirection. Validate each redirect
+            // ourselves; TLS certificate verification is never disabled.
+            let mut child = Command::new("curl")
+                .args([
+                    "--disable",
+                    "--silent",
+                    "--show-error",
+                    "--fail",
+                    "--proto",
+                    "=https",
+                    "--proto-redir",
+                    "=https",
+                    "--connect-timeout",
+                    "20",
+                    "--max-time",
+                    &remaining.to_string(),
+                    "--max-filesize",
+                    &max_size.to_string(),
+                    "--header",
+                    "Accept-Encoding: identity",
+                    "--write-out",
+                    "%{http_code}\n%{redirect_url}",
+                    "--output",
+                ])
+                .arg(destination)
+                .args(["--url", url.as_str()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| {
+                    error(
+                        "download_unavailable",
+                        format!("Linux curl transfer provider: {e}"),
+                    )
+                })?;
+            loop {
+                if let Err(e) = task.check() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(e);
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error("download_timeout", "Component download timed out"));
+                }
+                if let Ok(meta) = fs::metadata(destination) {
+                    if meta.len() > max_size {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(error(
+                            "archive_limit",
+                            "Downloaded artifact exceeds size limit",
+                        ));
+                    }
+                    task.progress(meta.len());
+                }
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) => thread::sleep(Duration::from_millis(100)),
+                    Err(e) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(e.into());
+                    }
+                }
+            }
+            let output = child.wait_with_output()?;
+            if !output.status.success() {
+                return Err(error(
+                    if output.status.code() == Some(63) {
+                        "archive_limit"
+                    } else {
+                        "download_failed"
+                    },
+                    format!("HTTPS transfer failed: {}", output.status),
+                ));
+            }
+            if output.stdout.len() > 8192 {
+                return Err(error("invalid_url", "Redirect response too long"));
+            }
+            let response = std::str::from_utf8(&output.stdout)
+                .map_err(|_| error("download_failed", "Invalid transfer response"))?;
+            let (status, redirect) = response
+                .split_once('\n')
+                .ok_or_else(|| error("download_failed", "Invalid HTTPS response"))?;
+            let code = status
+                .parse::<u16>()
+                .map_err(|_| error("download_failed", "Invalid HTTPS status"))?;
+            match code {
+                200..=299 => {
+                    task.progress(fs::metadata(destination)?.len());
+                    return Ok(());
+                }
+                301 | 302 | 303 | 307 | 308 => {
+                    let next = url
+                        .join(redirect)
+                        .map_err(|e| error("invalid_url", e.to_string()))?;
+                    url = https(next.as_str())?;
+                }
+                _ => return Err(error("download_failed", format!("HTTPS response {code}"))),
+            }
+        }
+        Err(error("download_failed", "Too many HTTPS redirects"))
+    }
+}
+
+fn relative(path: &Path) -> Result<PathBuf> {
+    let raw = path
+        .to_str()
+        .ok_or_else(|| error("unsafe_archive", "Archive path must be UTF-8"))?;
+    if raw.len() > 4096 || raw.contains('\\') || raw.contains(':') || raw.contains('\0') {
+        return Err(error("unsafe_archive", "Invalid archive path"));
+    }
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(p) => out.push(p),
+            Component::CurDir => (),
+            _ => {
+                return Err(error(
+                    "unsafe_archive",
+                    "Absolute path or traversal is not permitted",
+                ));
+            }
+        }
+    }
+    if out.components().count() > 48 {
+        return Err(error(
+            "unsafe_archive",
+            "Archive path nesting exceeds limit",
+        ));
+    }
+    Ok(out)
+}
+fn safe_link(link: &Path, target: &Path) -> Result<()> {
+    let raw = target
+        .to_str()
+        .ok_or_else(|| error("unsafe_archive", "Symlink must be UTF-8"))?;
+    if raw.len() > 4096
+        || raw.is_empty()
+        || raw.contains('\\')
+        || raw.contains(':')
+        || raw.contains('\0')
+    {
+        return Err(error("unsafe_archive", "Invalid symbolic-link target"));
+    }
+    let mut normalized = link.parent().unwrap_or(Path::new("")).to_path_buf();
+    for part in target.components() {
+        match part {
+            Component::Normal(p) => normalized.push(p),
+            Component::CurDir => (),
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    return Err(error("unsafe_archive", "Symbolic link escapes payload"));
+                }
+            }
+            _ => {
+                return Err(error(
+                    "unsafe_archive",
+                    "Absolute symbolic link is not permitted",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+struct BoundedRead {
+    inner: Box<dyn Read>,
+    remaining: u64,
+}
+impl Read for BoundedRead {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            return Err(std::io::Error::other(
+                "Decompressed archive size limit reached",
+            ));
+        }
+        let limit = buf.len().min(self.remaining as usize);
+        let n = self.inner.read(&mut buf[..limit])?;
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+}
+fn ensure_payload_dirs(
+    payload: &Path,
+    relative: &Path,
+    dirs: &mut HashSet<PathBuf>,
+    file_count: usize,
+) -> Result<()> {
+    let mut rel = PathBuf::new();
+    for component in relative.components() {
+        rel.push(component.as_os_str());
+        if dirs.insert(rel.clone()) {
+            if dirs.len() + file_count > MAX_ENTRIES {
+                return Err(error("archive_limit", "Too many payload objects"));
+            }
+            plain_dir(&payload.join(&rel))?;
+        }
+    }
+    Ok(())
+}
+fn extract(file: File, format: ArchiveFormat, payload: &Path, task: &SharedTask) -> Result<()> {
+    let read: Box<dyn Read> = match format {
+        ArchiveFormat::Tar => Box::new(file),
+        ArchiveFormat::TarGz => Box::new(GzDecoder::new(file)),
+        ArchiveFormat::TarXz => Box::new(XzDecoder::new_stream(
+            file,
+            xz2::stream::Stream::new_stream_decoder(128 * 1024 * 1024, 0)
+                .map_err(|e| error("invalid_archive", e.to_string()))?,
+        )),
+    };
+    let mut archive = tar::Archive::new(BoundedRead {
+        inner: read,
+        remaining: MAX_UNPACKED + (MAX_ENTRIES as u64) * 1024 + 1024,
+    });
+    let mut total = 0u64;
+    let mut count = 0usize;
+    let mut links = Vec::<(PathBuf, PathBuf, bool)>::new();
+    let mut seen = HashSet::new();
+    let mut directories = HashSet::new();
+    // Raw iteration avoids unbounded allocation of GNU longname/PAX data.
+    // Extended metadata is deliberately rejected by this first format profile.
+    for item in archive.entries()?.raw(true) {
+        task.check()?;
+        let mut entry = item?;
+        count += 1;
+        if count > MAX_ENTRIES {
+            return Err(error("archive_limit", "Too many archive entries"));
+        }
+        let rel = relative(&entry.path()?)?;
+        let kind = entry.header().entry_type();
+        if rel.as_os_str().is_empty() {
+            if kind.is_dir() {
+                continue;
+            } else {
+                return Err(error("unsafe_archive", "Empty archive path"));
+            }
+        }
+        let dest = payload.join(&rel);
+        if kind.is_dir() {
+            if entry.size() != 0 {
+                return Err(error("invalid_archive", "Directory has a data payload"));
+            }
+            ensure_payload_dirs(payload, &rel, &mut directories, seen.len())?;
+            continue;
+        }
+        if !seen.insert(rel.clone()) {
+            return Err(error("unsafe_archive", "Duplicate archive file or link"));
+        }
+        ensure_payload_dirs(payload, rel.parent().unwrap(), &mut directories, seen.len())?;
+        if seen.len() + directories.len() > MAX_ENTRIES {
+            return Err(error("archive_limit", "Too many payload objects"));
+        }
+        if kind.is_file() {
+            let size = entry.size();
+            total = total
+                .checked_add(size)
+                .ok_or_else(|| error("archive_limit", "Unpacked size overflow"))?;
+            if total > MAX_UNPACKED || size > MAX_ARCHIVE {
+                return Err(error("archive_limit", "Unpacked size exceeds limits"));
+            }
+            let mode = if entry.header().mode()? & 0o111 != 0 {
+                0o755
+            } else {
+                0o644
+            };
+            let mut out = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(mode)
+                .open(&dest)?;
+            out.set_permissions(Permissions::from_mode(mode))?;
+            let mut remaining = size;
+            let mut buf = [0u8; 64 * 1024];
+            while remaining > 0 {
+                task.check()?;
+                let n = entry.read(&mut buf)?;
+                if n == 0 || n as u64 > remaining {
+                    return Err(error(
+                        "invalid_archive",
+                        "Truncated or invalid archive member",
+                    ));
+                }
+                out.write_all(&buf[..n])?;
+                remaining -= n as u64;
+            }
+            out.sync_all()?;
+        } else if kind.is_symlink() || kind.is_hard_link() {
+            if entry.size() != 0 {
+                return Err(error("invalid_archive", "Link has a data payload"));
+            }
+            let target = entry
+                .link_name()?
+                .ok_or_else(|| error("unsafe_archive", "Missing link target"))?
+                .into_owned();
+            if kind.is_symlink() {
+                safe_link(&rel, &target)?;
+            } else {
+                relative(&target)?;
+            }
+            links.push((rel, target, kind.is_symlink()));
+        } else {
+            return Err(error(
+                "unsafe_archive",
+                "Special archive entry types are not permitted",
+            ));
+        }
+    }
+    if seen.is_empty() {
+        return Err(error(
+            "invalid_archive",
+            "Archive contains no payload files",
+        ));
+    }
+    for (path, target, is_symlink) in &links {
+        task.check()?;
+        if *is_symlink {
+            continue;
+        }
+        let source = payload.join(relative(target)?);
+        let meta = fs::symlink_metadata(&source)?;
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return Err(error(
+                "unsafe_archive",
+                "Hardlink target must be a regular payload file",
+            ));
+        }
+        fs::hard_link(source, payload.join(path))?;
+    }
+    for (path, target, is_symlink) in &links {
+        task.check()?;
+        if *is_symlink {
+            symlink(target, payload.join(path))?;
+        }
+    }
+    let canonical = payload.canonicalize()?;
+    for (path, _, is_symlink) in &links {
+        if *is_symlink {
+            let resolved = payload
+                .join(path)
+                .canonicalize()
+                .map_err(|_| error("unsafe_archive", "Dangling or cyclic symbolic link"))?;
+            if !resolved.starts_with(&canonical) {
+                return Err(error("unsafe_archive", "Symbolic link escaped the payload"));
+            }
+        }
+    }
+    let mut dirs = vec![payload.to_path_buf()];
+    let mut index = 0;
+    while index < dirs.len() {
+        for entry in fs::read_dir(&dirs[index])? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                dirs.push(entry.path());
+            }
+        }
+        index += 1;
+    }
+    for dir in dirs.iter().rev() {
+        File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
+struct SharedTask {
+    state: Mutex<InstallTask>,
+    cancel: AtomicBool,
+}
+impl SharedTask {
+    fn check(&self) -> Result<()> {
+        if self.cancel.load(Ordering::Acquire) {
+            Err(error("cancelled", "Installation cancelled"))
+        } else {
+            Ok(())
+        }
+    }
+    fn phase(&self, phase: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.status = TaskStatus::Running;
+        state.phase = phase.into();
+    }
+    fn progress(&self, bytes: u64) {
+        self.state.lock().unwrap().bytes_processed = bytes;
+    }
+    fn finish(&self, result: Result<InstalledComponent>) {
+        let mut state = self.state.lock().unwrap();
+        if state.status == TaskStatus::Succeeded {
+            return;
+        }
+        match result {
+            Ok(installed) => {
+                state.status = TaskStatus::Succeeded;
+                state.phase = "complete".into();
+                state.installed = Some(installed);
+            }
+            Err(e) => {
+                state.status = if e.code == "cancelled" || self.cancel.load(Ordering::Acquire) {
+                    TaskStatus::Cancelled
+                } else {
+                    TaskStatus::Failed
+                };
+                state.phase = if state.status == TaskStatus::Cancelled {
+                    "cancelled"
+                } else {
+                    "failed"
+                }
+                .into();
+                state.error = Some(e);
+            }
+        }
+    }
+}
+struct Entry {
+    task: Arc<SharedTask>,
+    worker: JoinHandle<()>,
+}
+pub struct ComponentManager {
+    store: Arc<Store>,
+    tasks: Mutex<Vec<Entry>>,
+    next: AtomicU64,
+}
+impl ComponentManager {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            store: Arc::new(Store {
+                data: root,
+                downloader: Box::new(LinuxCurl),
+            }),
+            tasks: Mutex::new(vec![]),
+            next: AtomicU64::new(0),
+        }
+    }
+}
+impl ComponentService for ComponentManager {
+    fn catalog(&self) -> Result<Vec<ComponentEntry>> {
+        self.store.entries()
+    }
+    fn import(&self, manifest_path: &str) -> Result<ComponentManifest> {
+        let path = Path::new(manifest_path);
+        if !path.is_absolute() {
+            return Err(error(
+                "invalid_manifest_path",
+                "Select an absolute local manifest path",
+            ));
+        }
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(error(
+                "invalid_manifest_path",
+                "Manifest must be a regular file",
+            ));
+        }
+        let mut bytes = Vec::new();
+        (&mut file).take(256 * 1024 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > 256 * 1024 {
+            return Err(error("invalid_manifest", "Manifest exceeds 256 KiB"));
+        }
+        self.store.register(serde_json::from_slice(&bytes)?)
+    }
+    fn register(&self, manifest: ComponentManifest) -> Result<ComponentManifest> {
+        self.store.register(manifest)
+    }
+    fn has_active(&self) -> bool {
+        self.tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| !e.task.state.lock().unwrap().status.terminal())
+    }
+    fn tasks(&self) -> Result<Vec<InstallTask>> {
+        Ok(self
+            .tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| e.task.state.lock().unwrap().clone())
+            .collect())
+    }
+    fn install(&self, request: InstallRequest) -> Result<InstallTask> {
+        let local = match request.local_archive {
+            Some(path) => {
+                let path = PathBuf::from(path);
+                if !path.is_absolute() || !path.is_file() {
+                    return Err(error(
+                        "invalid_archive",
+                        "Select an existing absolute archive path",
+                    ));
+                }
+                Some(path)
+            }
+            None => None,
+        };
+        let manifest = self.store.manifest_for(&request.key)?;
+        let mut tasks = self.tasks.lock().unwrap();
+        if tasks
+            .iter()
+            .filter(|e| !e.task.state.lock().unwrap().status.terminal())
+            .count()
+            >= 2
+        {
+            return Err(error(
+                "task_limit",
+                "At most two concurrent component installs",
+            ));
+        }
+        if tasks.iter().any(|e| {
+            let s = e.task.state.lock().unwrap();
+            s.key == manifest.key && !s.status.terminal()
+        }) {
+            return Err(error("task_busy", "This version is already installing"));
+        }
+        while tasks.len() >= 32 {
+            if let Some(i) = tasks.iter().position(|e| e.worker.is_finished()) {
+                let _ = tasks.remove(i).worker.join();
+            } else {
+                return Err(error("task_limit", "Too many retained tasks"));
+            }
+        }
+        let state = InstallTask {
+            id: format!(
+                "install-{}-{}",
+                std::process::id(),
+                self.next.fetch_add(1, Ordering::Relaxed)
+            ),
+            key: manifest.key.clone(),
+            status: TaskStatus::Queued,
+            phase: "queued".into(),
+            bytes_processed: 0,
+            total_bytes: manifest.artifact.size_bytes,
+            error: None,
+            installed: None,
+        };
+        let task = Arc::new(SharedTask {
+            state: Mutex::new(state.clone()),
+            cancel: AtomicBool::new(false),
+        });
+        let store = self.store.clone();
+        let handle = task.clone();
+        let worker = thread::Builder::new()
+            .name("component-install".into())
+            .spawn(move || {
+                let result = store.perform(&manifest, local, &handle);
+                handle.finish(result);
+            })?;
+        tasks.push(Entry { task, worker });
+        Ok(state)
+    }
+    fn cancel(&self, id: &str) -> Result<InstallTask> {
+        let tasks = self.tasks.lock().unwrap();
+        let entry = tasks
+            .iter()
+            .find(|e| e.task.state.lock().unwrap().id == id)
+            .ok_or_else(|| error("task_not_found", "Unknown install task"))?;
+        let mut state = entry.task.state.lock().unwrap();
+        if !state.status.terminal() {
+            entry.task.cancel.store(true, Ordering::Release);
+            state.phase = "cancelling".into();
+        }
+        Ok(state.clone())
+    }
+}
+impl Drop for ComponentManager {
+    fn drop(&mut self) {
+        for entry in self.tasks.get_mut().unwrap().drain(..) {
+            let _ = entry.worker.join();
+        }
+    }
+}

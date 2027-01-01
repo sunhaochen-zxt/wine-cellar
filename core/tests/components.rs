@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: GPL-3.0-only
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::Cursor,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    time::{Duration, Instant},
+};
+use wine_cellar_core::{component_store::ComponentManager, components::*};
+
+fn key(id: &str, version: &str) -> ComponentKey {
+    ComponentKey {
+        id: id.into(),
+        version: version.into(),
+        os: std::env::consts::OS.into(),
+        arch: std::env::consts::ARCH.into(),
+        abi: "test".into(),
+    }
+}
+fn manifest(id: &str, version: &str, path: &Path, format: ArchiveFormat) -> ComponentManifest {
+    let bytes = fs::read(path).unwrap();
+    ComponentManifest {
+        schema_version: 1,
+        key: key(id, version),
+        name: format!("{id} {version}"),
+        kind: ComponentKind::Other,
+        provider: "Test fixture".into(),
+        license: "GPL-3.0-only".into(),
+        source_url: "https://example.com/source".into(),
+        dependencies: vec![],
+        conflicts: vec![],
+        capabilities: vec![],
+        artifact: Artifact {
+            url: "https://example.com/component.tar.gz".into(),
+            sha256: format!("{:x}", Sha256::digest(&bytes)),
+            size_bytes: Some(bytes.len() as u64),
+            format,
+        },
+    }
+}
+fn tar_bytes(name: &str, kind: tar::EntryType, target: Option<&str>, contents: &[u8]) -> Vec<u8> {
+    let mut output = Vec::new();
+    {
+        let mut build = tar::Builder::new(&mut output);
+        let mut header = tar::Header::new_ustar();
+        header.set_entry_type(kind);
+        header.set_mode(0o4755);
+        header.set_size(contents.len() as u64);
+        // Raw fields deliberately allow malicious fixture names. The installer
+        // must reject them, even if tar::Builder's convenience methods don't.
+        header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
+        if let Some(target) = target {
+            header.as_mut_bytes()[157..157 + target.len()].copy_from_slice(target.as_bytes());
+        }
+        header.set_cksum();
+        build.append(&header, Cursor::new(contents)).unwrap();
+        build.finish().unwrap();
+    }
+    output
+}
+fn fixture(path: &Path, format: ArchiveFormat) {
+    let mut tar = Vec::new();
+    {
+        let mut b = tar::Builder::new(&mut tar);
+        for (name, data) in [
+            ("runner/bin/test", b"not executed".as_slice()),
+            ("runner/share/readme", b"documentation".as_slice()),
+        ] {
+            let mut h = tar::Header::new_gnu();
+            h.set_mode(0o4755);
+            h.set_size(data.len() as u64);
+            b.append_data(&mut h, name, Cursor::new(data)).unwrap();
+        }
+        let mut h = tar::Header::new_gnu();
+        h.set_mode(0o777);
+        h.set_size(0);
+        h.set_entry_type(tar::EntryType::Symlink);
+        b.append_link(&mut h, "runner/bin/link", "test").unwrap();
+        let mut h = tar::Header::new_gnu();
+        h.set_mode(0o644);
+        h.set_size(0);
+        h.set_entry_type(tar::EntryType::Link);
+        b.append_link(&mut h, "runner/share/hardlink", "runner/share/readme")
+            .unwrap();
+        b.finish().unwrap();
+    }
+    match format {
+        ArchiveFormat::Tar => fs::write(path, tar).unwrap(),
+        ArchiveFormat::TarGz => {
+            use std::io::Write;
+            let mut e = flate2::write::GzEncoder::new(
+                fs::File::create(path).unwrap(),
+                flate2::Compression::fast(),
+            );
+            e.write_all(&tar).unwrap();
+            e.finish().unwrap();
+        }
+        ArchiveFormat::TarXz => {
+            use std::io::Write;
+            let mut e = xz2::write::XzEncoder::new(fs::File::create(path).unwrap(), 1);
+            e.write_all(&tar).unwrap();
+            e.finish().unwrap();
+        }
+    }
+}
+fn wait(manager: &ComponentManager, id: &str) -> InstallTask {
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        let task = manager
+            .tasks()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap();
+        if task.status.terminal() {
+            return task;
+        }
+        assert!(Instant::now() < end, "task timeout: {task:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+fn install(manager: &ComponentManager, manifest: &ComponentManifest, path: &Path) -> InstallTask {
+    let task = manager
+        .install(InstallRequest {
+            key: manifest.key.clone(),
+            local_archive: Some(path.to_str().unwrap().into()),
+        })
+        .unwrap();
+    wait(manager, &task.id)
+}
+#[test]
+fn tar_gzip_xz_install_safe_links_and_versions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = ComponentManager::new(tmp.path().join("data"));
+    for (index, format) in [
+        ArchiveFormat::Tar,
+        ArchiveFormat::TarGz,
+        ArchiveFormat::TarXz,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let archive = tmp.path().join(format!("archive-{index}"));
+        fixture(&archive, format);
+        let m = manifest("test-runner", &format!("v{index}"), &archive, format);
+        assert_eq!(manager.register(m.clone()).unwrap(), m);
+        let task = install(&manager, &m, &archive);
+        assert_eq!(task.status, TaskStatus::Succeeded, "{task:?}");
+        let installed = task.installed.unwrap();
+        let payload = Path::new(&installed.payload_path);
+        assert_eq!(
+            fs::read(payload.join("runner/bin/link")).unwrap(),
+            b"not executed"
+        );
+        assert_eq!(
+            fs::read(payload.join("runner/share/hardlink")).unwrap(),
+            b"documentation"
+        );
+        assert_eq!(
+            fs::metadata(payload.join("runner/bin/test"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777,
+            0o755
+        );
+        assert_eq!(
+            install(&manager, &m, &archive).status,
+            TaskStatus::Succeeded
+        );
+        let mut wrong = m.clone();
+        wrong.artifact.sha256 = "a".repeat(64);
+        assert_eq!(
+            manager.register(wrong).unwrap_err().code,
+            "immutable_version"
+        );
+    }
+    let reopened = ComponentManager::new(tmp.path().join("data"));
+    assert_eq!(
+        reopened
+            .catalog()
+            .unwrap()
+            .iter()
+            .filter(|e| e.installed)
+            .count(),
+        3
+    );
+}
+#[test]
+fn checksum_size_and_unsafe_manifest_reject() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("archive");
+    fixture(&archive, ArchiveFormat::Tar);
+    let manager = ComponentManager::new(tmp.path().join("data"));
+    let mut bad = manifest("bad", "1", &archive, ArchiveFormat::Tar);
+    bad.artifact.sha256 = "0".repeat(64);
+    manager.register(bad.clone()).unwrap();
+    let task = install(&manager, &bad, &archive);
+    assert_eq!(task.error.unwrap().code, "checksum_mismatch");
+    let mut size = manifest("bad", "2", &archive, ArchiveFormat::Tar);
+    size.artifact.size_bytes = Some(1);
+    manager.register(size.clone()).unwrap();
+    let task = install(&manager, &size, &archive);
+    assert_eq!(task.status, TaskStatus::Failed);
+    let mut unsafe_key = bad.clone();
+    unsafe_key.key.id = "../escape".into();
+    assert!(manager.register(unsafe_key).is_err());
+    let mut unsafe_url = bad.clone();
+    unsafe_url.key.id = "unsafe".into();
+    unsafe_url.artifact.url = "file:///etc/passwd".into();
+    assert!(manager.register(unsafe_url).is_err());
+    let mut invalid_arch = bad.clone();
+    invalid_arch.key.id = "other".into();
+    invalid_arch.key.os = "android".into();
+    manager.register(invalid_arch.clone()).unwrap();
+    assert_eq!(
+        manager
+            .install(InstallRequest {
+                key: invalid_arch.key,
+                local_archive: None
+            })
+            .unwrap_err()
+            .code,
+        "incompatible_component"
+    );
+    assert!(manager.catalog().unwrap().iter().all(|e| !e.installed));
+}
+#[test]
+fn malicious_tar_entries_never_publish() {
+    let tmp = tempfile::tempdir().unwrap();
+    let manager = ComponentManager::new(tmp.path().join("data"));
+    let cases = [
+        (
+            "../escape",
+            tar::EntryType::Regular,
+            None,
+            b"bad".as_slice(),
+        ),
+        (
+            "/absolute",
+            tar::EntryType::Regular,
+            None,
+            b"bad".as_slice(),
+        ),
+        (
+            "link",
+            tar::EntryType::Symlink,
+            Some("../../escape"),
+            b"".as_slice(),
+        ),
+        (
+            "hard",
+            tar::EntryType::Link,
+            Some("../escape"),
+            b"".as_slice(),
+        ),
+        ("fifo", tar::EntryType::Fifo, None, b"".as_slice()),
+        (
+            "pax",
+            tar::EntryType::XHeader,
+            None,
+            b"19 path=bad/path\n".as_slice(),
+        ),
+        (
+            "dir",
+            tar::EntryType::Directory,
+            None,
+            b"malformed".as_slice(),
+        ),
+        (
+            "broken",
+            tar::EntryType::Symlink,
+            Some("missing"),
+            b"".as_slice(),
+        ),
+    ];
+    for (i, (name, kind, target, data)) in cases.into_iter().enumerate() {
+        let path = tmp.path().join(format!("malicious-{i}.tar"));
+        fs::write(&path, tar_bytes(name, kind, target, data)).unwrap();
+        let m = manifest("malicious", &i.to_string(), &path, ArchiveFormat::Tar);
+        manager.register(m.clone()).unwrap();
+        assert_eq!(
+            install(&manager, &m, &path).status,
+            TaskStatus::Failed,
+            "case {i}"
+        );
+    }
+    assert!(!tmp.path().join("escape").exists());
+    assert!(manager.catalog().unwrap().iter().all(|e| !e.installed));
+    assert!(
+        !fs::read_dir(tmp.path().join("data/components"))
+            .unwrap()
+            .any(|e| e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".install-"))
+    );
+}
+#[test]
+fn cancellation_does_not_publish_partial_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("large.tar");
+    let bytes = vec![7u8; 32 * 1024 * 1024];
+    fs::write(
+        &path,
+        tar_bytes("large", tar::EntryType::Regular, None, &bytes),
+    )
+    .unwrap();
+    let manager = ComponentManager::new(tmp.path().join("data"));
+    let m = manifest("cancel", "1", &path, ArchiveFormat::Tar);
+    manager.register(m.clone()).unwrap();
+    let started = manager
+        .install(InstallRequest {
+            key: m.key,
+            local_archive: Some(path.to_str().unwrap().into()),
+        })
+        .unwrap();
+    let cancelled = manager.cancel(&started.id).unwrap();
+    let final_task = wait(&manager, &started.id);
+    if cancelled.status == TaskStatus::Succeeded {
+        assert_eq!(final_task.status, TaskStatus::Succeeded);
+    } else {
+        assert_eq!(final_task.status, TaskStatus::Cancelled, "{final_task:?}");
+        assert!(!manager.catalog().unwrap()[0].installed);
+    }
+}
+#[test]
+fn requires_declared_dependencies_and_rejects_conflicts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("fixture");
+    fixture(&path, ArchiveFormat::Tar);
+    let manager = ComponentManager::new(tmp.path().join("data"));
+    let dep = manifest("dependency", "1", &path, ArchiveFormat::Tar);
+    let mut parent = manifest("parent", "1", &path, ArchiveFormat::Tar);
+    parent.dependencies = vec![dep.key.clone()];
+    manager.register(parent.clone()).unwrap();
+    let request = InstallRequest {
+        key: parent.key.clone(),
+        local_archive: Some(path.to_str().unwrap().into()),
+    };
+    assert_eq!(
+        manager.install(request).unwrap_err().code,
+        "dependency_missing"
+    );
+    manager.register(dep.clone()).unwrap();
+    assert_eq!(install(&manager, &dep, &path).status, TaskStatus::Succeeded);
+    assert_eq!(
+        install(&manager, &parent, &path).status,
+        TaskStatus::Succeeded
+    );
+    let mut conflict = manifest("conflict", "1", &path, ArchiveFormat::Tar);
+    conflict.conflicts = vec![dep.key.clone()];
+    manager.register(conflict.clone()).unwrap();
+    assert_eq!(
+        manager
+            .install(InstallRequest {
+                key: conflict.key,
+                local_archive: None
+            })
+            .unwrap_err()
+            .code,
+        "component_conflict"
+    );
+}

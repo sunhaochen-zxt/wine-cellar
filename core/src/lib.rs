@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#[cfg(unix)]
+pub mod component_store;
+pub mod components;
 pub mod contracts;
 #[cfg(target_os = "linux")]
 pub mod daemon_linux;

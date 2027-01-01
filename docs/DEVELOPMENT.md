@@ -133,3 +133,46 @@ initialized prefix with the bundled core and helper; the real process probe,
 live reconnect and identity-checked termination all passed again
 (`REAL_RECONNECT_PROCESS_SMOKE_PASS`, guest exit 0). This verifies the
 native desktop entry point and packaged backend, not native Wayland rendering.
+
+
+## Native Wayland and M3 verified component staging
+
+Native Wayland test: local offline QEMU Debian 13 guest, Wine 10.0 and Weston
+14.0.2 headless compositor (Pixman, kiosk shell). The guest did not set DISPLAY
+or start XWayland. `linux_wayland_smoke` used the real core and compiled
+Windows PE32+ fixture, confirmed Wayland available/X11 unavailable, captured
+the application-window marker and successfully stopped the session.
+Independent Weston server protocol trace:
+`xdg_toplevel#18.set_title("Wine Cellar EXE smoke")`.
+`REAL_NATIVE_WAYLAND_SMOKE_PASS`, guest exit 0. This is native Wayland
+protocol/window validation, not real GPU, touch/gamepad or audio validation.
+
+M3 local tests: 17 Rust tests (five added component suites covering tar/gzip/xz,
+internal hardlinks/symlinks, version immutability, dependency/conflict checks,
+wrong checksums/size, invalid URLs/targets, traversal/absolute paths/special
+files, extended metadata, cancellation and absence of partial publication);
+seven Flutter tests including catalog import and offline-install UI flow;
+Rust/Flutter static analysis and Linux release build passed.
+
+Official [DXVK 3.1 release asset](https://github.com/doitsujin/dxvk/releases/expanded_assets/v3.1)
+was independently downloaded, byte length 18,056,721, SHA-256
+`30f9cc326874be344285582275446968cfa4c069db31ce56df312d6644179154`
+matching the upstream release page. The actual component installer fetched
+the official HTTPS URL and independently installed the pre-downloaded local
+archive into separate stores. Both paths emitted
+`COMPONENT_INSTALL_SMOKE_PASS`; all ten x32/x64 DLLs were byte-identical
+between the stores (45,703,308 unpacked bytes). No DLL was copied into a
+prefix or executed. The initial direct network-client experiment failed to
+connect in this cloud environment; Linux uses an isolated curl transfer
+adapter and verifies bytes in the Rust core.
+
+Reproduce using the compiled core, local data root and repository manifest:
+
+```sh
+cd core
+cargo build --release --locked --examples --bin wine-cellar-core
+target/release/examples/component_install_smoke   "$PWD/target/release/wine-cellar-core"   "$PWD/../catalog/dxvk-3.1-linux-x86_64.json" "$(mktemp -d)"
+```
+
+Append an absolute local DXVK archive path to the example for offline install.
+No hosted CI has been triggered.

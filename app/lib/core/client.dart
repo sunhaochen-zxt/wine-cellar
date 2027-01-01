@@ -27,5 +27,13 @@ abstract interface class CellarClient {
     int pid,
     String creationTime,
   );
+  Future<List<ComponentEntry>> listComponents();
+  Future<void> importComponent(String manifestPath);
+  Future<ComponentTask> installComponent(
+    ComponentKey key, {
+    String? localArchive,
+  });
+  Future<List<ComponentTask>> listInstallTasks();
+  Future<ComponentTask> cancelInstall(String taskId);
   Future<void> close();
 }

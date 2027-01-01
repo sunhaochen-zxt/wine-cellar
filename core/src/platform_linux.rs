@@ -301,6 +301,7 @@ impl CapabilityService for LinuxHost {
 pub fn services(root: PathBuf) -> Services {
     Services {
         runtime: Box::new(LinuxRuntime),
+        components: Box::new(crate::component_store::ComponentManager::new(root.clone())),
         storage: Box::new(JsonStorage::new(root)),
         display: Box::new(LinuxDisplay),
         input: Box::new(DeferredInput),

@@ -18,6 +18,14 @@ void main() {
         );
         try {
           expect((await client.hello()).platform, 'linux');
+          final components = await client.listComponents();
+          expect(
+            components.any(
+              (c) =>
+                  c.key.id == 'dxvk' && c.key.version == '3.1' && !c.installed,
+            ),
+            isTrue,
+          );
           expect(await client.listEnvironments(), isEmpty);
           final env = await client.createEnvironment(
             '测试环境',

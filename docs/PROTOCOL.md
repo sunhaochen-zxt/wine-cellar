@@ -104,3 +104,51 @@ An initialized prefix or leftover active marker is checked with the selected
 wineserver wait command under a prefix lock before launching. Existing
 unmanaged Wine activity is refused rather than silently adopted or stopped.
 This is not a complete daemon-crash recovery mechanism.
+
+
+## Component catalog and installation tasks (schema 1)
+
+The built-in catalog provides the verified DXVK 3.1 release metadata;
+no artifact is downloaded automatically. Users may register an explicit
+manifest object or import a trusted local manifest file. See
+[`catalog/dxvk-3.1-linux-x86_64.json`](../catalog/dxvk-3.1-linux-x86_64.json)
+for the complete schema. Key: ID, version, target OS, host architecture, ABI;
+manifest includes provider/license/source URL, dependencies, conflicts,
+capabilities, HTTPS artifact URL, optional exact byte length, required
+SHA-256 and archive format. Built-in metadata cannot be silently replaced.
+
+```json
+{"api_version":1,"id":15,"method":"list_components"}
+{"api_version":1,"id":16,"method":"import_component","params":{"manifest_path":"/absolute/component.json"}}
+{"api_version":1,"id":17,"method":"install_component","params":{"key":{"id":"dxvk","version":"3.1","os":"linux","arch":"x86_64","abi":"windows-pe"},"local_archive":null}}
+{"api_version":1,"id":18,"method":"list_install_tasks"}
+{"api_version":1,"id":19,"method":"cancel_install","params":{"task_id":"install-..."}}
+```
+
+`register_component` takes the same typed manifest object as params. Set
+`local_archive` to an explicit absolute regular file for offline install. On
+Linux the isolated transfer provider uses curl without user config or shell
+expansion, HTTPS only, validates each redirect and uses ordinary TLS
+certificate verification. The core validates the final byte count (when
+declared) and SHA-256 independently of the downloader. No credentials are
+supplied. Importing a catalog does not authorize execution or download.
+
+Only compatible host targets are installable; exact declared dependencies
+must already be installed and declared conflicting versions are rejected.
+Registration and installation of distinct nonconflicting versions are separate.
+Workers have typed queued/running/succeeded/failed/cancelled status, phase
+and progress. Cancellation deletes temporary staging, never an already
+published version. Maximum two installs at once; active installation also
+keeps the local daemon alive when the UI is detached. History is in memory.
+
+Artifact archive maximum 1 GiB; unpacked payload maximum 3 GiB, maximum
+65,536 files/directories and 48 path components. Tar, tar.gz and tar.xz
+support regular files, directories and validated payload-internal symlinks
+and hardlinks. Absolute/traversal paths, special files, escaping/dangling
+links, duplicate files, GNU longname/PAX extended metadata and oversized
+XZ dictionaries are rejected (128 MiB decoder memory limit).
+Setuid/setgid permissions are discarded. Extraction uses a private staging
+directory, verifies and syncs its files before atomic rename under the store
+lock. Installed files are never executed or linked into a user's Wine prefix
+by this stage. Version activation, component removal, transactional prefix
+rollback and runtime-specific compatibility checks are later work.

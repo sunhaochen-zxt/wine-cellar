@@ -235,3 +235,108 @@ class SessionLogs {
     json['dropped_before'] as int,
   );
 }
+
+class ComponentKey {
+  const ComponentKey(this.id, this.version, this.os, this.arch, this.abi);
+  final String id, version, os, arch, abi;
+  factory ComponentKey.fromJson(Map<String, dynamic> json) => ComponentKey(
+    json['id'] as String,
+    json['version'] as String,
+    json['os'] as String,
+    json['arch'] as String,
+    json['abi'] as String,
+  );
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'version': version,
+    'os': os,
+    'arch': arch,
+    'abi': abi,
+  };
+  @override
+  bool operator ==(Object other) =>
+      other is ComponentKey &&
+      id == other.id &&
+      version == other.version &&
+      os == other.os &&
+      arch == other.arch &&
+      abi == other.abi;
+  @override
+  int get hashCode => Object.hash(id, version, os, arch, abi);
+}
+
+class ComponentEntry {
+  const ComponentEntry({
+    required this.key,
+    required this.name,
+    required this.kind,
+    required this.provider,
+    required this.license,
+    required this.sourceUrl,
+    required this.artifactUrl,
+    required this.sha256,
+    required this.hostCompatible,
+    required this.installed,
+    this.sizeBytes,
+  });
+  final ComponentKey key;
+  final String name, kind, provider, license, sourceUrl, artifactUrl, sha256;
+  final int? sizeBytes;
+  final bool hostCompatible, installed;
+  factory ComponentEntry.fromJson(Map<String, dynamic> json) {
+    final manifest = json['manifest'] as Map<String, dynamic>;
+    final artifact = manifest['artifact'] as Map<String, dynamic>;
+    return ComponentEntry(
+      key: ComponentKey.fromJson(manifest['key'] as Map<String, dynamic>),
+      name: manifest['name'] as String,
+      kind: manifest['kind'] as String,
+      provider: manifest['provider'] as String,
+      license: manifest['license'] as String,
+      sourceUrl: manifest['source_url'] as String,
+      artifactUrl: artifact['url'] as String,
+      sha256: artifact['sha256'] as String,
+      sizeBytes: artifact['size_bytes'] as int?,
+      hostCompatible: json['host_compatible'] as bool,
+      installed: json['installed'] as bool,
+    );
+  }
+}
+
+enum InstallStatus {
+  queued,
+  running,
+  succeeded,
+  failed,
+  cancelled;
+
+  bool get terminal => this == succeeded || this == failed || this == cancelled;
+}
+
+class ComponentTask {
+  const ComponentTask({
+    required this.id,
+    required this.key,
+    required this.status,
+    required this.phase,
+    required this.bytesProcessed,
+    this.totalBytes,
+    this.error,
+    this.payloadPath,
+  });
+  final String id, phase;
+  final ComponentKey key;
+  final InstallStatus status;
+  final int bytesProcessed;
+  final int? totalBytes;
+  final String? error, payloadPath;
+  factory ComponentTask.fromJson(Map<String, dynamic> json) => ComponentTask(
+    id: json['id'] as String,
+    key: ComponentKey.fromJson(json['key'] as Map<String, dynamic>),
+    status: InstallStatus.values.byName(json['status'] as String),
+    phase: json['phase'] as String,
+    bytesProcessed: json['bytes_processed'] as int,
+    totalBytes: json['total_bytes'] as int?,
+    error: (json['error'] as Map?)?['message'] as String?,
+    payloadPath: (json['installed'] as Map?)?['payload_path'] as String?,
+  );
+}

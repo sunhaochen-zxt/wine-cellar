@@ -68,6 +68,7 @@ impl PlatformLifecycle for MockHost {
 fn protocol_accepts_independent_provider_implementations() {
     let core = Core::new(Services {
         runtime: Box::new(MockRuntime),
+        components: Box::new(wine_cellar_core::components::NoComponents),
         storage: Box::new(MockStorage::default()),
         display: Box::new(MockHost),
         input: Box::new(MockHost),

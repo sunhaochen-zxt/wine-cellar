@@ -59,6 +59,11 @@ class _CellarHomeState extends State<CellarHome> {
   List<RuntimeInfo> _runtimes = [];
   List<CellarSession> _sessions = [];
   List<CellarApplication> _applications = [];
+  List<ComponentEntry> _components = [];
+  List<ComponentTask> _installTasks = [];
+  bool _componentPolling = false;
+  String? _componentError;
+
   String? _logSession;
   SessionLogs? _logs;
   Timer? _pollTimer;
@@ -74,6 +79,9 @@ class _CellarHomeState extends State<CellarHome> {
           (_selected == 3 || _sessions.any((s) => !s.state.terminal))) {
         unawaited(_refreshSessions());
       }
+      if (_selected == 2 || _installTasks.any((t) => !t.status.terminal)) {
+        unawaited(_refreshComponents());
+      }
     });
   }
 
@@ -88,6 +96,8 @@ class _CellarHomeState extends State<CellarHome> {
       final runtimes = await widget.client.listRuntimes();
       final sessions = await widget.client.listSessions();
       final applications = await widget.client.listApplications();
+      final components = await widget.client.listComponents();
+      final tasks = await widget.client.listInstallTasks();
       if (!mounted) return;
       setState(() {
         _host = host;
@@ -95,11 +105,110 @@ class _CellarHomeState extends State<CellarHome> {
         _runtimes = runtimes;
         _sessions = sessions;
         _applications = applications;
+        _components = components;
+        _installTasks = tasks;
       });
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _refreshComponents() async {
+    if (_componentPolling) return;
+    _componentPolling = true;
+    try {
+      final components = await widget.client.listComponents();
+      final tasks = await widget.client.listInstallTasks();
+      if (mounted) {
+        setState(() {
+          _components = components;
+          _installTasks = tasks;
+          _componentError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _componentError = error.toString());
+    } finally {
+      _componentPolling = false;
+    }
+  }
+
+  Future<void> _importComponent() async {
+    final path = await showDialog<String>(
+      context: context,
+      builder: (_) => const _PathDialog(
+        title: 'Import trusted component manifest',
+        label: 'Absolute local JSON path',
+        description: 'Review the source, SHA-256 and license before importing. Importing never downloads or executes anything.',
+      ),
+    );
+    if (path == null || !mounted) return;
+    try {
+      await widget.client.importComponent(path);
+      await _refreshComponents();
+    } catch (error) {
+      if (mounted) setState(() => _componentError = error.toString());
+    }
+  }
+
+  Future<void> _installComponent(
+    ComponentEntry entry, {
+    required bool local,
+  }) async {
+    String? archive;
+    if (local) {
+      archive = await showDialog<String>(
+        context: context,
+        builder: (_) => _PathDialog(
+          title: 'Install verified local archive',
+          label: 'Absolute archive path',
+          description:
+              'Only the archive matching SHA-256 ${entry.sha256} will be accepted.',
+        ),
+      );
+      if (archive == null || !mounted) return;
+    } else {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text('Download ${entry.name}?'),
+          content: SelectableText(
+            'Source: ${entry.artifactUrl}\nLicense: ${entry.license}\nSHA-256: ${entry.sha256}\nVerified staging only. No prefix activation.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Download and verify'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    try {
+      final task = await widget.client.installComponent(
+        entry.key,
+        localArchive: archive,
+      );
+      if (mounted) setState(() => _installTasks = [..._installTasks, task]);
+      await _refreshComponents();
+    } catch (error) {
+      if (mounted) setState(() => _componentError = error.toString());
+    }
+  }
+
+  Future<void> _cancelInstall(ComponentTask task) async {
+    try {
+      await widget.client.cancelInstall(task.id);
+      await _refreshComponents();
+    } catch (error) {
+      if (mounted) setState(() => _componentError = error.toString());
     }
   }
 
@@ -386,7 +495,7 @@ class _CellarHomeState extends State<CellarHome> {
         ...switch (_selected) {
           0 => _applicationPanel(),
           1 => _environmentPanel(),
-          2 => _runtimePanel(),
+          2 => _componentPanel(),
           3 => _sessionPanel(),
           4 => _hostPanel(),
           _ => <Widget>[],
@@ -481,6 +590,95 @@ class _CellarHomeState extends State<CellarHome> {
           ),
         ),
       ),
+  ];
+
+  List<Widget> _componentPanel() => [
+    const _Notice(
+      'Verified component catalog',
+      'Downloads are staged in immutable version directories after SHA-256 verification. Installed components are not applied to Wine prefixes yet.',
+    ),
+    Align(
+      alignment: Alignment.centerLeft,
+      child: FilledButton.tonalIcon(
+        onPressed: _importComponent,
+        icon: const Icon(Icons.add),
+        label: const Text('Import manifest'),
+      ),
+    ),
+    if (_componentError != null) Text(_componentError!),
+    for (final entry in _components)
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(entry.name, style: Theme.of(context).textTheme.titleMedium),
+              Text(
+                '${entry.provider} · ${entry.license} · ${entry.key.os}/${entry.key.arch}/${entry.key.abi}',
+              ),
+              if (entry.sizeBytes != null)
+                Text(
+                  '${(entry.sizeBytes! / (1024 * 1024)).toStringAsFixed(1)} MiB',
+                ),
+              if (entry.installed)
+                const Text('Verified · staged (not activated)')
+              else if (!entry.hostCompatible)
+                const Text('Incompatible host target')
+              else
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    FilledButton(
+                      onPressed:
+                          _installTasks.any(
+                            (t) => t.key == entry.key && !t.status.terminal,
+                          )
+                          ? null
+                          : () => _installComponent(entry, local: false),
+                      child: const Text('Download'),
+                    ),
+                    TextButton(
+                      onPressed:
+                          _installTasks.any(
+                            (t) => t.key == entry.key && !t.status.terminal,
+                          )
+                          ? null
+                          : () => _installComponent(entry, local: true),
+                      child: const Text('Install local archive'),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ),
+    for (final task in _installTasks.reversed)
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('${task.key.id} ${task.key.version} · ${task.phase}'),
+              if (!task.status.terminal)
+                LinearProgressIndicator(
+                  value: task.totalBytes != null && task.totalBytes! > 0
+                      ? (task.bytesProcessed / task.totalBytes!).clamp(0.0, 1.0)
+                      : null,
+                ),
+              if (task.error != null) Text(task.error!),
+              if (task.payloadPath != null) SelectableText(task.payloadPath!),
+              if (!task.status.terminal)
+                TextButton(
+                  onPressed: () => _cancelInstall(task),
+                  child: const Text('Cancel installation'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    ..._runtimePanel(),
   ];
 
   List<Widget> _runtimePanel() => [
@@ -966,6 +1164,66 @@ class _WindowsProcessesDialogState extends State<_WindowsProcessesDialog> {
       TextButton(
         onPressed: () => Navigator.pop(context),
         child: const Text('Close'),
+      ),
+    ],
+  );
+}
+
+class _PathDialog extends StatefulWidget {
+  const _PathDialog({
+    required this.title,
+    required this.label,
+    required this.description,
+  });
+  final String title, label, description;
+  @override
+  State<_PathDialog> createState() => _PathDialogState();
+}
+
+class _PathDialogState extends State<_PathDialog> {
+  final _path = TextEditingController();
+  final _form = GlobalKey<FormState>();
+  @override
+  void dispose() {
+    _path.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: SizedBox(
+      width: 460,
+      child: Form(
+        key: _form,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(widget.description),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: _path,
+              decoration: InputDecoration(labelText: widget.label),
+              validator: (value) => value != null && value.startsWith('/')
+                  ? null
+                  : 'Enter an absolute path',
+            ),
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () {
+          if (_form.currentState!.validate()) {
+            Navigator.pop(context, _path.text);
+          }
+        },
+        child: const Text('Continue'),
       ),
     ],
   );

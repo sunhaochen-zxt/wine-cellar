@@ -86,6 +86,56 @@ class MockCellar implements CellarClient {
     int pid,
     String creationTime,
   ) async {}
+  final components = <ComponentEntry>[];
+  final installTasks = <ComponentTask>[];
+  @override
+  Future<List<ComponentEntry>> listComponents() async => [...components];
+  @override
+  Future<void> importComponent(String manifestPath) async {
+    components.add(
+      ComponentEntry(
+        key: const ComponentKey(
+          'dxvk',
+          'fixture',
+          'linux',
+          'x86_64',
+          'windows-pe',
+        ),
+        name: 'DXVK fixture',
+        kind: 'dxvk',
+        provider: 'Mock provider',
+        license: 'Zlib',
+        sourceUrl: 'https://example.com/source',
+        artifactUrl: 'https://example.com/archive',
+        sha256: '0' * 64,
+        hostCompatible: true,
+        installed: false,
+      ),
+    );
+  }
+
+  @override
+  Future<ComponentTask> installComponent(
+    ComponentKey key, {
+    String? localArchive,
+  }) async {
+    final task = ComponentTask(
+      id: 'install-1',
+      key: key,
+      status: InstallStatus.succeeded,
+      phase: 'complete',
+      bytesProcessed: 1,
+      payloadPath: '/test/installed',
+    );
+    installTasks.add(task);
+    return task;
+  }
+
+  @override
+  Future<List<ComponentTask>> listInstallTasks() async => [...installTasks];
+  @override
+  Future<ComponentTask> cancelInstall(String taskId) async =>
+      installTasks.single;
   @override
   Future<void> close() async {}
 }
@@ -166,6 +216,31 @@ void main() {
     await tester.tap(find.text('Launch'));
     await tester.pumpAndSettle();
     expect(mock.sessions.single.executable, '/test/Office.exe');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('imports catalog manifest and requests verified local install', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar();
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Components'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Import manifest'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), '/test/component.json');
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(find.text('DXVK fixture'), findsOneWidget);
+    await tester.tap(find.text('Install local archive'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), '/test/dxvk.tar.gz');
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    expect(mock.installTasks.single.status, InstallStatus.succeeded);
+    expect(find.text('/test/installed'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }
