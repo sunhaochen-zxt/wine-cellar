@@ -264,3 +264,47 @@ on one physical device. The next integration gate is an actual Wine console
 process, including wineserver launch, prefix creation, and test PE execution.
 No Windows compatibility, graphics, broad glibc ABI coverage or 16 KiB
 device execution is inferred from the CPU probe.
+
+## Wine console diagnostic (private-prefix socket)
+
+The CPU probe passed; the next independent package (`org.winecellar.wineprobe`,
+targetSdk 36, minSdk 31) imports the pinned published Wine 10.0 WoW64 archive
+via Android's Storage Access Framework. It never downloads or installs
+components automatically. It rejects every other archive by exact size and
+SHA-256, bounds XZ decoder memory/output and tar entry count, stages in a
+fresh private directory, rejects traversal/duplicates/unsupported types and
+skips only the two known compiler-alias symlinks. The original runner has
+2,719 entries and 670,527,873 bytes of regular-file content.
+
+Ordinary Linux Wine uses `/tmp/.wine-UID`. Android does not provide that
+directory to ordinary apps. Wine 10.0 already has an Android-specific
+prefix-relative `.wineserver/server-...` branch in both the Unix ntdll
+client and wineserver. The experimental patch builds only those two
+version-matched x86-64 Wine components with that existing socket layout
+selected. The source is Wine 10.0 commit
+`b073859675060c9211fcbccfd90e4e87520dc2c2`; no other runtime files are changed.
+The standalone app uses the **exact** Box64 translator from CPU Probe 2
+and the signed Debian trixie x86-64 libgcc-s1 14.2.0-19 package. XZ for
+Java 1.10 (0BSD) is used to stream the archive; the original Wine binary
+archive is selected by the user, not redistributed in the APK.
+
+Build entry points: `scripts/build-android-wine-socket.sh` for the two
+patched Wine components, and `scripts/build-android-wine-probe.sh` for
+the APK. The former requires native GCC, GNU make, Bison, Flex and M4.
+The latter requires the exact tested CPU Probe 2 APK, verified XZ 1.10
+JAR and license, verified Debian libgcc runtime/copyright, SDK 36,
+NDK r28c and JDK 21. The fixed PE32 and PE32+ guests are built using
+LLVM clang/dlltool/lld-link without a CRT and call only kernel32
+GetStdHandle, WriteFile, and ExitProcess. The probe checks both versions,
+creates a private prefix via wineboot, runs both PE guests if the prefix
+initialized and stops only the probe's own wineserver.
+
+Local verification: the actual publisher archive passed the Java JVM
+importer; a bad archive was rejected before extraction. Both patched Wine
+components compiled and reported Wine 10.0, and a native host launch
+created the expected prefix-relative socket directory and lock. The cloud
+environment denied the Unix socket operation even with an authorized
+local test, so actual wineboot and PE execution could not be verified
+there. The physical-device acceptance gate remains open.
+APK signing, native ABI and alignment were verified; this is an isolated
+diagnostic, not full Android Wine Cellar or a graphics implementation.
