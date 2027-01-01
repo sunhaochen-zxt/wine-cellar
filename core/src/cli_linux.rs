@@ -27,6 +27,8 @@ Usage: wine-cellar-cli [--data-dir ABSOLUTE_DIRECTORY] [--json] COMMAND
   run-exe ENVIRONMENT_ID RUNTIME_ID ABSOLUTE_EXE [-- ARG ...]
   run-msi ENVIRONMENT_ID RUNTIME_ID ABSOLUTE_MSI
   logs SESSION_ID [AFTER_SEQUENCE]
+  storage current
+  storage prepare ABSOLUTE_DIRECTORY
   desktop add APPLICATION_ID
   desktop remove APPLICATION_ID
   desktop register-manager
@@ -49,6 +51,8 @@ enum Command {
     RemoveDesktop(String),
     RegisterManager,
     UnregisterManager,
+    CurrentStorage,
+    PrepareStorage(PathBuf),
 }
 struct Invocation {
     root: Option<PathBuf>,
@@ -144,6 +148,8 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocation> {
             "session_logs",
             json!({"session_id":id,"after":after.parse::<u64>().map_err(|_| invalid("Invalid log sequence"))?}),
         ),
+        ["storage", "current"] => Command::CurrentStorage,
+        ["storage", "prepare", path] => Command::PrepareStorage(PathBuf::from(path)),
         ["desktop", "add", id] => Command::AddDesktop((*id).into()),
         ["desktop", "remove", id] => Command::RemoveDesktop((*id).into()),
         ["desktop", "register-manager"] => Command::RegisterManager,
@@ -240,6 +246,10 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
     let value = match invocation.command {
         Command::Help => unreachable!(),
         Command::Request(method, params) => call(&mut control_stream(&root)?, method, params)?,
+        Command::CurrentStorage => json!({"path": root.canonicalize()?}),
+        Command::PrepareStorage(path) => {
+            json!({"path": storage::prepare_alternate_root(&root, &path)?})
+        }
         Command::AddDesktop(id) => {
             let apps = call(
                 &mut control_stream(&root)?,

@@ -733,3 +733,98 @@ CLI shared the same private daemon. The final guest returned exit 0.
 The rebuilt relocatable Linux preview and corresponding tracked source
 archive passed checksums, the CLI executable was present, and its help
 command ran directly from the extracted package. No hosted workflow ran.
+
+## Optional component catalog additions (2027-01-01)
+
+Official published archive digests were checked against the downloaded
+bytes. Each of these packages passed the real production component
+installer with its exact pinned manifest, including graphics PE layout
+and runner payload integrity checks:
+
+| Component | SHA-256 | Bytes |
+| --- | --- | ---: |
+| [DXVK 3.2.1](https://github.com/doitsujin/dxvk/releases/expanded_assets/v3.2.1) | 18798917339c189a6b310f7f72a52fb85bbffc3b2c947b7934b5d271e522405c | 18671440 |
+| [DXVK 3.1.1](https://github.com/doitsujin/dxvk/releases/expanded_assets/v3.1.1) | 40565b4a724aadc4433fa4e010b4b23916d9b1f1baeee64e17186db94f54e608 | 18041512 |
+| [DXVK 2.6.2](https://github.com/doitsujin/dxvk/releases/expanded_assets/v2.6.2) | 17761876556afd55736cb895d184f5a1c55d43350f1b1e3b129f8d28706d7992 | 10107492 |
+| [VKD3D-Proton 3.1](https://github.com/HansKristian-Work/vkd3d-proton/releases/expanded_assets/v3.1) | b85ea8219b71093a3924913dd7aae6172333dc0c069983ed510816d67f02120b | 5665978 |
+| [Wine 11.23 WoW64](https://github.com/Kron4ek/Wine-Builds/releases/expanded_assets/11.23) | 9f5cda8a0f5f8ca0e08337fd133952ae49f0eddf9f63a6879ccec47cdfcc294d | 98499932 |
+
+Wine 11.23 is a development version, labelled accordingly in the catalog.
+Existing stable Wine and graphics selections do not change automatically.
+The newer Soda experimental pre-releases and Wine 12 release candidates
+are not silently added or made the default. DXVK and VKD3D still require
+compatible Vulkan drivers; the older DXVK 2.6.2 does not meet the pinned
+NVAPI minimum (2.7), and that stack combination remains rejected.
+
+The catalog matrix subsequently ran in a Debian 13 x86-64 QEMU guest using
+the already initialized disposable managed Wine 10 prefix. All three
+DXVK versions loaded native D3D9 and enumerated one software Vulkan
+adapter. VKD3D-Proton 3.1 loaded both native D3D12 modules and returned
+HRESULT 0 from D3D12CreateDevice on software Vulkan. The ten DXVK and
+four VKD3D DLL hashes were checked and the original graphics files
+restored exactly; installed test versions were removed afterward.
+A separate fresh-prefix test of Wine 11.23 (development WoW64) confirmed
+matching Wine and wineserver version, actual PE32 and PE32+ command
+execution, and both exit codes 0. The entire guest returned exit 0.
+This is software/loader validation, not evidence of physical GPU
+performance or compatibility with arbitrary games.
+
+## Advanced launch, component management and frontend validation
+
+The integrated round passed 83 ordinary Rust tests, the separate official
+NVAPI archive test, and 38 Flutter tests (122 total). Clippy with warnings
+denied, Dart analysis and the Linux release build passed. The Flutter
+tests include a 500-pixel-wide viewport, component filter/search,
+explicit upstream inspection, storage directory selection and concurrent
+UI launch availability. A modest Material design refinement provides
+consistent light/dark surfaces, icon badges, status labels, transfer
+visibility and responsive action rows.
+
+The real Wine 10.0 QEMU advanced-launch smoke explicitly selected
+trusted local test hooks and a wrapper. Their original literal argument
+(including shell metacharacters) was retained, with pre/wrapper/post
+in order. The Windows process observed the typed DXVK_CONFIG limiter
+record; this is not a measured frame-rate result. In the same live
+prefix, one real program loaded native DXVK, VKD3D and NVAPI DLLs,
+another explicitly bypassed them and used Wine builtin D3D9, D3D11,
+DXGI and D3D12; the first program remained running and the shared
+prefix DLL fingerprints did not change. After the first exited, another
+program again loaded native graphics. Explicit deselection restored
+the original files. The first test run had a Wine trace-text matcher
+error (the real log says build_module Loaded rather than Loaded module);
+correcting the test and explicitly recovering its disposable prefix
+verified the intended behavior.
+
+The optional Gamescope wrapper has real argv/control-flow fixture tests,
+but no actual Gamescope compositor, GPU workload or measured frame
+pacing in this environment. The native release manager opened a mapped
+1280x720 window with CLI access to the same private daemon; an explicit
+alternate library was prepared without changing the current library.
+
+The optional official upstream query returned current release tags for
+all five allowlisted projects in actual network testing. Independently,
+the production HTTPS DXVK 3.2.1 transfer paused after retaining
+1,290,240 committed bytes, survived the core restart and installed with
+the exact pinned archive SHA-256. Controlled HTTP tests prove exact
+validated Range/If-Range resumption and safe fallback; no claim is made
+about network bytes saved by the remote server. See [component downloads](COMPONENT_DOWNLOADS.md).
+
+The real stopped Wine 10 prefix contained 1,873 objects and 562,354,043
+logical bytes in the manually requested base snapshot. After changing
+one small marker file, the manually requested incremental snapshot
+reused 562,354,037 logical bytes. The base was then explicitly deleted,
+the current marker changed again, and the independent incremental
+snapshot restored. The real Windows cmd.exe read the restored marker
+and exited 0, and the disposable snapshot copies were explicitly
+removed. The complete advanced and storage guest returned exit 0.
+This is reused logical file data, not a claim that exactly that many
+physical blocks were saved; staging may temporarily require a full copy.
+Strict FICLONE correctly fails closed on the ext4 test filesystem, while
+best-effort reflink falls back without changing source data.
+
+The final Material frontend also passed all 38 Flutter tests and
+static analysis. The native Linux release rendered the environment
+page at 1280x720 in Debian 13's Xvfb session with disposable sample
+environments; no user data or physical GPU was used. The UI retains
+manual component changes and snapshots, and a running environment no
+longer prevents a second application launch.

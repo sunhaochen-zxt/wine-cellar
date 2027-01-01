@@ -26,6 +26,17 @@ pub struct LaunchSettings {
     pub mangohud: Option<bool>,
     /// None inherits/defaults; true requests host GameMode for this launch.
     pub gamemode: Option<bool>,
+    pub gamescope: Option<bool>,
+    /// 0 explicitly removes a cap; positive values are literal FPS requests.
+    pub gamescope_fps: Option<u16>,
+    pub dxvk_frame_rate: Option<u16>,
+    /// Application-only DLL loading policy, not prefix component activation.
+    pub disable_dxvk: Option<bool>,
+    pub disable_vkd3d: Option<bool>,
+    pub disable_nvapi: Option<bool>,
+    pub wrapper: Option<Box<HostCommandSetting>>,
+    pub pre_launch: Option<Box<HostCommandSetting>>,
+    pub post_launch: Option<Box<HostCommandSetting>>,
 }
 impl LaunchSettings {
     pub fn effective_game_tools(&self, overrides: &Self) -> (Option<bool>, Option<bool>) {
@@ -33,6 +44,56 @@ impl LaunchSettings {
             overrides.mangohud.or(self.mangohud),
             overrides.gamemode.or(self.gamemode),
         )
+    }
+}
+/// The caller explicitly selects a trusted local executable; each argument is
+/// one literal argv element. No command string is parsed or passed to a shell.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HostCommandSetting {
+    Disabled {},
+    Command {
+        executable: String,
+        #[serde(default)]
+        arguments: Vec<String>,
+    },
+}
+impl HostCommandSetting {
+    pub fn enabled(&self) -> bool {
+        matches!(self, Self::Command { .. })
+    }
+    fn validate(&self) -> Result<()> {
+        if let Self::Command {
+            executable,
+            arguments,
+        } = self
+            && (executable.len() > 4096
+                || executable.contains('\0')
+                || !Path::new(executable).is_absolute()
+                || arguments.len() > 64
+                || arguments.iter().any(|a| a.len() > 8192 || a.contains('\0')))
+        {
+            return Err(invalid(
+                "Select an absolute trusted host executable and at most 64 literal arguments",
+            ));
+        }
+        Ok(())
+    }
+}
+impl LaunchSettings {
+    pub fn clear_host_commands(&mut self) -> bool {
+        let changed = [&self.wrapper, &self.pre_launch, &self.post_launch]
+            .into_iter()
+            .any(|v| v.as_deref().is_some_and(HostCommandSetting::enabled));
+        self.wrapper = None;
+        self.pre_launch = None;
+        self.post_launch = None;
+        changed
+    }
+    pub fn host_commands_requested(&self) -> bool {
+        [&self.wrapper, &self.pre_launch, &self.post_launch]
+            .into_iter()
+            .any(|v| v.as_deref().is_some_and(HostCommandSetting::enabled))
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +190,20 @@ impl LaunchSettings {
     /// filesystem existence check is delayed until launch so saved paths can
     /// refer to drives that are temporarily unmounted.
     pub fn validate(&self) -> Result<()> {
+        for rate in [self.gamescope_fps, self.dxvk_frame_rate]
+            .into_iter()
+            .flatten()
+        {
+            if rate > 1000 {
+                return Err(invalid("Frame-rate cap must be 0 (uncapped) or 1–1000 FPS"));
+            }
+        }
+        for cmd in [&self.wrapper, &self.pre_launch, &self.post_launch]
+            .into_iter()
+            .flatten()
+        {
+            cmd.validate()?;
+        }
         if self.working_directory.as_ref().is_some_and(|cwd| {
             cwd.len() > 4096
                 || cwd.contains('\0')
@@ -198,6 +273,34 @@ pub fn apply(
         }
         plan.launch.working_directory = Some(resolved);
     }
+    let dxvk_off = overrides.disable_dxvk.or(defaults.disable_dxvk) == Some(true);
+    let vkd3d_off = dxvk_off || overrides.disable_vkd3d.or(defaults.disable_vkd3d) == Some(true);
+    let nvapi_off = dxvk_off || overrides.disable_nvapi.or(defaults.disable_nvapi) == Some(true);
+    if let Some(value) = plan.launch.environment.get_mut("WINEDLLOVERRIDES") {
+        // Only replace the exact canonical managed rules emitted by core. Keep
+        // the shared bundle locks and files unchanged for other processes.
+        let mut segments: Vec<String> = value.split(';').map(str::to_owned).collect();
+        for rule in &mut segments {
+            if dxvk_off && plan.dxvk.is_some() && rule == "d3d8,d3d9,d3d10core,d3d11,dxgi=n" {
+                *rule = "d3d8,d3d9,d3d10core,d3d11,dxgi=b".into();
+            }
+            if vkd3d_off && plan.vkd3d.is_some() && rule == "d3d12,d3d12core=n" {
+                *rule = "d3d12,d3d12core=b".into();
+            }
+            if nvapi_off && plan.nvapi.is_some() && rule == "nvapi,nvapi64,nvofapi64=n" {
+                *rule = "nvapi,nvapi64,nvofapi64=".into();
+            }
+        }
+        *value = segments.join(";");
+    }
+    if nvapi_off && plan.nvapi.is_some() {
+        plan.launch
+            .unset_environment
+            .retain(|k| k != "DXVK_ENABLE_NVAPI");
+        plan.launch
+            .environment
+            .insert("DXVK_ENABLE_NVAPI".into(), "0".into());
+    }
     let mut variables = defaults.environment.clone();
     variables.extend(overrides.environment.clone());
     let mut dlls = BTreeMap::new();
@@ -254,6 +357,58 @@ pub fn apply(
                 plan.launch.unset_environment.push(key);
             }
         }
+    }
+    if let Some(rate) = overrides.dxvk_frame_rate.or(defaults.dxvk_frame_rate) {
+        // DXVK removed DXVK_FRAME_RATE in current releases. Both the pinned
+        // 2.7.1 and 3.1 configurations document DXGI/D3D9 maxFrameRate;
+        // 3.1 additionally reads dxvk.maxFrameRate. 0 means request fully
+        // disabled in our UI, mapped to upstream -1 (0 is their default).
+        const KEYS: [&str; 3] = [
+            "dxgi.maxFrameRate",
+            "d3d9.maxFrameRate",
+            "dxvk.maxFrameRate",
+        ];
+        let rate = if rate == 0 { -1 } else { i32::from(rate) };
+        let existing = if plan
+            .launch
+            .unset_environment
+            .iter()
+            .any(|k| k == "DXVK_CONFIG")
+        {
+            String::new()
+        } else {
+            plan.launch
+                .environment
+                .remove("DXVK_CONFIG")
+                .or_else(|| std::env::var("DXVK_CONFIG").ok())
+                .unwrap_or_default()
+        };
+        // The env parser starts in the active global section and reads
+        // semicolon-separated records. Put the typed keys first and omit
+        // exact conflicting custom keys, preserving all other records/sections.
+        let mut rules = KEYS
+            .iter()
+            .map(|k| format!("{k} = {rate}"))
+            .collect::<Vec<_>>();
+        rules.extend(
+            existing
+                .split(';')
+                .filter(|rule| {
+                    !rule.trim().is_empty()
+                        && !rule
+                            .split_once('=')
+                            .is_some_and(|(name, _)| KEYS.contains(&name.trim()))
+                })
+                .map(str::to_owned),
+        );
+        plan.launch
+            .unset_environment
+            .retain(|k| k != "DXVK_CONFIG" && k != "DXVK_FRAME_RATE");
+        plan.launch.environment.remove("DXVK_FRAME_RATE");
+        plan.launch.unset_environment.push("DXVK_FRAME_RATE".into());
+        plan.launch
+            .environment
+            .insert("DXVK_CONFIG".into(), rules.join(";"));
     }
     if let Some(gpu) = overrides.gpu.or(defaults.gpu) {
         // Explicit selection overrides inherited offload variables; use the
@@ -340,6 +495,8 @@ mod tests {
             working_directory: Some("/tmp".into()),
         };
         SessionPlan {
+            pre_launch: None,
+            post_launch: None,
             prefix: "/tmp/test".into(),
             init: Some(spec.clone()),
             launch: spec.clone(),

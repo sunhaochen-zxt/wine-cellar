@@ -112,6 +112,54 @@ pub struct ComponentRemoval {
     pub cleanup_warning: Option<String>,
 }
 
+/// Comparison against the currently registered pinned catalog only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogUpdate {
+    pub installed: ComponentManifest,
+    pub available: ComponentManifest,
+    pub blocked_reason: Option<String>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogUpdateReport {
+    pub updates: Vec<CatalogUpdate>,
+    pub incomparable_versions: usize,
+}
+/// Closed set of independently checked official release feeds. Latest
+/// metadata is informational, never an installable artifact or shared
+/// version ordering across Wine editions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpstreamProvider {
+    Dxvk,
+    Vkd3dProton,
+    DxvkNvapi,
+    Kron4ekWine,
+    BottlesWine,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpstreamReleaseRequest {
+    pub provider: UpstreamProvider,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpstreamRelease {
+    pub provider: UpstreamProvider,
+    pub repository: String,
+    pub releases_url: String,
+    pub tag: Option<String>,
+    pub published_at: Option<String>,
+    pub error: Option<CellarError>,
+    pub retry_after_seconds: Option<u64>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadCacheEntry {
+    pub id: String,
+    pub manifest: Option<ComponentManifest>,
+    pub committed_bytes: u64,
+    pub active: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstallRequest {
@@ -136,10 +184,14 @@ pub enum TaskStatus {
     Succeeded,
     Failed,
     Cancelled,
+    Paused,
 }
 impl TaskStatus {
     pub fn terminal(self) -> bool {
-        matches!(self, Self::Succeeded | Self::Failed | Self::Cancelled)
+        matches!(
+            self,
+            Self::Succeeded | Self::Failed | Self::Cancelled | Self::Paused
+        )
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +209,21 @@ pub struct InstallTask {
 pub trait ComponentService: Send + Sync {
     fn catalog(&self) -> Result<Vec<ComponentEntry>> {
         Ok(vec![])
+    }
+    fn check_catalog_updates(&self) -> Result<CatalogUpdateReport> {
+        unsupported()
+    }
+    fn check_upstream_release(&self, _provider: UpstreamProvider) -> Result<UpstreamRelease> {
+        unsupported()
+    }
+    fn download_cache(&self) -> Result<Vec<DownloadCacheEntry>> {
+        unsupported()
+    }
+    fn discard_download(&self, _id: &str) -> Result<()> {
+        unsupported()
+    }
+    fn pause(&self, _id: &str) -> Result<InstallTask> {
+        unsupported()
     }
     fn storage(&self) -> Result<Vec<ComponentStorageEntry>> {
         unsupported()
@@ -176,6 +243,13 @@ pub trait ComponentService: Send + Sync {
         unsupported()
     }
     fn install(&self, _request: InstallRequest) -> Result<InstallTask> {
+        unsupported()
+    }
+    fn install_pinned(
+        &self,
+        _request: InstallRequest,
+        _expected_sha256: &str,
+    ) -> Result<InstallTask> {
         unsupported()
     }
     fn import_local_runner(&self, _request: ImportLocalRunnerRequest) -> Result<InstallTask> {

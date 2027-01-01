@@ -46,6 +46,8 @@ pub struct SnapshotTask {
     pub status: TaskStatus,
     pub phase: String,
     pub bytes_processed: u64,
+    #[serde(default)]
+    pub deduplicated_bytes: u64,
     pub error: Option<CellarError>,
     /// Created snapshot, or the retained pre-restore recovery snapshot.
     pub snapshot: Option<PrefixSnapshot>,
@@ -62,6 +64,17 @@ pub trait SnapshotService: Send + Sync {
         unsupported()
     }
     fn create(&self, _environment_id: &str, _name: &str) -> Result<SnapshotTask> {
+        unsupported()
+    }
+    fn create_cow(&self, _environment_id: &str, _name: &str) -> Result<SnapshotTask> {
+        unsupported()
+    }
+    fn create_incremental(
+        &self,
+        _environment_id: &str,
+        _name: &str,
+        _base: &str,
+    ) -> Result<SnapshotTask> {
         unsupported()
     }
     fn restore(&self, _environment_id: &str, _snapshot_id: &str) -> Result<SnapshotTask> {

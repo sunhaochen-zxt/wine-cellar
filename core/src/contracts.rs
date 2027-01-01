@@ -57,6 +57,11 @@ pub trait RuntimeService: Send + Sync {
                 false,
                 "Host GameMode integration unsupported",
             ),
+            Capability::new(
+                Feature::Gamescope,
+                false,
+                "Host Gamescope integration unsupported",
+            ),
         ]
     }
     fn configure_game_tools(
@@ -66,7 +71,12 @@ pub trait RuntimeService: Send + Sync {
         _plan: &mut SessionPlan,
     ) -> Result<()> {
         let (hud, mode) = defaults.effective_game_tools(overrides);
-        if hud == Some(true) || mode == Some(true) {
+        if hud == Some(true)
+            || mode == Some(true)
+            || overrides.gamescope.or(defaults.gamescope) == Some(true)
+            || defaults.host_commands_requested()
+            || overrides.host_commands_requested()
+        {
             return Err(CellarError::new(
                 "game_tool_unavailable",
                 "Optional host game tools are not supported",

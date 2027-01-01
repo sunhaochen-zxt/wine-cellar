@@ -22,6 +22,7 @@ pub enum Feature {
     MangoHud,
     #[serde(rename = "gamemode")]
     GameMode,
+    Gamescope,
     ProcessManagement,
     SessionDiagnostics,
     Lifecycle,

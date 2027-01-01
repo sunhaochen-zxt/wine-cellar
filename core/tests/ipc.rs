@@ -130,3 +130,73 @@ fn linux_runtime_discovery_does_not_execute_candidates() {
         executable.to_str().unwrap()
     );
 }
+
+#[test]
+fn explicit_storage_root_prepare_keeps_existing_libraries_and_rejects_unsafe_locations() {
+    use std::{fs, os::unix::fs::symlink, path::Path};
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original");
+    let other = dir.path().join("other with spaces");
+    let create = |name: &str| json!({"api_version":1,"id":1,"method":"create_environment","params":{"name":name,"template":"custom"}});
+    let list = json!({"api_version":1,"id":2,"method":"list_environments"});
+    assert_eq!(
+        exchange(&original, &[create("Original")])[0]["status"],
+        "ok"
+    );
+    let saved = fs::read(original.join("environments.json")).unwrap();
+    let cli = |current: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_wine-cellar-core"))
+            .args([
+                "--cli",
+                "--data-dir",
+                current.to_str().unwrap(),
+                "--json",
+                "storage",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let result = cli(&original, &["prepare", other.to_str().unwrap()]);
+    assert!(result.status.success(), "{:?}", result);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["path"],
+        json!(other)
+    );
+    assert!(other.join(".cellar-storage-root").is_file());
+    assert_eq!(
+        exchange(&other, std::slice::from_ref(&list))[0]["result"],
+        json!([])
+    );
+    assert_eq!(exchange(&other, &[create("Other")])[0]["status"], "ok");
+    assert_eq!(fs::read(original.join("environments.json")).unwrap(), saved);
+    assert!(
+        cli(&original, &["prepare", other.to_str().unwrap()])
+            .status
+            .success()
+    );
+    assert_eq!(
+        exchange(&other, std::slice::from_ref(&list))[0]["result"][0]["name"],
+        "Other"
+    );
+    let unsafe_dir = dir.path().join("unrelated");
+    fs::create_dir(&unsafe_dir).unwrap();
+    fs::write(unsafe_dir.join("keep"), b"untouched").unwrap();
+    let alias = dir.path().join("alias");
+    symlink(&other, &alias).unwrap();
+    for bad in [
+        &unsafe_dir,
+        &alias,
+        &original,
+        &original.join("nested"),
+        &dir.path().to_path_buf(),
+    ] {
+        assert!(
+            !cli(&original, &["prepare", bad.to_str().unwrap()])
+                .status
+                .success()
+        );
+    }
+    assert_eq!(fs::read(unsafe_dir.join("keep")).unwrap(), b"untouched");
+    assert_eq!(fs::read(original.join("environments.json")).unwrap(), saved);
+}

@@ -63,6 +63,10 @@ pub enum Action {
     CreateSnapshot {
         environment_id: String,
         name: String,
+        #[serde(default)]
+        require_reflink: bool,
+        #[serde(default)]
+        incremental_base: Option<String>,
     },
     RestoreSnapshot {
         environment_id: String,
@@ -106,6 +110,15 @@ pub enum Action {
         task_id: String,
     },
     ListComponents,
+    CheckCatalogUpdates,
+    CheckUpstreamRelease(UpstreamReleaseRequest),
+    ListDownloadCache,
+    DiscardDownload {
+        cache_id: String,
+    },
+    PauseInstall {
+        task_id: String,
+    },
     ListComponentStorage,
     RemoveComponent {
         key: ComponentKey,
@@ -138,6 +151,11 @@ pub enum Action {
         manifest_path: String,
     },
     InstallComponent(InstallRequest),
+    InstallPinnedComponent {
+        key: ComponentKey,
+        expected_sha256: String,
+        local_archive: Option<String>,
+    },
     ImportLocalRunner(ImportLocalRunnerRequest),
     ListInstallTasks,
     CancelInstall {
@@ -612,7 +630,27 @@ impl Core {
             Action::CreateSnapshot {
                 environment_id,
                 name,
-            } => json!(self.services.snapshots.create(&environment_id, &name)?),
+                require_reflink,
+                incremental_base,
+            } => {
+                if let Some(base) = incremental_base {
+                    if require_reflink {
+                        return Err(CellarError::new(
+                            "invalid_snapshot",
+                            "Choose either strict reflink or an incremental snapshot base",
+                        ));
+                    }
+                    json!(self.services.snapshots.create_incremental(
+                        &environment_id,
+                        &name,
+                        &base
+                    )?)
+                } else if require_reflink {
+                    json!(self.services.snapshots.create_cow(&environment_id, &name)?)
+                } else {
+                    json!(self.services.snapshots.create(&environment_id, &name)?)
+                }
+            }
             Action::RestoreSnapshot {
                 environment_id,
                 snapshot_id,
@@ -675,6 +713,20 @@ impl Core {
             Action::ListSnapshotTasks => json!(self.services.snapshots.tasks()?),
             Action::CancelSnapshot { task_id } => json!(self.services.snapshots.cancel(&task_id)?),
             Action::ListComponents => json!(self.services.components.catalog()?),
+            Action::CheckCatalogUpdates => json!(self.services.components.check_catalog_updates()?),
+            Action::CheckUpstreamRelease(request) => {
+                json!(
+                    self.services
+                        .components
+                        .check_upstream_release(request.provider)?
+                )
+            }
+            Action::ListDownloadCache => json!(self.services.components.download_cache()?),
+            Action::DiscardDownload { cache_id } => {
+                self.services.components.discard_download(&cache_id)?;
+                json!(true)
+            }
+            Action::PauseInstall { task_id } => json!(self.services.components.pause(&task_id)?),
             Action::ListComponentStorage => json!(self.services.components.storage()?),
             Action::RemoveComponent { key } => {
                 if self.services.process.has_active()
@@ -764,6 +816,15 @@ impl Core {
                 json!(self.services.components.import(&manifest_path)?)
             }
             Action::InstallComponent(request) => json!(self.services.components.install(request)?),
+            Action::InstallPinnedComponent {
+                key,
+                expected_sha256,
+                local_archive,
+            } => json!(
+                self.services
+                    .components
+                    .install_pinned(InstallRequest { key, local_archive }, &expected_sha256)?
+            ),
             Action::ImportLocalRunner(request) => {
                 json!(self.services.components.import_local_runner(request)?)
             }

@@ -3,7 +3,9 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'cellar_theme.dart';
 import 'component_storage_dialog.dart';
+import 'component_updates_dialog.dart';
 import 'core/client.dart';
 import 'core/desktop_client.dart';
 import 'core/models.dart';
@@ -15,13 +17,33 @@ import 'prefix_config_dialog.dart';
 import 'portable_backup_dialog.dart';
 import 'prefix_diagnostics_dialog.dart';
 import 'program_discovery_dialog.dart';
+import 'storage_directory_dialog.dart';
 
 void main(List<String> args) {
   String? dataDirectory, openedFile;
-  for (var i = 0; i + 1 < args.length; i++) {
-    if (args[i] == '--data-dir' && args[i + 1].startsWith('/')) {
+  for (var i = 0; i < args.length; i++) {
+    if (args[i] == '--data-dir') {
+      if (dataDirectory != null ||
+          i + 1 >= args.length ||
+          !args[i + 1].startsWith('/')) {
+        // A mistyped explicit path must not silently open the default library.
+        runApp(
+          const MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: Text(
+                  'Invalid storage directory. Provide one absolute path with --data-dir.',
+                ),
+              ),
+            ),
+          ),
+        );
+        return;
+      }
       dataDirectory = args[++i];
-    } else if (args[i] == '--open-file' && args[i + 1].startsWith('/')) {
+    } else if (args[i] == '--open-file' &&
+        i + 1 < args.length &&
+        args[i + 1].startsWith('/')) {
       final path = args[++i];
       if (path.toLowerCase().endsWith('.exe') ||
           path.toLowerCase().endsWith('.msi')) {
@@ -46,17 +68,8 @@ class CellarApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: 'Wine Cellar',
     debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff803b58)),
-      useMaterial3: true,
-    ),
-    darkTheme: ThemeData(
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: const Color(0xff803b58),
-        brightness: Brightness.dark,
-      ),
-      useMaterial3: true,
-    ),
+    theme: cellarTheme(Brightness.light),
+    darkTheme: cellarTheme(Brightness.dark),
     home: CellarHome(client: client, openedFile: openedFile),
   );
 }
@@ -92,6 +105,9 @@ class _CellarHomeState extends State<CellarHome> {
   bool _componentPolling = false;
   String? _componentError;
   bool _storageDialogOpen = false;
+  final _componentSearch = TextEditingController();
+  String _componentKind = 'all';
+  bool _installedOnly = false;
 
   String? _logSession;
   SessionLogs? _logs;
@@ -272,12 +288,51 @@ class _CellarHomeState extends State<CellarHome> {
       final task = await widget.client.installComponent(
         entry.key,
         localArchive: archive,
+        expectedSha256: entry.sha256,
       );
       if (mounted) setState(() => _installTasks = [..._installTasks, task]);
       await _refreshComponents();
     } catch (error) {
       if (mounted) setState(() => _componentError = error.toString());
     }
+  }
+
+  Future<void> _checkCatalogUpdates() async {
+    final selected = await showDialog<ComponentEntry>(
+      context: context,
+      builder: (_) => CatalogUpdatesDialog(client: widget.client),
+    );
+    if (selected != null && mounted) {
+      await _installComponent(selected, local: selected.localOnly);
+    }
+  }
+
+  Future<void> _downloadCache() async {
+    final selected = await showDialog<ComponentEntry>(
+      context: context,
+      builder: (_) =>
+          DownloadCacheDialog(client: widget.client, catalog: _components),
+    );
+    if (selected != null && mounted) {
+      await _installComponent(selected, local: false);
+    }
+    if (mounted) await _refreshComponents();
+  }
+
+  Future<void> _pauseInstall(ComponentTask task) async {
+    try {
+      await widget.client.pauseInstall(task.id);
+      await _refreshComponents();
+    } catch (error) {
+      if (mounted) setState(() => _componentError = error.toString());
+    }
+  }
+
+  Future<void> _resumeInstall(ComponentTask task) async {
+    final entry = _components
+        .where((e) => e.key == task.key && !e.localOnly)
+        .firstOrNull;
+    if (entry != null) await _installComponent(entry, local: false);
   }
 
   Future<void> _cancelInstall(ComponentTask task) async {
@@ -1122,6 +1177,7 @@ class _CellarHomeState extends State<CellarHome> {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _componentSearch.dispose();
     unawaited(widget.client.close());
     super.dispose();
   }
@@ -1133,13 +1189,26 @@ class _CellarHomeState extends State<CellarHome> {
       final body = _body();
       return Scaffold(
         appBar: AppBar(
-          title: const Text('Wine Cellar'),
+          title: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CellarIconBadge(Icons.wine_bar_rounded, size: 34),
+              SizedBox(width: 10),
+              Text(
+                'Wine Cellar',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
           actions: [
-            if (_host != null)
+            if (_host != null && constraints.maxWidth >= 540)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Center(
-                  child: Text('${_host!.platform} · ${_host!.architecture}'),
+                  child: CellarStatusPill(
+                    '${_host!.platform} · ${_host!.architecture}',
+                    icon: Icons.computer,
+                  ),
                 ),
               ),
             IconButton(
@@ -1205,24 +1274,51 @@ class _CellarHomeState extends State<CellarHome> {
     if (_loading && _host == null) {
       return const Center(child: CircularProgressIndicator());
     }
-    return ListView(
-      padding: const EdgeInsets.all(24),
-      children: [
-        Text(
-          _destinations[_selected].$2,
-          style: Theme.of(context).textTheme.headlineMedium,
-        ),
-        const SizedBox(height: 16),
-        if (_loading) const LinearProgressIndicator(),
-        ...switch (_selected) {
-          0 => _applicationPanel(),
-          1 => _environmentPanel(),
-          2 => _componentPanel(),
-          3 => _sessionPanel(),
-          4 => _hostPanel(),
-          _ => <Widget>[],
-        },
-      ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final padding = constraints.maxWidth > 1240
+            ? (constraints.maxWidth - 1200) / 2
+            : constraints.maxWidth < 600
+            ? 12.0
+            : 24.0;
+        final theme = Theme.of(context);
+        const descriptions = [
+          'Your saved Windows applications and launch settings.',
+          'Independent Wine prefixes and their runtime configuration.',
+          'Verified runners and graphics components, installed only on request.',
+          'Running programs, diagnostics and local session history.',
+          'Host capabilities and explicit desktop or storage settings.',
+        ];
+        return ListView(
+          padding: EdgeInsets.fromLTRB(padding, 22, padding, 24),
+          children: [
+            Text(
+              _destinations[_selected].$2,
+              style: theme.textTheme.headlineMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+                letterSpacing: -.4,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              descriptions[_selected],
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 18),
+            if (_loading) const LinearProgressIndicator(),
+            ...switch (_selected) {
+              0 => _applicationPanel(),
+              1 => _environmentPanel(),
+              2 => _componentPanel(),
+              3 => _sessionPanel(),
+              4 => _hostPanel(),
+              _ => <Widget>[],
+            },
+          ],
+        );
+      },
     );
   }
 
@@ -1268,9 +1364,27 @@ class _CellarHomeState extends State<CellarHome> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             ListTile(
-              leading: const Icon(Icons.apps),
-              title: Text(app.name),
-              subtitle: Text(app.launch.executable),
+              leading: const CellarIconBadge(Icons.apps_rounded),
+              title: Text(
+                app.name,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _environments
+                            .where((env) => env.id == app.launch.environmentId)
+                            .firstOrNull
+                            ?.name ??
+                        'Environment unavailable',
+                  ),
+                  Text(
+                    app.launch.executable,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
@@ -1313,15 +1427,7 @@ class _CellarHomeState extends State<CellarHome> {
                     icon: const Icon(Icons.delete_outline),
                   ),
                   FilledButton.tonalIcon(
-                    onPressed:
-                        _loading ||
-                            _sessions.any(
-                              (s) =>
-                                  s.environmentId == app.launch.environmentId &&
-                                  !s.state.terminal,
-                            )
-                        ? null
-                        : () => _launchSaved(app),
+                    onPressed: _loading ? null : () => _launchSaved(app),
                     icon: const Icon(Icons.play_arrow),
                     label: const Text('Launch'),
                   ),
@@ -1356,9 +1462,15 @@ class _CellarHomeState extends State<CellarHome> {
           ),
         ),
       ),
-    Row(
+    Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Expanded(child: Text('${_environments.length} environments')),
+        CellarStatusPill(
+          '${_environments.length} environments',
+          icon: Icons.folder_open_outlined,
+        ),
         if (_host?.capabilities.any(
               (c) => c.feature == 'portable_backups' && c.available,
             ) ==
@@ -1379,7 +1491,7 @@ class _CellarHomeState extends State<CellarHome> {
     ),
     const SizedBox(height: 16),
     const _Notice(
-      'Development preview · M1',
+      'Development preview',
       'Wine prefixes initialize on first launch. Wine programs can access host resources; a prefix is not a security sandbox. Only run trusted EXEs.',
     ),
     if (_environments.isEmpty)
@@ -1393,8 +1505,15 @@ class _CellarHomeState extends State<CellarHome> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             ListTile(
-              leading: const Icon(Icons.folder_outlined),
-              title: Text(environment.name),
+              leading: CellarIconBadge(switch (environment.template) {
+                EnvironmentTemplate.gaming => Icons.sports_esports_outlined,
+                EnvironmentTemplate.application => Icons.apps_rounded,
+                _ => Icons.folder_outlined,
+              }),
+              title: Text(
+                environment.name,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
               subtitle: Text(
                 '${environment.template.label} · ${environment.dxvk == null ? "Wine builtin" : "DXVK ${environment.dxvk!.key.version}"} (next launch) · ${environment.vkd3d == null ? "D3D12 builtin" : "VKD3D-Proton ${environment.vkd3d!.key.version}"} · ${environment.nvapi == null ? 'NVAPI disabled' : 'NVAPI ${environment.nvapi!.key.version}'} · ${_runnerLabel(environment)}',
               ),
@@ -1550,13 +1669,7 @@ class _CellarHomeState extends State<CellarHome> {
                   ),
                   FilledButton.tonalIcon(
                     onPressed:
-                        _loading ||
-                            _availableRuntimes(environment).isEmpty ||
-                            _sessions.any(
-                              (s) =>
-                                  s.environmentId == environment.id &&
-                                  !s.state.terminal,
-                            )
+                        _loading || _availableRuntimes(environment).isEmpty
                         ? null
                         : () => _launch(environment),
                     icon: const Icon(Icons.play_arrow),
@@ -1569,6 +1682,18 @@ class _CellarHomeState extends State<CellarHome> {
         ),
       ),
   ];
+
+  List<ComponentEntry> get _visibleComponents {
+    final query = _componentSearch.text.trim().toLowerCase();
+    return _components.where((entry) {
+      if (_componentKind != 'all' && entry.kind != _componentKind) return false;
+      if (_installedOnly && !entry.installed) return false;
+      return query.isEmpty ||
+          '${entry.name} ${entry.provider} ${entry.key.version}'
+              .toLowerCase()
+              .contains(query);
+    }).toList();
+  }
 
   List<Widget> _componentPanel() => [
     const _Notice(
@@ -1595,21 +1720,156 @@ class _CellarHomeState extends State<CellarHome> {
             icon: const Icon(Icons.storage),
             label: const Text('Storage & removal'),
           ),
+          FilledButton.tonalIcon(
+            onPressed: _checkCatalogUpdates,
+            icon: const Icon(Icons.update),
+            label: const Text('Check catalog updates'),
+          ),
+          FilledButton.tonalIcon(
+            onPressed: _downloadCache,
+            icon: const Icon(Icons.download_outlined),
+            label: const Text('Download cache'),
+          ),
         ],
       ),
     ),
-    if (_componentError != null) Text(_componentError!),
-    for (final entry in _components)
+    if (_installTasks.isNotEmpty) ...[
+      const SizedBox(height: 12),
+      Text('Transfers', style: Theme.of(context).textTheme.titleMedium),
+      const SizedBox(height: 6),
+    ],
+    for (final task in _installTasks.reversed)
       Card(
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(entry.name, style: Theme.of(context).textTheme.titleMedium),
-              Text(
-                '${entry.provider} · ${entry.license} · ${entry.key.os}/${entry.key.arch}/${entry.key.abi}',
+              Text('${task.key.id} ${task.key.version} · ${task.phase}'),
+              if (!task.status.terminal)
+                LinearProgressIndicator(
+                  value: task.totalBytes != null && task.totalBytes! > 0
+                      ? (task.bytesProcessed / task.totalBytes!).clamp(0.0, 1.0)
+                      : null,
+                ),
+              if (task.error != null) Text(task.error!),
+              if (task.payloadPath != null) SelectableText(task.payloadPath!),
+              if (task.phase == 'downloading' && task.totalBytes != null)
+                TextButton(
+                  onPressed: () => _pauseInstall(task),
+                  child: const Text('Pause download'),
+                ),
+              if (task.status == InstallStatus.paused)
+                TextButton(
+                  onPressed:
+                      _installTasks.any(
+                        (t) => t.key == task.key && !t.status.terminal,
+                      )
+                      ? null
+                      : () => _resumeInstall(task),
+                  child: const Text('Resume download'),
+                ),
+              if (!task.status.terminal)
+                TextButton(
+                  onPressed: () => _cancelInstall(task),
+                  child: const Text('Cancel installation'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    if (_componentError != null) Text(_componentError!),
+    if (_components.isNotEmpty) ...[
+      const SizedBox(height: 12),
+      TextField(
+        key: const ValueKey('component-search'),
+        controller: _componentSearch,
+        onChanged: (_) => setState(() {}),
+        decoration: InputDecoration(
+          labelText: 'Search components',
+          prefixIcon: const Icon(Icons.search),
+          suffixIcon: _componentSearch.text.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: 'Clear component search',
+                  onPressed: () => setState(_componentSearch.clear),
+                  icon: const Icon(Icons.close),
+                ),
+        ),
+      ),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          for (final kind in const [
+            ('all', 'All types'),
+            ('runner', 'Runners'),
+            ('dxvk', 'DXVK'),
+            ('vkd3d', 'D3D12'),
+            ('nvapi', 'NVAPI'),
+          ])
+            ChoiceChip(
+              label: Text(kind.$2),
+              selected: _componentKind == kind.$1,
+              onSelected: (_) => setState(() => _componentKind = kind.$1),
+            ),
+          FilterChip(
+            label: const Text('Installed only'),
+            selected: _installedOnly,
+            onSelected: (selected) => setState(() => _installedOnly = selected),
+          ),
+          Text(
+            '${_visibleComponents.length} versions',
+            style: Theme.of(context).textTheme.labelMedium,
+          ),
+        ],
+      ),
+      const SizedBox(height: 12),
+      if (_visibleComponents.isEmpty)
+        const _Notice(
+          'No matching components',
+          'Try another filter or import a trusted manifest.',
+        ),
+    ],
+    for (final entry in _visibleComponents)
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  CellarIconBadge(
+                    entry.kind == 'runner'
+                        ? Icons.terminal
+                        : Icons.layers_outlined,
+                    size: 38,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          entry.name,
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '${entry.provider} · ${entry.license} · ${entry.key.os}/${entry.key.arch}/${entry.key.abi}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
+              const SizedBox(height: 8),
               if (entry.localOnly) const Text('Local archive only'),
               if (entry.hostDependency != null)
                 Text(
@@ -1621,7 +1881,11 @@ class _CellarHomeState extends State<CellarHome> {
                   'Archive: ${(entry.sizeBytes! / (1024 * 1024)).toStringAsFixed(1)} MiB',
                 ),
               if (entry.installed) ...[
-                const Text('Verified · staged'),
+                const CellarStatusPill(
+                  'Verified · staged',
+                  icon: Icons.verified_outlined,
+                  positive: true,
+                ),
                 if (entry.kind == 'dxvk' ||
                     entry.kind == 'vkd3d' ||
                     entry.kind == 'nvapi' ||
@@ -1651,7 +1915,11 @@ class _CellarHomeState extends State<CellarHome> {
                     ],
                   ),
               ] else if (!entry.hostCompatible)
-                const Text('Incompatible host target')
+                const CellarStatusPill(
+                  'Incompatible host target',
+                  icon: Icons.warning_amber_outlined,
+                  warning: true,
+                )
               else
                 Wrap(
                   spacing: 8,
@@ -1681,56 +1949,10 @@ class _CellarHomeState extends State<CellarHome> {
           ),
         ),
       ),
-    for (final task in _installTasks.reversed)
-      Card(
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('${task.key.id} ${task.key.version} · ${task.phase}'),
-              if (!task.status.terminal)
-                LinearProgressIndicator(
-                  value: task.totalBytes != null && task.totalBytes! > 0
-                      ? (task.bytesProcessed / task.totalBytes!).clamp(0.0, 1.0)
-                      : null,
-                ),
-              if (task.error != null) Text(task.error!),
-              if (task.payloadPath != null) SelectableText(task.payloadPath!),
-              if (!task.status.terminal)
-                TextButton(
-                  onPressed: () => _cancelInstall(task),
-                  child: const Text('Cancel installation'),
-                ),
-            ],
-          ),
-        ),
-      ),
     ..._runtimePanel(),
   ];
 
   List<Widget> _runtimePanel() => [
-    if (widget.client is DesktopClient && _host?.platform == 'linux')
-      Card(
-        child: ListTile(
-          title: const Text('File manager integration'),
-          subtitle: const Text(
-            'Register Wine Cellar in Open With for local EXE and MSI files. Does not change default associations.',
-          ),
-          trailing: Wrap(
-            children: [
-              TextButton(
-                onPressed: () => _desktopAction('register'),
-                child: const Text('Register'),
-              ),
-              TextButton(
-                onPressed: () => _desktopAction('unregister'),
-                child: const Text('Unregister'),
-              ),
-            ],
-          ),
-        ),
-      ),
     const _Notice(
       'Wine runtimes',
       'System Wine and installed managed versions. Managed runners check integrity and host loader compatibility before launch.',
@@ -1743,7 +1965,7 @@ class _CellarHomeState extends State<CellarHome> {
     for (final runtime in _runtimes)
       Card(
         child: ListTile(
-          leading: const Icon(Icons.terminal),
+          leading: const CellarIconBadge(Icons.terminal),
           title: Text(runtime.name),
           subtitle: SelectableText(runtime.executable),
         ),
@@ -1769,7 +1991,19 @@ class _CellarHomeState extends State<CellarHome> {
                 session.executable,
                 style: Theme.of(context).textTheme.titleMedium,
               ),
-              Text('${session.state.name} · ${session.runtimeId}'),
+              const SizedBox(height: 7),
+              CellarStatusPill(
+                '${session.state.name} · ${session.runtimeId}',
+                icon: session.state.terminal
+                    ? Icons.history
+                    : Icons.play_circle_outline,
+                positive:
+                    session.state == SessionStatus.running ||
+                    (session.exitCode == 0),
+                warning:
+                    session.state == SessionStatus.failed ||
+                    session.state == SessionStatus.interrupted,
+              ),
               if (session.exitCode != null)
                 Text('Exit code: ${session.exitCode}'),
               if (session.error != null) Text(session.error!),
@@ -1829,6 +2063,46 @@ class _CellarHomeState extends State<CellarHome> {
   ];
 
   List<Widget> _hostPanel() => [
+    if (widget.client is DesktopClient && _host?.platform == 'linux')
+      Card(
+        child: ListTile(
+          title: const Text('File manager integration'),
+          subtitle: const Text(
+            'Register Wine Cellar in Open With for local EXE and MSI files. Does not change default associations.',
+          ),
+          trailing: Wrap(
+            children: [
+              TextButton(
+                onPressed: () => _desktopAction('register'),
+                child: const Text('Register'),
+              ),
+              TextButton(
+                onPressed: () => _desktopAction('unregister'),
+                child: const Text('Unregister'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    if (widget.client is StorageDirectoryClient)
+      Card(
+        child: ListTile(
+          title: const Text('Storage directories'),
+          subtitle: const Text(
+            'Open a separate library on a selected local directory; never moves current data.',
+          ),
+          trailing: OutlinedButton(
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (_) => StorageDirectoryDialog(
+                client: widget.client as StorageDirectoryClient,
+              ),
+            ),
+            child: const Text('Choose directory'),
+          ),
+        ),
+      ),
+
     const _Notice(
       'Host capabilities',
       'Only implemented and detected capabilities are enabled.',
@@ -1855,13 +2129,31 @@ class _Notice extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Card(
     child: Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
+      padding: const EdgeInsets.all(16),
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 6),
-          Text(description),
+          const CellarIconBadge(Icons.info_outline, size: 36),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  description,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     ),
@@ -2559,6 +2851,8 @@ class _SnapshotDialog extends StatefulWidget {
 
 class _SnapshotDialogState extends State<_SnapshotDialog> {
   final _name = TextEditingController();
+  bool _requireReflink = false;
+  String? _incrementalBase;
   Timer? _timer;
   List<PrefixSnapshot> _snapshots = [];
   List<SnapshotTask> _tasks = [];
@@ -2613,6 +2907,11 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
         setState(() {
           _tasks = tasks;
           _snapshots = snapshots;
+          if (!_snapshots.any(
+            (s) => s.id == _incrementalBase && !s.pendingRecovery,
+          )) {
+            _incrementalBase = null;
+          }
           _environment =
               environments
                   .where((e) => e.id == widget.environment.id)
@@ -2781,6 +3080,50 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
                 maxLength: 80,
                 decoration: const InputDecoration(labelText: 'Snapshot name'),
               ),
+              if (_snapshots.any((s) => !s.pendingRecovery))
+                DropdownButtonFormField<String>(
+                  key: ValueKey(_incrementalBase ?? ''),
+                  initialValue: _incrementalBase ?? '',
+                  decoration: const InputDecoration(
+                    labelText: 'Incremental snapshot base (optional)',
+                  ),
+                  items: [
+                    const DropdownMenuItem(
+                      value: '',
+                      child: Text('No incremental base'),
+                    ),
+                    for (final snapshot in _snapshots.where(
+                      (s) => !s.pendingRecovery,
+                    ))
+                      DropdownMenuItem(
+                        value: snapshot.id,
+                        child: Text(snapshot.name),
+                      ),
+                  ],
+                  onChanged: _busy
+                      ? null
+                      : (value) => setState(() {
+                          _incrementalBase = value == null || value.isEmpty
+                              ? null
+                              : value;
+                          if (_incrementalBase != null) _requireReflink = false;
+                        }),
+                ),
+              if (_incrementalBase != null)
+                const Text(
+                  'Reuses unchanged file data from the verified internal snapshot. Stored snapshot files must not be edited manually. The base may be deleted later; the new snapshot remains restorable.',
+                ),
+              CheckboxListTile(
+                value: _requireReflink,
+                title: const Text('Require copy-on-write snapshot'),
+                subtitle: const Text(
+                  'Only succeeds when the filesystem can clone file data without duplicating extents. Normal snapshots fall back to a byte copy.',
+                ),
+                onChanged: _busy || _incrementalBase != null
+                    ? null
+                    : (value) =>
+                          setState(() => _requireReflink = value ?? false),
+              ),
               FilledButton.icon(
                 onPressed: _busy || _initial
                     ? null
@@ -2795,6 +3138,8 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
                             () => widget.client.createSnapshot(
                               widget.environment.id,
                               name,
+                              requireReflink: _requireReflink,
+                              incrementalBase: _incrementalBase,
                             ),
                           ),
                         );
@@ -2852,6 +3197,11 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
                 Text(
                   '${tasks.last.operation.name} · ${tasks.last.status.name} · ${tasks.last.phase} · ${_size(tasks.last.bytesProcessed)}',
                 ),
+                if (tasks.last.deduplicatedBytes > 0)
+                  Text(
+                    'Unchanged file data reused: ${_size(tasks.last.deduplicatedBytes)} (logical size)',
+                  ),
+
                 if (tasks.last.error != null) Text(tasks.last.error!),
                 if (!tasks.last.status.terminal)
                   TextButton(

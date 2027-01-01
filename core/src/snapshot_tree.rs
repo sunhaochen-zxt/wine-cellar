@@ -211,6 +211,47 @@ impl PortableEntry {
         }
     }
 }
+/// New independent destination inode; opportunistic clone shares only
+/// filesystem-managed copy-on-write extents, never a mutable hardlink.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopyStrategy {
+    PreferReflink,
+    RequireReflink,
+}
+fn try_reflink(input: &File, output: &File, strategy: CopyStrategy) -> Result<bool> {
+    if input.metadata()?.len() == 0 {
+        return Ok(false); // no allocated file contents worth cloning
+    }
+    let rc = unsafe { libc::ioctl(output.as_raw_fd(), libc::FICLONE, input.as_raw_fd()) };
+    if rc == 0 {
+        let src = input.metadata()?;
+        let dst = output.metadata()?;
+        if dst.len() != src.len() || (src.dev(), src.ino()) == (dst.dev(), dst.ino()) {
+            return Err(err(
+                "reflink_invalid",
+                "Filesystem clone did not create an independent file of the correct size",
+            ));
+        }
+        return Ok(true);
+    }
+    let e = std::io::Error::last_os_error();
+    if matches!(
+        e.raw_os_error(),
+        Some(libc::EOPNOTSUPP | libc::EXDEV | libc::EINVAL | libc::ENOTTY | libc::ENOSYS)
+    ) {
+        if strategy == CopyStrategy::RequireReflink {
+            return Err(err(
+                "reflink_unavailable",
+                "Copy-on-write cloning is not supported for this file/filesystem. No snapshot published; select normal snapshot to allow a byte copy.",
+            ));
+        }
+        // Never assume an unsupported ioctl left an empty destination.
+        output.set_len(0)?;
+        return Ok(false);
+    }
+    Err(e.into())
+}
+
 struct Walker<'a> {
     hash: Sha256,
     bytes: u64,
@@ -222,6 +263,7 @@ struct Walker<'a> {
     sync_source: bool,
     portable: bool,
     managed_top: bool,
+    copy_strategy: CopyStrategy,
     sink: Option<&'a mut dyn TreeSink>,
 }
 impl Walker<'_> {
@@ -476,6 +518,11 @@ impl Walker<'_> {
                     ),
                     None => None,
                 };
+                let reflink = output
+                    .as_ref()
+                    .map(|file| try_reflink(&input, file, self.copy_strategy))
+                    .transpose()?
+                    .unwrap_or(false);
                 self.record(
                     &child_rel,
                     b"file",
@@ -506,7 +553,9 @@ impl Walker<'_> {
                     if n == 0 {
                         return Err(err("prefix_changed", "A file shrank during snapshot"));
                     }
-                    if let Some(output) = &mut output {
+                    if let Some(output) = &mut output
+                        && !reflink
+                    {
                         output.write_all(&buf[..n])?;
                     }
                     if let Some(sink) = &mut self.sink {
@@ -561,6 +610,21 @@ pub fn walk_tree(
     sync_source: bool,
     progress: &mut dyn FnMut(u64) -> Result<()>,
 ) -> Result<TreeDigest> {
+    walk_tree_with_strategy(
+        root,
+        dest,
+        sync_source,
+        CopyStrategy::PreferReflink,
+        progress,
+    )
+}
+pub(crate) fn walk_tree_with_strategy(
+    root: &Path,
+    dest: Option<&Path>,
+    sync_source: bool,
+    copy_strategy: CopyStrategy,
+    progress: &mut dyn FnMut(u64) -> Result<()>,
+) -> Result<TreeDigest> {
     no_nested_mounts(root)?;
     let dir = open_dir(root)?;
     let mut walker = Walker {
@@ -574,6 +638,7 @@ pub fn walk_tree(
         sync_source,
         portable: false,
         managed_top: true,
+        copy_strategy,
         sink: None,
     };
     walker.field(b"wine-cellar-prefix-tree-v1-xattrs");
@@ -608,6 +673,7 @@ pub(crate) fn portable_tree<'a>(
         sync_source: false,
         portable: true,
         managed_top: true,
+        copy_strategy: CopyStrategy::PreferReflink,
         sink,
     };
     walker.field(b"wine-cellar-portable-tree-v1");
@@ -646,6 +712,7 @@ pub(crate) fn walk_external_prefix(
         sync_source: false,
         portable: false,
         managed_top: false,
+        copy_strategy: CopyStrategy::PreferReflink,
         sink: None,
     };
     walker.field(b"wine-cellar-external-prefix-v1");
@@ -658,4 +725,208 @@ pub(crate) fn walk_external_prefix(
         bytes: walker.bytes,
         objects: walker.objects,
     })
+}
+
+/// Visit regular files by directory descriptors, not symlink targets.
+fn regular_files(
+    root: &Path,
+    visit: &mut dyn FnMut(&File, &Path, &Path, Metadata) -> Result<()>,
+) -> Result<()> {
+    fn scan(
+        dir: &File,
+        rel: &Path,
+        dev: u64,
+        depth: usize,
+        count: &mut u64,
+        visit: &mut dyn FnMut(&File, &Path, &Path, Metadata) -> Result<()>,
+    ) -> Result<()> {
+        if depth > MAX_DEPTH {
+            return Err(err("snapshot_limit", "Directory nesting exceeds limit"));
+        }
+        let path = descriptor(dir);
+        let entries = fs::read_dir(path)?
+            .take((MAX_OBJECTS + 1) as usize)
+            .collect::<std::io::Result<Vec<_>>>()?;
+        for entry in entries {
+            *count += 1;
+            if *count > MAX_OBJECTS {
+                return Err(err("snapshot_limit", "Too many prefix objects"));
+            }
+            let name = PathBuf::from(entry.file_name());
+            if depth == 0 && name == Path::new(".session.lock") {
+                continue;
+            }
+            let child = descriptor(dir).join(&name);
+            let relative = rel.join(&name);
+            let meta = fs::symlink_metadata(&child)?;
+            if meta.dev() != dev || meta.uid() != unsafe { libc::geteuid() } {
+                return Err(err(
+                    "unsafe_snapshot",
+                    "Unexpected source owner or filesystem",
+                ));
+            }
+            if meta.is_dir() {
+                let opened = open_dir(&child)?;
+                if !metadata_same(&meta, &opened.metadata()?) {
+                    return Err(err(
+                        "prefix_changed",
+                        "Directory changed during deduplication",
+                    ));
+                }
+                scan(&opened, &relative, dev, depth + 1, count, visit)?;
+            } else if meta.is_file() {
+                visit(dir, &name, &relative, meta)?;
+            } else if !meta.file_type().is_symlink() {
+                return Err(err("unsafe_snapshot", "Special file in snapshot"));
+            }
+        }
+        Ok(())
+    }
+    no_nested_mounts(root)?;
+    let root = open_dir(root)?;
+    scan(
+        &root,
+        Path::new(""),
+        root.metadata()?.dev(),
+        0,
+        &mut 0,
+        visit,
+    )
+}
+
+fn optional_base_parent(root: &Path, relative: &Path) -> Result<Option<File>> {
+    let mut dir = open_dir(root)?;
+    for part in relative.parent().unwrap().components() {
+        let std::path::Component::Normal(name) = part else {
+            return Err(err("unsafe_snapshot", "Invalid relative snapshot path"));
+        };
+        match open_dir(&descriptor(&dir).join(name)) {
+            Ok(next) => dir = next,
+            Err(e) if e.code == "io_error" => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(Some(dir))
+}
+fn data_metadata_same(a: &Metadata, b: &Metadata) -> bool {
+    a.is_file()
+        && b.is_file()
+        && a.mode() == b.mode()
+        && a.uid() == b.uid()
+        && a.gid() == b.gid()
+        && a.len() == b.len()
+        && a.mtime() == b.mtime()
+        && a.mtime_nsec() == b.mtime_nsec()
+}
+
+/// Deduplicate only newly staged, immutable snapshot files against an already
+/// verified immutable base. Never link an inode belonging to the live tree.
+/// Existing intra-tree hardlink groups remain untouched. Parent directory
+/// mtimes are restored after each staged replacement, preserving tree digests.
+/// The caller rechecks both whole snapshots and the live source before publish.
+pub(crate) fn deduplicate_snapshot(
+    live: &Path,
+    base: &Path,
+    stage: &Path,
+    progress: &mut dyn FnMut(u64) -> Result<()>,
+) -> Result<u64> {
+    use std::collections::HashSet;
+    let mut live_inodes = HashSet::new();
+    regular_files(live, &mut |_, _, _, meta| {
+        progress(0)?;
+        live_inodes.insert((meta.dev(), meta.ino()));
+        Ok(())
+    })?;
+    let mut used = HashSet::new();
+    let mut shared = 0u64;
+    regular_files(stage, &mut |parent, name, relative, meta| {
+        progress(shared)?;
+        // Never alter linkage among independent files inside the staged tree.
+        if meta.nlink() != 1 || meta.len() == 0 {
+            return Ok(());
+        }
+        let Some(base_dir) = optional_base_parent(base, relative)? else {
+            return Ok(());
+        };
+        let base_path = descriptor(&base_dir).join(name);
+        let base_meta = match fs::symlink_metadata(&base_path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        if !data_metadata_same(&meta, &base_meta) || meta.dev() != base_meta.dev() {
+            return Ok(());
+        }
+        let identity = (base_meta.dev(), base_meta.ino());
+        if live_inodes.contains(&identity) || used.contains(&identity) {
+            return Ok(());
+        }
+        let current = descriptor(parent).join(name);
+        let mut a = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&current)?;
+        let mut b = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&base_path)?;
+        if !metadata_same(&meta, &a.metadata()?) || !metadata_same(&base_meta, &b.metadata()?) {
+            return Err(err(
+                "prefix_changed",
+                "A snapshot file changed during deduplication",
+            ));
+        }
+        if file_attributes(&a)? != file_attributes(&b)? {
+            return Ok(());
+        }
+        let mut left = [0u8; 64 * 1024];
+        let mut right = [0u8; 64 * 1024];
+        let mut remaining = meta.len();
+        while remaining > 0 {
+            progress(shared)?;
+            let n = remaining.min(left.len() as u64) as usize;
+            a.read_exact(&mut left[..n])?;
+            b.read_exact(&mut right[..n])?;
+            if left[..n] != right[..n] {
+                return Ok(());
+            }
+            remaining -= n as u64;
+        }
+        if !metadata_same(&meta, &a.metadata()?) || !metadata_same(&base_meta, &b.metadata()?) {
+            return Err(err(
+                "prefix_changed",
+                "A snapshot file changed while comparing content",
+            ));
+        }
+        let parent_before = parent.metadata()?;
+        let temp = tempfile::Builder::new()
+            .prefix(".snapshot-link-")
+            .tempfile_in(descriptor(parent))?;
+        fs::remove_file(temp.path())?;
+        fs::hard_link(&base_path, temp.path())?;
+        let linked = fs::symlink_metadata(temp.path())?;
+        if !linked.is_file()
+            || (linked.dev(), linked.ino()) != identity
+            || !data_metadata_same(&meta, &linked)
+        {
+            return Err(err(
+                "snapshot_modified",
+                "Base inode changed while linking staged data",
+            ));
+        }
+        fs::rename(temp.path(), &current)?;
+        parent.set_times(
+            FileTimes::new()
+                .set_modified(parent_before.modified()?)
+                .set_accessed(parent_before.accessed()?),
+        )?;
+        parent.sync_all()?;
+        used.insert(identity);
+        shared = shared
+            .checked_add(meta.len())
+            .ok_or_else(|| err("snapshot_limit", "Shared size overflow"))?;
+        progress(shared)?;
+        Ok(())
+    })?;
+    Ok(shared)
 }

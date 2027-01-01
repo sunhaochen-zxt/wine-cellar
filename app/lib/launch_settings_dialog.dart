@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'core/models.dart';
@@ -21,6 +23,40 @@ class LaunchSettingsDialog extends StatefulWidget {
   State<LaunchSettingsDialog> createState() => _LaunchSettingsDialogState();
 }
 
+class _CommandEditor {
+  _CommandEditor(HostCommandSetting? setting)
+    : mode = setting == null
+          ? 'inherit'
+          : setting.executable == null
+          ? 'disabled'
+          : 'command',
+      path = TextEditingController(text: setting?.executable ?? ''),
+      args = TextEditingController(
+        text: jsonEncode(setting?.arguments ?? const <String>[]),
+      );
+  String mode;
+  final TextEditingController path, args;
+  void dispose() {
+    path.dispose();
+    args.dispose();
+  }
+
+  HostCommandSetting? value() {
+    if (mode == 'inherit') return null;
+    if (mode == 'disabled') return const HostCommandSetting.disabled();
+    if (!path.text.startsWith('/')) {
+      throw const FormatException(
+        'Choose an absolute trusted executable path.',
+      );
+    }
+    final parsed = jsonDecode(args.text);
+    if (parsed is! List || parsed.any((v) => v is! String)) {
+      throw const FormatException('Arguments must be a JSON array of strings.');
+    }
+    return HostCommandSetting.command(path.text, parsed.cast<String>());
+  }
+}
+
 class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
   late final TextEditingController _cwd = TextEditingController(
     text: widget.settings.workingDirectory ?? '',
@@ -40,12 +76,30 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
   late SyncPreference? _sync = widget.sync;
   late bool? _mangohud = widget.settings.mangohud;
   late bool? _gamemode = widget.settings.gamemode;
+  late bool? _gamescope = widget.settings.gamescope;
+  late bool? _disableDxvk = widget.settings.disableDxvk,
+      _disableVkd3d = widget.settings.disableVkd3d,
+      _disableNvapi = widget.settings.disableNvapi;
+  late final _gamescopeFps = TextEditingController(
+    text: widget.settings.gamescopeFps?.toString() ?? '',
+  );
+  late final _dxvkFps = TextEditingController(
+    text: widget.settings.dxvkFrameRate?.toString() ?? '',
+  );
+  late final _wrapper = _CommandEditor(widget.settings.wrapper),
+      _preLaunch = _CommandEditor(widget.settings.preLaunch),
+      _postLaunch = _CommandEditor(widget.settings.postLaunch);
   String? _error;
   @override
   void dispose() {
     _cwd.dispose();
     _env.dispose();
     _dlls.dispose();
+    _gamescopeFps.dispose();
+    _dxvkFps.dispose();
+    _wrapper.dispose();
+    _preLaunch.dispose();
+    _postLaunch.dispose();
     super.dispose();
   }
 
@@ -65,6 +119,18 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
       result[name] = value;
     }
     return result;
+  }
+
+  int? _rate(TextEditingController controller) {
+    final text = controller.text.trim();
+    if (text.isEmpty) return null;
+    final v = int.tryParse(text);
+    if (v == null || v < 0 || v > 1000) {
+      throw const FormatException(
+        'Frame rate must be between 0 and 1000 FPS, or blank to inherit.',
+      );
+    }
+    return v;
   }
 
   void _submit() {
@@ -97,6 +163,15 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
         gpu: _gpu,
         mangohud: _mangohud,
         gamemode: _gamemode,
+        gamescope: _gamescope,
+        gamescopeFps: _rate(_gamescopeFps),
+        dxvkFrameRate: _rate(_dxvkFps),
+        disableDxvk: _disableDxvk,
+        disableVkd3d: _disableVkd3d,
+        disableNvapi: _disableNvapi,
+        wrapper: _wrapper.value(),
+        preLaunch: _preLaunch.value(),
+        postLaunch: _postLaunch.value(),
       );
       Navigator.pop(context, (settings, _sync));
     } on FormatException catch (error) {
@@ -155,6 +230,75 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
     );
   }
 
+  Widget _graphicsOverride(
+    String name,
+    bool? value,
+    void Function(bool?) change,
+  ) => DropdownButtonFormField<String>(
+    isExpanded: true,
+    initialValue: value == null
+        ? 'inherit'
+        : value
+        ? 'disable'
+        : 'enable',
+    decoration: InputDecoration(labelText: name),
+    items: [
+      const DropdownMenuItem(
+        value: 'inherit',
+        child: Text('Inherit / selected prefix components'),
+      ),
+      DropdownMenuItem(
+        value: 'disable',
+        child: Text('Disable $name for this launch'),
+      ),
+      DropdownMenuItem(
+        value: 'enable',
+        child: Text('Use $name if selected in prefix'),
+      ),
+    ],
+    onChanged: (v) =>
+        change(v == null || v == 'inherit' ? null : v == 'disable'),
+  );
+
+  Widget _hostCommand(String label, _CommandEditor editor) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      DropdownButtonFormField<String>(
+        isExpanded: true,
+        initialValue: editor.mode,
+        decoration: InputDecoration(labelText: label),
+        items: const [
+          DropdownMenuItem(value: 'inherit', child: Text('Inherit / off')),
+          DropdownMenuItem(value: 'disabled', child: Text('Explicitly off')),
+          DropdownMenuItem(
+            value: 'command',
+            child: Text('Run trusted local executable'),
+          ),
+        ],
+        onChanged: (v) {
+          if (v != null) setState(() => editor.mode = v);
+        },
+      ),
+      if (editor.mode == 'command') ...[
+        TextField(
+          controller: editor.path,
+          decoration: InputDecoration(
+            labelText: '$label executable (absolute path)',
+          ),
+        ),
+        TextField(
+          controller: editor.args,
+          minLines: 1,
+          maxLines: 3,
+          decoration: InputDecoration(
+            labelText: '$label literal arguments (JSON string array)',
+            helperText: 'Example: ["--flag", "file with spaces"]',
+          ),
+        ),
+      ],
+      const SizedBox(height: 12),
+    ],
+  );
   Widget _gameTool(
     String name,
     String feature,
@@ -306,6 +450,60 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
               'gamemode',
               _gamemode,
               (value) => setState(() => _gamemode = value),
+            ),
+            const SizedBox(height: 12),
+            ExpansionTile(
+              title: const Text('Advanced launch control'),
+              children: [
+                const Text(
+                  'Per-program graphics overrides do not change DLL files or other running programs. Disabling DXVK also disables dependent VKD3D and NVAPI. Built-in fallback depends on Wine.',
+                ),
+                _graphicsOverride(
+                  'DXVK',
+                  _disableDxvk,
+                  (v) => setState(() => _disableDxvk = v),
+                ),
+                _graphicsOverride(
+                  'VKD3D',
+                  _disableVkd3d,
+                  (v) => setState(() => _disableVkd3d = v),
+                ),
+                _graphicsOverride(
+                  'NVAPI',
+                  _disableNvapi,
+                  (v) => setState(() => _disableNvapi = v),
+                ),
+                const SizedBox(height: 12),
+                _gameTool(
+                  'Gamescope',
+                  'gamescope',
+                  _gamescope,
+                  (v) => setState(() => _gamescope = v),
+                ),
+                TextField(
+                  controller: _gamescopeFps,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Gamescope nested refresh (FPS)',
+                    helperText: 'Blank inherits; 0 omits the refresh override. Uses nested X11.',
+                  ),
+                ),
+                TextField(
+                  controller: _dxvkFps,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'DXVK FPS cap',
+                    helperText: 'Blank inherits; 0 requests uncapped.',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Host commands run as you, not inside a sandbox. Only choose trusted executables. Wrapper receives the original command and literal argv. Pre-hook failure aborts launch; post-hook runs after the tracked launcher exits (not necessarily all Wine descendants). Hooks time out after 60 seconds.',
+                ),
+                _hostCommand('Launch wrapper', _wrapper),
+                _hostCommand('Pre-launch hook', _preLaunch),
+                _hostCommand('Post-launch hook', _postLaunch),
+              ],
             ),
             if (_sync != null) ...[
               const SizedBox(height: 16),

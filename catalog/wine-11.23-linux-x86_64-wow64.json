@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "key": {
+    "id": "kron4ek-wine",
+    "version": "11.23",
+    "os": "linux",
+    "arch": "x86_64",
+    "abi": "glibc-wow64"
+  },
+  "name": "Wine 11.23 (development, WoW64)",
+  "kind": "runner",
+  "provider": "Kron4ek/Wine-Builds",
+  "license": "LGPL-2.1-or-later",
+  "source_url": "https://github.com/Kron4ek/Wine-Builds/tree/11.23",
+  "dependencies": [],
+  "conflicts": [],
+  "capabilities": [
+    "wine",
+    "wow64",
+    "development"
+  ],
+  "artifact": {
+    "url": "https://github.com/Kron4ek/Wine-Builds/releases/download/11.23/wine-11.23-amd64-wow64.tar.xz",
+    "sha256": "9f5cda8a0f5f8ca0e08337fd133952ae49f0eddf9f63a6879ccec47cdfcc294d",
+    "size_bytes": 98499932,
+    "format": "tar_xz"
+  }
+}

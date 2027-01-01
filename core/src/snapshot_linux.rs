@@ -334,7 +334,7 @@ impl Work {
     }
 }
 enum Request {
-    Create(String),
+    Create(String, bool, Option<String>),
     Restore(String),
     Migrate(String),
 }
@@ -423,8 +423,20 @@ fn perform(
     let data = stage.path().join("data");
     plain_dir(&data, true)?;
     match req {
-        Request::Create(name) => {
-            let digest = work.tree(parent, Some(&data), "copying_prefix")?;
+        Request::Create(name, require_reflink, incremental_base) => {
+            work.phase("copying_prefix");
+            let strategy = if require_reflink {
+                crate::snapshot_tree::CopyStrategy::RequireReflink
+            } else {
+                crate::snapshot_tree::CopyStrategy::PreferReflink
+            };
+            let digest = crate::snapshot_tree::walk_tree_with_strategy(
+                parent,
+                Some(&data),
+                false,
+                strategy,
+                &mut |b| work.progress(b),
+            )?;
             if digest != work.tree(&data, None, "verifying_snapshot")?
                 || digest != work.tree(parent, None, "checking_source")?
             {
@@ -432,6 +444,45 @@ fn perform(
                     "prefix_changed",
                     "Prefix changed during snapshot, no snapshot published",
                 ));
+            }
+            let mut deduplicated_bytes = 0;
+            if let Some(base_id) = incremental_base {
+                let base_path = records.join(&base_id);
+                let base = read_record(&base_path, env_id, &base_id)?;
+                if base.pending_recovery {
+                    return Err(err(
+                        "recovery_required",
+                        "Choose a completed snapshot as the incremental base",
+                    ));
+                }
+                let base_data = base_path.join("data");
+                if !matches(
+                    &base,
+                    &work.tree(&base_data, None, "verifying_incremental_base")?,
+                ) {
+                    return Err(err(
+                        "snapshot_modified",
+                        "Incremental base checksum does not match",
+                    ));
+                }
+                work.phase("deduplicating_unchanged_files");
+                deduplicated_bytes = crate::snapshot_tree::deduplicate_snapshot(
+                    parent,
+                    &base_data,
+                    &data,
+                    &mut |b| work.progress(b),
+                )?;
+                if !matches(
+                    &base,
+                    &work.tree(&base_data, None, "verifying_incremental_base")?,
+                ) || digest != work.tree(&data, None, "verifying_snapshot")?
+                    || digest != work.tree(parent, None, "checking_source")?
+                {
+                    return Err(err(
+                        "snapshot_modified",
+                        "Incremental base, copied data, or live source changed; no snapshot published",
+                    ));
+                }
             }
             quiescent(&prefix)?;
             work.phase("checking_stopped");
@@ -450,6 +501,7 @@ fn perform(
             let dest = records.join(&snapshot.id);
             rename_flags(stage.path(), &dest, libc::RENAME_NOREPLACE)?;
             sync_dir(&records)?;
+            state.deduplicated_bytes = deduplicated_bytes;
             state.status = TaskStatus::Succeeded;
             state.snapshot = Some(snapshot.clone());
             state.phase = "complete".into();
@@ -675,7 +727,7 @@ impl LinuxSnapshots {
             tasks.remove(0);
         }
         let operation = match request {
-            Request::Create(_) => SnapshotOperation::Create,
+            Request::Create(_, _, _) => SnapshotOperation::Create,
             Request::Restore(_) => SnapshotOperation::Restore,
             Request::Migrate(_) => SnapshotOperation::Migrate,
         };
@@ -686,6 +738,7 @@ impl LinuxSnapshots {
             status: TaskStatus::Running,
             phase: "checking_stopped".into(),
             bytes_processed: 0,
+            deduplicated_bytes: 0,
             error: None,
             snapshot: None,
         };
@@ -722,7 +775,30 @@ impl SnapshotService for LinuxSnapshots {
     fn create(&self, environment_id: &str, name: &str) -> Result<SnapshotTask> {
         self.start(
             environment_id,
-            Request::Create(validate_name(name)?.to_owned()),
+            Request::Create(validate_name(name)?.to_owned(), false, None),
+        )
+    }
+    fn create_cow(&self, environment_id: &str, name: &str) -> Result<SnapshotTask> {
+        self.start(
+            environment_id,
+            Request::Create(validate_name(name)?.to_owned(), true, None),
+        )
+    }
+    fn create_incremental(
+        &self,
+        environment_id: &str,
+        name: &str,
+        base: &str,
+    ) -> Result<SnapshotTask> {
+        if !valid_id(base, "snapshot-") {
+            return Err(err(
+                "invalid_snapshot",
+                "Choose a valid snapshot for incremental base",
+            ));
+        }
+        self.start(
+            environment_id,
+            Request::Create(validate_name(name)?.to_owned(), false, Some(base.into())),
         )
     }
     fn restore(&self, environment_id: &str, snapshot_id: &str) -> Result<SnapshotTask> {

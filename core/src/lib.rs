@@ -2,6 +2,8 @@
 #[cfg(unix)]
 pub mod component_store;
 #[cfg(target_os = "linux")]
+mod component_upstream;
+#[cfg(target_os = "linux")]
 pub mod component_usage;
 pub mod components;
 pub mod contracts;

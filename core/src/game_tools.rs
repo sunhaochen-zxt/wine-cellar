@@ -3,8 +3,8 @@
 //! anything and wrapping preserves literal argument boundaries.
 use crate::{
     domain::{Capability, CellarError, Feature, Result},
-    launch::CommandSpec,
-    launch_settings::LaunchSettings,
+    launch::{CommandSpec, SessionPlan},
+    launch_settings::{HostCommandSetting, LaunchSettings},
 };
 use std::{
     ffi::OsStr,
@@ -61,6 +61,7 @@ impl Tool {
 pub struct HostGameTools {
     mangohud: Tool,
     gamemode: Tool,
+    gamescope: Tool,
 }
 impl HostGameTools {
     pub fn discover() -> Self {
@@ -70,10 +71,15 @@ impl HostGameTools {
         Self {
             mangohud: Tool::find(path, Feature::MangoHud, "mangohud"),
             gamemode: Tool::find(path, Feature::GameMode, "gamemoderun"),
+            gamescope: Tool::find(path, Feature::Gamescope, "gamescope"),
         }
     }
     pub fn capabilities(&self) -> Vec<Capability> {
-        vec![self.mangohud.capability(), self.gamemode.capability()]
+        vec![
+            self.mangohud.capability(),
+            self.gamemode.capability(),
+            self.gamescope.capability(),
+        ]
     }
     pub fn configure(
         &self,
@@ -112,9 +118,131 @@ impl HostGameTools {
         }
         Ok(())
     }
+    pub fn configure_advanced(
+        &self,
+        defaults: &LaunchSettings,
+        overrides: &LaunchSettings,
+        plan: &mut SessionPlan,
+    ) -> Result<()> {
+        self.configure(defaults, overrides, &mut plan.launch)?;
+        if overrides.gamescope.or(defaults.gamescope) == Some(true) {
+            let gamescope = self.gamescope.path()?;
+            let env = Path::new("/usr/bin/env");
+            if !env
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            {
+                return Err(CellarError::new(
+                    "game_tool_unavailable",
+                    "Gamescope requires /usr/bin/env to select its nested X11 display",
+                ));
+            }
+            // Gamescope needs the real host display; the child must use its
+            // nested Xwayland DISPLAY, not the inherited host Wayland socket.
+            plan.launch
+                .unset_environment
+                .retain(|k| k != "DISPLAY" && k != "WAYLAND_DISPLAY");
+            wrap_args(
+                &mut plan.launch,
+                env,
+                vec!["-u".into(), "WAYLAND_DISPLAY".into(), "--".into()],
+            )?;
+            let mut args = vec![];
+            if let Some(fps) = overrides
+                .gamescope_fps
+                .or(defaults.gamescope_fps)
+                .filter(|fps| *fps > 0)
+            {
+                args.extend(["-r".into(), fps.to_string()]);
+            }
+            args.push("--".into());
+            wrap_args(&mut plan.launch, gamescope, args)?;
+        }
+        let selected = |a: &Option<Box<HostCommandSetting>>,
+                        b: &Option<Box<HostCommandSetting>>| {
+            b.clone().or(a.clone()).map(|v| *v)
+        };
+        let make_hook = |a: &Option<Box<HostCommandSetting>>,
+                         b: &Option<Box<HostCommandSetting>>|
+         -> Result<Option<CommandSpec>> {
+            let Some(HostCommandSetting::Command {
+                executable,
+                arguments,
+            }) = selected(a, b)
+            else {
+                return Ok(None);
+            };
+            let program = checked_command(&executable)?;
+            // Local trusted hooks are not Wine commands and do not inherit
+            // loader overrides. They get only an explicit prefix identifier.
+            Ok(Some(CommandSpec {
+                program,
+                args: arguments,
+                environment: std::collections::BTreeMap::from([(
+                    "CELLAR_PREFIX".into(),
+                    plan.prefix
+                        .to_str()
+                        .ok_or_else(|| CellarError::new("invalid_prefix", "Prefix must be UTF-8"))?
+                        .into(),
+                )]),
+                unset_environment: [
+                    "WINEPREFIX",
+                    "WINELOADER",
+                    "WINESERVER",
+                    "WINEDLLOVERRIDES",
+                    "WINEARCH",
+                    "WINEDLLPATH",
+                    "LD_PRELOAD",
+                    "LD_LIBRARY_PATH",
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+                working_directory: plan.launch.working_directory.clone(),
+            }))
+        };
+        plan.pre_launch = make_hook(&defaults.pre_launch, &overrides.pre_launch)?;
+        plan.post_launch = make_hook(&defaults.post_launch, &overrides.post_launch)?;
+        if let Some(HostCommandSetting::Command {
+            executable,
+            arguments,
+        }) = selected(&defaults.wrapper, &overrides.wrapper)
+        {
+            wrap_args(&mut plan.launch, &checked_command(&executable)?, arguments)?;
+        }
+        Ok(())
+    }
 }
 
+fn checked_command(path: &str) -> Result<PathBuf> {
+    let p = Path::new(path);
+    if !p.is_absolute() {
+        return Err(CellarError::new(
+            "invalid_host_command",
+            "Select an absolute trusted host executable",
+        ));
+    }
+    let p = p.canonicalize().map_err(|e| {
+        CellarError::new(
+            "invalid_host_command",
+            format!("Cannot open selected host executable: {e}"),
+        )
+    })?;
+    if !p
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    {
+        return Err(CellarError::new(
+            "invalid_host_command",
+            "Selected host command must be an executable regular file",
+        ));
+    }
+    Ok(p)
+}
 fn wrap(launch: &mut CommandSpec, wrapper: &Path) -> Result<()> {
+    wrap_args(launch, wrapper, vec![])
+}
+fn wrap_args(launch: &mut CommandSpec, wrapper: &Path, mut argv: Vec<String>) -> Result<()> {
     // CommandSpec stores string arguments. Reject a non-UTF8 or NUL path
     // rather than substituting bytes or changing an executable's identity.
     let program = launch
@@ -122,7 +250,7 @@ fn wrap(launch: &mut CommandSpec, wrapper: &Path) -> Result<()> {
         .to_str()
         .filter(|p| !p.as_bytes().contains(&0))
         .ok_or_else(|| CellarError::new("invalid_runtime", "Wrapper command path must be UTF-8"))?;
-    let mut argv = Vec::with_capacity(1 + launch.args.len());
+    argv.reserve(1 + launch.args.len());
     argv.push(program.to_owned());
     argv.append(&mut launch.args);
     launch.args = argv;
@@ -150,7 +278,8 @@ mod tests {
         let hud = dir.path().join("mangohud");
         let mode = dir.path().join("gamemoderun");
         let sentinel = dir.path().join("executed-during-discovery");
-        for path in [&hud, &mode] {
+        let scope = dir.path().join("gamescope");
+        for path in [&hud, &mode, &scope] {
             fs::write(path, format!("#!/bin/sh\ntouch '{}'\n", sentinel.display())).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
         }

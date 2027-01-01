@@ -1208,3 +1208,487 @@ fn metadata_edits_respect_exclusive_component_and_deletion_gate() {
     assert_eq!(c.ok("list_environments", Value::Null)[0]["name"], "Edited");
     assert_eq!(c.ok("list_applications", Value::Null)[0]["name"], "Edited");
 }
+
+#[test]
+fn advanced_launcher_hooks_gamescope_literal_args_caps_and_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let wine = bin.join("wine");
+    let script = fs::read_to_string(&wine).unwrap().replace(
+        "printf 'argv=%s\\n' \"${1:-}\"",
+        "printf 'argv=%s\\n' \"${1:-}\"; printf 'dxvk-rate=%s\\n' \"${DXVK_CONFIG-unset}\"",
+    );
+    executable(&wine, &script);
+    let scope = bin.join("gamescope");
+    executable(
+        &scope,
+        r#"#!/bin/sh
+printf 'gamescope-host=%s/%s\n' "$DISPLAY" "$WAYLAND_DISPLAY"
+printf 'gamescope-rate=%s/%s\n' "$1" "$2"
+[ "$1" = -r ] && shift 2
+[ "$1" = -- ] || exit 9
+shift
+export DISPLAY=:77
+exec "$@"
+"#,
+    );
+    let wrapper = dir.path().join("my wrapper");
+    executable(
+        &wrapper,
+        r#"#!/bin/sh
+printf 'wrapper=%s\n' "$1"
+shift
+exec "$@"
+"#,
+    );
+    let pre = dir.path().join("pre hook");
+    let post = dir.path().join("post hook");
+    executable(
+        &pre,
+        r#"#!/bin/sh
+printf 'pre=%s prefix=%s wineprefix=%s\n' "$1" "$CELLAR_PREFIX" "${WINEPREFIX-unset}"
+[ "$1" != fail ]
+"#,
+    );
+    executable(
+        &post,
+        r#"#!/bin/sh
+printf 'post=%s\n' "$1"
+[ "$1" != fail ]
+"#,
+    );
+    let exe = dir.path().join("Game.exe");
+    fs::write(&exe, b"MZ fixture").unwrap();
+    let mut c = Client::with_display(
+        &dir.path().join("data"),
+        &bin,
+        Some("wayland-host"),
+        Some(":5"),
+    );
+    let env = c.env("Advanced");
+    let mk = |p: &Path, arg: &str| json!({"kind":"command","executable":p,"arguments":[arg]});
+    let settings = json!({
+        "gamescope":true,"gamescope_fps":75,"dxvk_frame_rate":60,"environment":{"DXVK_CONFIG":"dxgi.hideAmdGpu = True; dxgi.maxFrameRate = 12","DXVK_FRAME_RATE":"12"},
+        "wrapper":mk(&wrapper,"wrapper literal ; touch INJECTED"),
+        "pre_launch":mk(&pre,"prep ; literal"),"post_launch":mk(&post,"cleanup")
+    });
+    c.ok(
+        "set_launch_settings",
+        json!({"environment_id":env,"settings":settings,"sync":"runner_default"}),
+    );
+    let first = result_id(&c.start(&env, &exe, &["literal ; touch INJECTED"]));
+    assert_eq!(c.wait(&first, &["exited", "failed"])["exit_code"], 0);
+    let logs = c.ok("session_logs", json!({"session_id":first}))["entries"].to_string();
+    for expected in [
+        "pre=prep ; literal",
+        "wineprefix=unset",
+        "wrapper=wrapper literal ; touch INJECTED",
+        "gamescope-host=:5/wayland-host",
+        "gamescope-rate=-r/75",
+        "argv=literal ; touch INJECTED",
+        "display=:77 wayland=unset",
+        "dxvk-rate=dxgi.maxFrameRate = 60;d3d9.maxFrameRate = 60;dxvk.maxFrameRate = 60",
+        "dxgi.hideAmdGpu = True",
+        "post=cleanup",
+    ] {
+        assert!(logs.contains(expected), "{expected}: {logs}");
+    }
+    assert!(logs.find("pre=prep").unwrap() < logs.find("argv=literal").unwrap());
+    assert!(logs.find("argv=literal").unwrap() < logs.find("post=cleanup").unwrap());
+    assert!(!dir.path().join("INJECTED").exists());
+    assert!(!logs.contains("maxFrameRate = 12"), "{logs}");
+    // Explicit per-program off overrides all inherited host commands and caps.
+    let req = |settings: Value, arg: &str| json!({"environment_id":env,"runtime_id":"system-wine","executable":exe,"arguments":[arg],"launch_settings":settings});
+    let disabled = json!({"gamescope":false,"dxvk_frame_rate":0,"wrapper":{"kind":"disabled"},"pre_launch":{"kind":"disabled"},"post_launch":{"kind":"disabled"}});
+    let second = c.ok("start_session", req(disabled, "clean"));
+    let id = second["id"].as_str().unwrap();
+    assert_eq!(c.wait(id, &["exited", "failed"])["exit_code"], 0);
+    let logs = c.ok("session_logs", json!({"session_id":id}))["entries"].to_string();
+    assert!(
+        logs.contains(
+            "dxvk-rate=dxgi.maxFrameRate = -1;d3d9.maxFrameRate = -1;dxvk.maxFrameRate = -1"
+        ) && !logs.contains("pre=prep")
+            && !logs.contains("gamescope-rate")
+            && !logs.contains("post=cleanup"),
+        "{logs}"
+    );
+    let failure = c.ok(
+        "start_session",
+        req(json!({"pre_launch":mk(&pre,"fail")}), "never-executed"),
+    );
+    let id = failure["id"].as_str().unwrap();
+    assert_eq!(
+        c.wait(id, &["exited", "failed"])["error"]["code"],
+        "host_hook_failed"
+    );
+    let logs = c.ok("session_logs", json!({"session_id":id}))["entries"].to_string();
+    assert!(
+        !logs.contains("argv=never-executed") && !logs.contains("post=cleanup"),
+        "{logs}"
+    );
+    let failure = c.ok(
+        "start_session",
+        req(json!({"post_launch":mk(&post,"fail")}), "run"),
+    );
+    assert_eq!(
+        c.wait(failure["id"].as_str().unwrap(), &["exited", "failed"])["error"]["code"],
+        "host_hook_failed"
+    );
+    // Native tools intentionally ignore trusted host command defaults.
+    let native = c.ok(
+        "launch_tool",
+        json!({"environment_id":env,"runtime_id":"system-wine","tool":{"kind":"winecfg"}}),
+    );
+    let id = native["id"].as_str().unwrap();
+    c.wait(id, &["exited", "failed"]);
+    let logs = c.ok("session_logs", json!({"session_id":id}))["entries"].to_string();
+    assert!(
+        !logs.contains("pre=prep")
+            && !logs.contains("gamescope-rate")
+            && !logs.contains("post=cleanup"),
+        "{logs}"
+    );
+    assert_eq!(
+        c.call(
+            "start_session",
+            req(
+                json!({"wrapper":{"kind":"command","executable":"relative","arguments":[]}}),
+                "bad"
+            )
+        )["error"]["code"],
+        "invalid_launch_settings"
+    );
+}
+
+#[test]
+fn per_application_graphics_bypass_keeps_shared_prefix_payload_and_next_program_native() {
+    use sha2::{Digest, Sha256};
+    use wine_cellar_core::components::{DXVK_DLLS, NVAPI_32_DLLS, NVAPI_64_DLLS, VKD3D_DLLS};
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let wine = bin.join("wine");
+    let script=fs::read_to_string(&wine).unwrap()
+        .replace("printf 'initialized\\n';","mkdir -p \"$WINEPREFIX/drive_c/windows/system32\" \"$WINEPREFIX/drive_c/windows/syswow64\"; printf 'initialized\\n';")
+        .replace("printf 'argv=%s\\n' \"${1:-}\"","printf 'argv=%s\\n' \"${1:-}\"; printf 'dlls=%s nvapi=%s\\n' \"${WINEDLLOVERRIDES-unset}\" \"${DXVK_ENABLE_NVAPI-unset}\"");
+    executable(&wine, &script);
+    let data = dir.path().join("data");
+    let mut c = Client::new(&data, &bin);
+    let env = c.env("Graphics bypass");
+    let mut install = |kind: &str, version: &str, dir32: &str, n64: &[&str], n32: &[&str]| {
+        let archive = dir.path().join(format!("{kind}.tar"));
+        let mut tar = tar::Builder::new(fs::File::create(&archive).unwrap());
+        for (arch, machine, names) in [("x64", 0x8664u16, n64), (dir32, 0x14cu16, n32)] {
+            for name in names {
+                let mut pe = vec![0u8; 128];
+                pe[..2].copy_from_slice(b"MZ");
+                pe[60..64].copy_from_slice(&64u32.to_le_bytes());
+                pe[64..68].copy_from_slice(b"PE\0\0");
+                pe[68..70].copy_from_slice(&machine.to_le_bytes());
+                let mut header = tar::Header::new_gnu();
+                header.set_mode(0o644);
+                header.set_size(pe.len() as u64);
+                tar.append_data(
+                    &mut header,
+                    format!("{arch}/{name}"),
+                    std::io::Cursor::new(pe),
+                )
+                .unwrap();
+            }
+        }
+        tar.finish().unwrap();
+        drop(tar);
+        let bytes = fs::read(&archive).unwrap();
+        let key = json!({"id":format!("{kind}-fixture"),"version":version,"os":"linux","arch":"x86_64","abi":"windows-pe"});
+        c.ok("register_component",json!({"schema_version":1,"key":key,"name":kind,"kind":kind,"provider":"Test","license":"GPL-3.0-only","source_url":"https://example.com/source","dependencies":[],"conflicts":[],"capabilities":[],"artifact":{"url":"https://example.com/component.tar","sha256":format!("{:x}",Sha256::digest(&bytes)),"size_bytes":bytes.len(),"format":"tar"}}));
+        let task = c.ok(
+            "install_component",
+            json!({"key":key,"local_archive":archive}),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let all = c.ok("list_install_tasks", Value::Null);
+            let state = all
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == task["id"])
+                .unwrap();
+            if state["status"] == "succeeded" {
+                break;
+            }
+            assert_ne!(state["status"], "failed", "{state}");
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        key
+    };
+    let dx = install("dxvk", "2.7.1", "x32", &DXVK_DLLS, &DXVK_DLLS);
+    let vk = install("vkd3d", "3.2", "x86", &VKD3D_DLLS, &VKD3D_DLLS);
+    let nv = install("nvapi", "0.9.3", "x32", &NVAPI_64_DLLS, &NVAPI_32_DLLS);
+    c.ok(
+        "select_graphics_stack",
+        json!({"environment_id":env,"dxvk_key":dx,"vkd3d_key":vk,"nvapi_key":nv}),
+    );
+    let exe = dir.path().join("Game.exe");
+    fs::write(&exe, b"MZ fixture").unwrap();
+    let first = result_id(&c.start(&env, &exe, &["hold"]));
+    c.wait(&first, &["running"]);
+    let prefix = data.join("environments").join(&env).join("prefix");
+    let dxfile = prefix.join("drive_c/windows/system32/d3d11.dll");
+    let before = fs::read(&dxfile).unwrap();
+    let disabled=c.ok("start_session",json!({"environment_id":env,"runtime_id":"system-wine","executable":exe,"arguments":["bypass"],"launch_settings":{"disable_dxvk":true}}));
+    let id = disabled["id"].as_str().unwrap();
+    assert_eq!(c.wait(id, &["exited", "failed"])["exit_code"], 0);
+    let logs = c.ok("session_logs", json!({"session_id":id}))["entries"].to_string();
+    assert!(
+        logs.contains(
+            "d3d8,d3d9,d3d10core,d3d11,dxgi=b;d3d12,d3d12core=b;nvapi,nvapi64,nvofapi64= nvapi=0"
+        ),
+        "{logs}"
+    );
+    assert_eq!(fs::read(&dxfile).unwrap(), before);
+    let first_logs = c.ok("session_logs", json!({"session_id":first}))["entries"].to_string();
+    assert!(
+        first_logs.contains(
+            "d3d8,d3d9,d3d10core,d3d11,dxgi=n;d3d12,d3d12core=n;nvapi,nvapi64,nvofapi64=n nvapi=1"
+        ),
+        "{first_logs}"
+    );
+    let next = result_id(&c.start(&env, &exe, &["native"]));
+    assert_eq!(c.wait(&next, &["exited", "failed"])["exit_code"], 0);
+    let logs = c.ok("session_logs", json!({"session_id":next}))["entries"].to_string();
+    assert!(
+        logs.contains(
+            "d3d8,d3d9,d3d10core,d3d11,dxgi=n;d3d12,d3d12core=n;nvapi,nvapi64,nvofapi64=n nvapi=1"
+        ),
+        "{logs}"
+    );
+    assert_eq!(fs::read(&dxfile).unwrap(), before);
+    c.ok("stop_session", json!({"session_id":first,"mode":"force"}));
+    c.wait(&first, &["exited", "failed"]);
+}
+
+#[test]
+fn configuration_import_does_not_activate_external_host_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let mut c = Client::new(&dir.path().join("data"), &bin);
+    let env = c.env("Export");
+    let command = json!({"kind":"command","executable":"/bin/true","arguments":[]});
+    c.ok("set_launch_settings",json!({"environment_id":env,"settings":{"wrapper":command,"pre_launch":command,"post_launch":command},"sync":"runner_default"}));
+    let path = dir.path().join("portable.json");
+    let wait = |c: &mut Client, task: &Value| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let all = c.ok("list_backup_tasks", Value::Null);
+            let state = all
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == task["id"])
+                .unwrap();
+            if state["status"] == "succeeded" {
+                return state.clone();
+            }
+            assert_ne!(state["status"], "failed", "{state}");
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let exported = c.ok("export_config", json!({"environment_id":env,"path":path}));
+    wait(&mut c, &exported);
+    let mut contents: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for key in ["wrapper", "pre_launch", "post_launch"] {
+        assert_eq!(contents["launch_settings"][key], Value::Null);
+        contents["launch_settings"][key] = command.clone();
+    }
+    fs::write(&path, serde_json::to_vec(&contents).unwrap()).unwrap();
+    let task = c.ok("import_config", json!({"path":path,"name":"Imported"}));
+    let result = wait(&mut c, &task);
+    let settings = &result["environment"]["launch_settings"];
+    assert_eq!(settings["wrapper"], Value::Null);
+    assert_eq!(settings["pre_launch"], Value::Null);
+    assert_eq!(settings["post_launch"], Value::Null);
+}
+
+#[test]
+fn incremental_snapshot_reuses_only_immutable_unchanged_files_and_survives_base_deletion() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let root = dir.path().join("data");
+    let exe = dir.path().join("App.exe");
+    fs::write(&exe, b"MZ").unwrap();
+    let mut c = Client::new(&root, &bin);
+    let (env, prefix) = init_snapshot_fixture(&mut c, &root, &exe, "Incremental");
+    let big = prefix.join("unchanged.dat");
+    let bytes = vec![0x53; 1024 * 1024];
+    fs::write(&big, &bytes).unwrap();
+    fs::set_permissions(&big, fs::Permissions::from_mode(0o640)).unwrap();
+    xattr::set(&big, "user.fixture", b"preserved").unwrap();
+    let changed = prefix.join("changed.dat");
+    fs::write(&changed, b"before").unwrap();
+    let linked = prefix.join("linked-a");
+    fs::write(&linked, b"linked").unwrap();
+    fs::hard_link(&linked, prefix.join("linked-b")).unwrap();
+    let task = c.ok(
+        "create_snapshot",
+        json!({"environment_id":env,"name":"Base"}),
+    );
+    let base = wait_snapshot(&mut c, task["id"].as_str().unwrap());
+    assert_eq!(base["status"], "succeeded", "{base}");
+    let bid = base["snapshot"]["id"].as_str().unwrap();
+    let base_prefix = root
+        .join("snapshots")
+        .join(&env)
+        .join(bid)
+        .join("data/prefix");
+    // Cancellation while the explicit incremental operation waits for the
+    // prefix to be stopped must not publish or modify either tree.
+    fs::write(prefix.join("snapshot_slow"), b"fixture").unwrap();
+    let cancel_task = c.ok(
+        "create_snapshot",
+        json!({"environment_id":env,"name":"Cancel incremental","incremental_base":bid}),
+    );
+    c.ok("cancel_snapshot", json!({"task_id":cancel_task["id"]}));
+    let cancelled = wait_snapshot(&mut c, cancel_task["id"].as_str().unwrap());
+    assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
+    assert_eq!(
+        c.ok("list_snapshots", json!({"environment_id":env}))
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(fs::read(base_prefix.join("unchanged.dat")).unwrap(), bytes);
+    assert_eq!(fs::read(&big).unwrap(), bytes);
+    fs::remove_file(prefix.join("snapshot_slow")).unwrap();
+    // Same-length change preserving mtime verifies content comparison, not just stat.
+    let previous = fs::metadata(&changed).unwrap();
+    fs::write(&changed, b"after!").unwrap();
+    fs::File::open(&changed)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(previous.modified().unwrap()))
+        .unwrap();
+    let task = c.ok(
+        "create_snapshot",
+        json!({"environment_id":env,"name":"Incremental","incremental_base":bid}),
+    );
+    let incremental = wait_snapshot(&mut c, task["id"].as_str().unwrap());
+    assert_eq!(incremental["status"], "succeeded", "{incremental}");
+    assert!(incremental["deduplicated_bytes"].as_u64().unwrap() >= bytes.len() as u64);
+    let iid = incremental["snapshot"]["id"].as_str().unwrap();
+    let inc_prefix = root
+        .join("snapshots")
+        .join(&env)
+        .join(iid)
+        .join("data/prefix");
+    let bm = fs::metadata(base_prefix.join("unchanged.dat")).unwrap();
+    let im = fs::metadata(inc_prefix.join("unchanged.dat")).unwrap();
+    assert_eq!((bm.dev(), bm.ino()), (im.dev(), im.ino()));
+    assert!(bm.blocks() > 0 && bm.nlink() >= 2); // independent paths reuse allocated inode/data
+    assert_ne!(im.ino(), fs::metadata(&big).unwrap().ino());
+    assert_ne!(
+        fs::metadata(base_prefix.join("changed.dat")).unwrap().ino(),
+        fs::metadata(inc_prefix.join("changed.dat")).unwrap().ino()
+    );
+    assert_eq!(fs::read(inc_prefix.join("changed.dat")).unwrap(), b"after!");
+    assert_eq!(
+        fs::metadata(inc_prefix.join("linked-a")).unwrap().ino(),
+        fs::metadata(inc_prefix.join("linked-b")).unwrap().ino()
+    );
+    assert_ne!(
+        fs::metadata(base_prefix.join("linked-a")).unwrap().ino(),
+        fs::metadata(inc_prefix.join("linked-a")).unwrap().ino()
+    );
+    assert_eq!(
+        xattr::get(inc_prefix.join("unchanged.dat"), "user.fixture")
+            .unwrap()
+            .unwrap(),
+        b"preserved"
+    );
+    fs::write(&big, b"live mutation").unwrap();
+    assert_eq!(fs::read(inc_prefix.join("unchanged.dat")).unwrap(), bytes);
+    // Corrupt a non-shared base file. It must not be an incremental source.
+    fs::write(base_prefix.join("changed.dat"), b"corrupt").unwrap();
+    let task = c.ok(
+        "create_snapshot",
+        json!({"environment_id":env,"name":"Reject damaged base","incremental_base":bid}),
+    );
+    let rejected = wait_snapshot(&mut c, task["id"].as_str().unwrap());
+    assert_eq!(rejected["error"]["code"], "snapshot_modified", "{rejected}");
+    // Deleting base unlinks only its reference. Descendant restores normally.
+    c.ok(
+        "delete_snapshot",
+        json!({"environment_id":env,"snapshot_id":bid}),
+    );
+    assert!(!base_prefix.exists());
+    assert_eq!(fs::read(inc_prefix.join("unchanged.dat")).unwrap(), bytes);
+    let task = c.ok(
+        "restore_snapshot",
+        json!({"environment_id":env,"snapshot_id":iid}),
+    );
+    let restored = wait_snapshot(&mut c, task["id"].as_str().unwrap());
+    assert_eq!(restored["status"], "succeeded", "{restored}");
+    assert_eq!(fs::read(&big).unwrap(), bytes);
+    assert_ne!(
+        fs::metadata(&big).unwrap().ino(),
+        fs::metadata(inc_prefix.join("unchanged.dat"))
+            .unwrap()
+            .ino()
+    );
+    fs::write(&big, b"new live mutation").unwrap();
+    assert_eq!(fs::read(inc_prefix.join("unchanged.dat")).unwrap(), bytes);
+}
+
+#[test]
+fn strict_reflink_snapshot_is_truthful_on_current_filesystem_and_normal_copy_works() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let probe = dir.path().join("probe");
+    fs::write(&probe, b"probe").unwrap();
+    let source = fs::File::open(&probe).unwrap();
+    let dest = fs::File::create(dir.path().join("probe-clone")).unwrap();
+    let supports = unsafe { libc::ioctl(dest.as_raw_fd(), libc::FICLONE, source.as_raw_fd()) } == 0;
+    let bin = fixture(dir.path());
+    let root = dir.path().join("data");
+    let exe = dir.path().join("App.exe");
+    fs::write(&exe, b"MZ").unwrap();
+    let mut c = Client::new(&root, &bin);
+    let (env, prefix) = init_snapshot_fixture(&mut c, &root, &exe, "COW");
+    let file = prefix.join("data.txt");
+    fs::write(&file, b"original data").unwrap();
+    let task = c.ok(
+        "create_snapshot",
+        json!({"environment_id":env,"name":"Require COW","require_reflink":true}),
+    );
+    let done = wait_snapshot(&mut c, task["id"].as_str().unwrap());
+    if supports {
+        assert_eq!(done["status"], "succeeded", "{done}");
+        let snap = root
+            .join("snapshots")
+            .join(&env)
+            .join(done["snapshot"]["id"].as_str().unwrap())
+            .join("data/prefix/data.txt");
+        assert_ne!(
+            fs::metadata(&file).unwrap().ino(),
+            fs::metadata(&snap).unwrap().ino()
+        );
+        fs::write(&file, b"updated").unwrap();
+        assert_eq!(fs::read(&snap).unwrap(), b"original data");
+    } else {
+        assert_eq!(done["error"]["code"], "reflink_unavailable", "{done}");
+        assert_eq!(
+            c.ok("list_snapshots", json!({"environment_id":env})),
+            json!([])
+        );
+        assert_eq!(fs::read(&file).unwrap(), b"original data");
+    }
+    let task = c.ok(
+        "create_snapshot",
+        json!({"environment_id":env,"name":"Best effort"}),
+    );
+    let done = wait_snapshot(&mut c, task["id"].as_str().unwrap());
+    assert_eq!(done["status"], "succeeded", "{done}");
+}

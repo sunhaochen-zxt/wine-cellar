@@ -949,6 +949,120 @@ pub fn default_root() -> Result<PathBuf> {
         .ok_or_else(|| CellarError::new("storage_unavailable", "No absolute HOME or XDG_DATA_HOME"))
 }
 
+/// Explicit alternate storage root for a separate manager window. This never
+/// migrates, removes or merges data from the current root.
+#[cfg(target_os = "linux")]
+pub(crate) fn prepare_alternate_root(current: &Path, selected: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+    let invalid = |msg| CellarError::new("unsafe_storage_directory", msg);
+    if !selected.is_absolute()
+        || selected.file_name().is_none()
+        || selected.components().any(|p| {
+            !matches!(
+                p,
+                std::path::Component::RootDir | std::path::Component::Normal(_)
+            )
+        })
+    {
+        return Err(invalid("Choose an absolute local storage directory"));
+    }
+    if selected
+        .join(".ipc/core.sock")
+        .as_os_str()
+        .as_encoded_bytes()
+        .len()
+        >= 108
+    {
+        return Err(invalid(
+            "Choose a shorter directory path for the private Linux control socket",
+        ));
+    }
+    let current = current.canonicalize()?;
+    let parent = selected
+        .parent()
+        .ok_or_else(|| invalid("Storage needs an existing parent directory"))?;
+    if parent.canonicalize()? != parent {
+        return Err(invalid(
+            "Storage directory must have a real, nonsymlink parent path",
+        ));
+    }
+    if selected.starts_with(&current) || current.starts_with(selected) {
+        return Err(invalid(
+            "Choose a separate directory, not the current storage or its parent/child",
+        ));
+    }
+    for ancestor in selected.ancestors().skip(1) {
+        if ancestor.join("environments.json").exists()
+            || ancestor.join(".cellar-storage-root").exists()
+            || ancestor.join(".ipc/daemon.lock").exists()
+        {
+            return Err(invalid(
+                "Do not open a directory inside another Wine Cellar storage root",
+            ));
+        }
+    }
+    match fs::symlink_metadata(selected) {
+        Ok(_) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::DirBuilder::new().mode(0o700).create(selected)?
+        }
+        Err(e) => return Err(e.into()),
+    }
+    let meta = fs::symlink_metadata(selected)?;
+    if !meta.is_dir()
+        || meta.uid() != unsafe { libc::geteuid() }
+        || meta.mode() & 0o022 != 0
+        || selected.canonicalize()? != selected
+    {
+        return Err(invalid(
+            "Storage directory must be owned, non-shared, and not a symlink",
+        ));
+    }
+    let marker = selected.join(".cellar-storage-root");
+    let catalog = selected.join("environments.json");
+    let owned_regular = |p: &Path| {
+        fs::symlink_metadata(p).is_ok_and(|m| {
+            m.is_file() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o022 == 0
+        })
+    };
+    if owned_regular(&catalog) {
+        // Validate the existing Cellar catalog without writing it.
+        JsonStorage::new(selected.to_owned()).load()?;
+    } else if owned_regular(&marker) {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&marker)?;
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        (&mut file).take(64).read_to_end(&mut bytes)?;
+        if bytes != b"wine-cellar-storage-v1\n" {
+            return Err(invalid("Unrecognized storage marker"));
+        }
+        // A path with a marker and an absent catalog may be an empty library,
+        // but a present unsafe catalog must never be interpreted as empty.
+        if fs::symlink_metadata(&catalog).is_ok() {
+            return Err(invalid("Existing catalog is not a safe owned regular file"));
+        }
+    } else {
+        if fs::read_dir(selected)?.next().transpose()?.is_some() {
+            return Err(invalid(
+                "Choose an empty directory or an existing Wine Cellar library",
+            ));
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&marker)?;
+        file.write_all(b"wine-cellar-storage-v1\n")?;
+        file.sync_all()?;
+        File::open(selected)?.sync_all()?;
+    }
+    Ok(selected.to_owned())
+}
+
 #[cfg(test)]
 mod graphics_selection_tests {
     use super::*;

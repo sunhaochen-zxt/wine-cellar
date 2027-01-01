@@ -8,3 +8,9 @@ abstract interface class DesktopClient {
   Future<String> registerDesktopManager();
   Future<String> unregisterDesktopManager();
 }
+
+/// Optional explicit separate storage windows. Never moves the current library.
+abstract interface class StorageDirectoryClient {
+  Future<String> currentStorageDirectory();
+  Future<String> openStorageDirectory(String path);
+}

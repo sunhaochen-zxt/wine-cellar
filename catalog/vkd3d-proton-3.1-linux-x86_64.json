@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "key": {
+    "id": "vkd3d-proton",
+    "version": "3.1",
+    "os": "linux",
+    "arch": "x86_64",
+    "abi": "windows-pe"
+  },
+  "name": "VKD3D-Proton 3.1",
+  "kind": "vkd3d",
+  "provider": "HansKristian-Work/vkd3d-proton",
+  "license": "LGPL-2.1-or-later",
+  "source_url": "https://github.com/HansKristian-Work/vkd3d-proton/tree/v3.1",
+  "dependencies": [],
+  "conflicts": [],
+  "capabilities": [
+    "d3d12",
+    "vulkan",
+    "dxgi-dxvk"
+  ],
+  "artifact": {
+    "url": "https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v3.1/vkd3d-proton-3.1.tar.zst",
+    "sha256": "b85ea8219b71093a3924913dd7aae6172333dc0c069983ed510816d67f02120b",
+    "size_bytes": 5665978,
+    "format": "tar_zst"
+  }
+}

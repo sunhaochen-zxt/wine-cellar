@@ -545,6 +545,8 @@ fn rebase_manifest(
     }
     quiescent(&prefix)?;
     let mut warnings = Vec::new();
+    let mut omitted_commands =
+        usize::from(manifest.environment.launch_settings.clear_host_commands());
     let mut omitted_dirs = 0;
     if rebase_cwd(
         &mut manifest.environment.launch_settings,
@@ -590,6 +592,7 @@ fn rebase_manifest(
         if rebase_cwd(&mut app.launch.launch_settings, &old, &prefix, &new_prefix)? {
             omitted_dirs += 1;
         }
+        omitted_commands += usize::from(app.launch.launch_settings.clear_host_commands());
         crate::storage::validate_saved_launch(&app.launch)?;
         app.launch.environment_id = new_id.clone();
         app.id = unique("app")?;
@@ -637,6 +640,9 @@ fn rebase_manifest(
         warnings.push(format!(
             "{omitted_apps} external or missing application shortcuts were not imported"
         ));
+    }
+    if omitted_commands > 0 {
+        warnings.push(format!("Host wrappers and hooks were cleared from {omitted_commands} imported/duplicated settings; explicitly select trusted local executables again"));
     }
     if omitted_dirs > 0 {
         warnings.push(format!(
@@ -745,6 +751,7 @@ fn export_config(
     let (parent, destination) = export_destination(root, path)?;
     let mut settings = environment.launch_settings;
     settings.working_directory = None;
+    settings.clear_host_commands();
     let config = Config {
         schema_version: 1,
         name: environment.name,
@@ -764,7 +771,7 @@ fn export_config(
     tmp.persist_noclobber(destination)
         .map_err(|e| error("backup_publish_failed", e.error.to_string()))?;
     sync_dir(&parent)?;
-    Ok((None, vec!["Configuration only: no prefix files, shortcuts, runner binding or working directory. Review opaque environment variables on import.".into()]))
+    Ok((None, vec!["Configuration only: no prefix files, shortcuts, runner binding, working directory or host commands. Review opaque environment variables on import.".into()]))
 }
 fn import_config(
     root: &Path,
@@ -797,6 +804,7 @@ fn import_config(
     }
     validate_name(&config.name)?;
     config.launch_settings.working_directory = None;
+    config.launch_settings.clear_host_commands();
     config.launch_settings.validate()?;
     let id = unique("env")?;
     let environment = Environment {
@@ -815,7 +823,7 @@ fn import_config(
     let (env_root, _stage, data) = new_stage(root)?;
     plain_dir(&data.join("prefix"), true)?;
     publish(root, environment, vec![], &data, &env_root.join(id), work,
-        vec!["Fresh environment; runner binding and applications are not imported. Install required components manually and review settings before launching.".into()])
+        vec!["Fresh environment; runner binding, applications and host wrappers/hooks are not imported. Install required components manually and review settings before launching.".into()])
 }
 struct MetadataCollector(Extracted);
 impl TreeSink for MetadataCollector {
@@ -1052,7 +1060,11 @@ fn export(
     let live = prefix.parent().unwrap();
     let _lease = crate::prefix_lock::acquire(&prefix)?;
     quiescent(&prefix)?;
-    let (environment, applications) = storage.portable_metadata(environment_id)?;
+    let (mut environment, mut applications) = storage.portable_metadata(environment_id)?;
+    environment.launch_settings.clear_host_commands();
+    for app in &mut applications {
+        app.launch.launch_settings.clear_host_commands();
+    }
     runtime.check_stopped(&prefix, environment.managed_runtime_id.as_deref())?;
     let (out_parent, destination) = export_destination(root, path)?;
     let mut tmp = tempfile::NamedTempFile::new_in(&out_parent)?;
@@ -1110,7 +1122,7 @@ fn export(
     tmp.persist_noclobber(destination)
         .map_err(|e| error("backup_publish_failed", e.error.to_string()))?;
     sync_dir(&out_parent)?;
-    Ok((None,vec!["Backup contains prefix files and environment metadata only; runner packages and external drives are not included.".into()]))
+    Ok((None,vec!["Backup contains prefix files and environment metadata only; runner packages, external drive contents and host wrappers/hooks are not included.".into()]))
 }
 fn new_stage(root: &Path) -> Result<(PathBuf, tempfile::TempDir, PathBuf)> {
     fs::create_dir_all(root)?;

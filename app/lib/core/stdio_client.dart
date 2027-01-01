@@ -8,7 +8,8 @@ import 'desktop_client.dart';
 import 'models.dart';
 
 /// Private inherited pipes only: no network listener or shell command.
-class StdioCellarClient implements CellarClient, DesktopClient {
+class StdioCellarClient
+    implements CellarClient, DesktopClient, StorageDirectoryClient {
   StdioCellarClient({String? executable, this.dataDirectory, bool? persistent})
     : persistent = persistent ?? executable == null,
       executable =
@@ -39,7 +40,7 @@ class StdioCellarClient implements CellarClient, DesktopClient {
       '--cli',
       if (dataDirectory != null) ...['--data-dir', dataDirectory!],
       '--json',
-      'desktop',
+      if (arguments.first != 'storage') 'desktop',
       ...arguments,
     ], runInShell: false).timeout(const Duration(seconds: 30));
     if (result.exitCode != 0) {
@@ -68,6 +69,21 @@ class StdioCellarClient implements CellarClient, DesktopClient {
 
   @override
   Future<String> unregisterDesktopManager() => _desktop(['unregister-manager']);
+
+  @override
+  Future<String> currentStorageDirectory() => _desktop(['storage', 'current']);
+
+  @override
+  Future<String> openStorageDirectory(String path) async {
+    final prepared = await _desktop(['storage', 'prepare', path]);
+    await Process.start(
+      Platform.resolvedExecutable,
+      ['--data-dir', prepared],
+      mode: ProcessStartMode.detached,
+      runInShell: false,
+    );
+    return prepared;
+  }
 
   Future<Process> _start() async {
     if (_closed) throw const CellarException('closed', 'Core client is closed');
@@ -476,11 +492,15 @@ class StdioCellarClient implements CellarClient, DesktopClient {
   @override
   Future<SnapshotTask> createSnapshot(
     String environmentId,
-    String name,
-  ) async => SnapshotTask.fromJson(
+    String name, {
+    bool requireReflink = false,
+    String? incrementalBase,
+  }) async => SnapshotTask.fromJson(
     await _call('create_snapshot', {
       'environment_id': environmentId,
       'name': name,
+      'require_reflink': requireReflink,
+      'incremental_base': ?incrementalBase,
     }) as Map<String, dynamic>,
   );
   @override
@@ -626,12 +646,45 @@ class StdioCellarClient implements CellarClient, DesktopClient {
   Future<ComponentTask> installComponent(
     ComponentKey key, {
     String? localArchive,
+    String? expectedSha256,
   }) async => ComponentTask.fromJson(
-    await _call('install_component', {
-      'key': key.toJson(),
-      'local_archive': localArchive,
-    }) as Map<String, dynamic>,
+    await _call(
+      expectedSha256 == null ? 'install_component' : 'install_pinned_component',
+      {
+        'expected_sha256': ?expectedSha256,
+        'key': key.toJson(),
+        'local_archive': localArchive,
+      },
+    ) as Map<String, dynamic>,
   );
+  @override
+  Future<CatalogUpdateReport> checkCatalogUpdates() async =>
+      CatalogUpdateReport.fromJson(
+        await _call('check_catalog_updates') as Map<String, dynamic>,
+      );
+  @override
+  Future<UpstreamRelease> checkUpstreamRelease(
+    UpstreamProvider provider,
+  ) async => UpstreamRelease.fromJson(
+    await _call('check_upstream_release', {'provider': provider.wire})
+        as Map<String, dynamic>,
+  );
+  @override
+  Future<List<DownloadCacheEntry>> listDownloadCache() async =>
+      (await _call('list_download_cache') as List)
+          .map((v) => DownloadCacheEntry.fromJson(v as Map<String, dynamic>))
+          .toList();
+  @override
+  Future<void> discardDownload(String cacheId) async {
+    await _call('discard_download', {'cache_id': cacheId});
+  }
+
+  @override
+  Future<ComponentTask> pauseInstall(String taskId) async =>
+      ComponentTask.fromJson(
+        await _call('pause_install', {'task_id': taskId})
+            as Map<String, dynamic>,
+      );
   @override
   Future<List<ComponentTask>> listInstallTasks() async =>
       (await _call('list_install_tasks') as List)

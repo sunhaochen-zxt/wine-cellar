@@ -974,8 +974,49 @@ fn coordinate_prefix(shared: Arc<Shared>, plan: &SessionPlan, lock: File) {
     state.phase = GroupPhase::Closed;
     group.changed.notify_all();
 }
+fn run_hook(shared: &Arc<Shared>, spec: &CommandSpec, role: &str) -> Result<bool> {
+    if shared.group.stop.load(Ordering::Acquire) != 0 {
+        return Ok(false);
+    }
+    let mut child = ManagedChild::spawn(spec, role, shared)?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(status) = child.poll()? {
+            if shared.group.stop.load(Ordering::Acquire) != 0 {
+                return Ok(false);
+            }
+            return if status.success() {
+                Ok(true)
+            } else {
+                Err(CellarError::new(
+                    "host_hook_failed",
+                    format!("{role} exited: {status}"),
+                ))
+            };
+        }
+        if shared.group.stop.load(Ordering::Acquire) != 0
+            || shared.group.state.lock().unwrap().failure.is_some()
+        {
+            child.kill_owned_group();
+            return Ok(false);
+        }
+        if Instant::now() > deadline {
+            child.kill_owned_group();
+            return Err(CellarError::new(
+                "host_hook_timeout",
+                format!("{role} exceeded 60 seconds"),
+            ));
+        }
+        thread::sleep(POLL);
+    }
+}
 fn run_launch(shared: Arc<Shared>, plan: &SessionPlan) -> Result<Option<i32>> {
     if !shared.group.ready()? {
+        return Ok(None);
+    }
+    if let Some(spec) = &plan.pre_launch
+        && !run_hook(&shared, spec, "pre-launch")?
+    {
         return Ok(None);
     }
     // Group preparation and compatibility checks have completed. A new
@@ -996,6 +1037,11 @@ fn run_launch(shared: Arc<Shared>, plan: &SessionPlan) -> Result<Option<i32>> {
                     "launch_failed",
                     format!("Wine launcher terminated: {status}"),
                 ));
+            }
+            if shared.group.stop.load(Ordering::Acquire) == 0
+                && let Some(spec) = &plan.post_launch
+            {
+                run_hook(&shared, spec, "post-launch")?;
             }
             return Ok(status.code());
         }
@@ -1221,6 +1267,8 @@ mod integration_tests {
             files: vec![],
         };
         let plan = SessionPlan {
+            pre_launch: None,
+            post_launch: None,
             prefix: "/fixture/prefix".into(),
             init: None,
             launch: command.clone(),

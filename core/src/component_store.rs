@@ -16,13 +16,11 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
 };
 use tempfile::Builder;
 use url::{Host, Url};
@@ -194,6 +192,9 @@ struct Catalog {
 fn builtin_catalog() -> Result<Vec<ComponentManifest>> {
     // Reviewed official release metadata only; no executable is embedded and
     // no network access occurs when the catalog is opened.
+    let dx321 = serde_json::from_str(include_str!("../../catalog/dxvk-3.2.1-linux-x86_64.json"))?;
+    let dx311 = serde_json::from_str(include_str!("../../catalog/dxvk-3.1.1-linux-x86_64.json"))?;
+    let dx262 = serde_json::from_str(include_str!("../../catalog/dxvk-2.6.2-linux-x86_64.json"))?;
     let manifest = serde_json::from_str(include_str!("../../catalog/dxvk-3.1-linux-x86_64.json"))?;
     let older = serde_json::from_str(include_str!("../../catalog/dxvk-2.7.1-linux-x86_64.json"))?;
     let wine10 = serde_json::from_str(include_str!(
@@ -201,6 +202,9 @@ fn builtin_catalog() -> Result<Vec<ComponentManifest>> {
     ))?;
     let wine11 = serde_json::from_str(include_str!(
         "../../catalog/wine-11.0-linux-x86_64-wow64.json"
+    ))?;
+    let wine1123 = serde_json::from_str(include_str!(
+        "../../catalog/wine-11.23-linux-x86_64-wow64.json"
     ))?;
     let staging = serde_json::from_str(include_str!(
         "../../catalog/wine-11.0-staging-linux-x86_64-wow64.json"
@@ -217,6 +221,9 @@ fn builtin_catalog() -> Result<Vec<ComponentManifest>> {
     let vk32 = serde_json::from_str(include_str!(
         "../../catalog/vkd3d-proton-3.2-linux-x86_64.json"
     ))?;
+    let vk31 = serde_json::from_str(include_str!(
+        "../../catalog/vkd3d-proton-3.1-linux-x86_64.json"
+    ))?;
     let vk30 = serde_json::from_str(include_str!(
         "../../catalog/vkd3d-proton-3.0.1-linux-x86_64.json"
     ))?;
@@ -226,11 +233,16 @@ fn builtin_catalog() -> Result<Vec<ComponentManifest>> {
     Ok(vec![
         validate(nvapi)?,
         validate(vk32)?,
+        validate(vk31)?,
         validate(vk30)?,
+        validate(dx321)?,
+        validate(dx311)?,
         validate(manifest)?,
         validate(older)?,
+        validate(dx262)?,
         validate(wine10)?,
         validate(wine11)?,
+        validate(wine1123)?,
         validate(staging)?,
         validate(staging_tkg)?,
         validate(caffe)?,
@@ -429,6 +441,93 @@ impl Store {
                 })
             })
             .collect()
+    }
+    fn catalog_updates(&self) -> Result<CatalogUpdateReport> {
+        // Only order unambiguous dotted numeric versions. Edition/build tags
+        // and arbitrary local version labels need a human choice.
+        fn numeric(value: &str) -> Option<Vec<u64>> {
+            let parts = value.split('.').collect::<Vec<_>>();
+            if parts.is_empty() || parts.len() > 8 {
+                return None;
+            }
+            let mut result = vec![];
+            for part in parts {
+                if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                result.push(part.parse().ok()?);
+            }
+            while result.len() > 1 && result.last() == Some(&0) {
+                result.pop();
+            }
+            Some(result)
+        }
+        let root = self.root()?;
+        let _guard = Self::lock(&root)?;
+        let catalog = Self::load(&root)?;
+        let mut groups: std::collections::BTreeMap<_, Vec<_>> = std::collections::BTreeMap::new();
+        let mut report = CatalogUpdateReport::default();
+        for m in &catalog.manifests {
+            if !compatible(&m.key)
+                || (m.kind == ComponentKind::Runner && !crate::runner_integrity::supported(m))
+            {
+                continue;
+            }
+            // A numeric tag alone does not make a development build a
+            // stable upgrade. Keep labelled development/prerelease choices
+            // available for explicit selection without proposing them here.
+            if m.capabilities
+                .iter()
+                .any(|v| v == "development" || v == "prerelease")
+            {
+                report.incomparable_versions += 1;
+                continue;
+            }
+            let Some(version) = numeric(&m.key.version) else {
+                report.incomparable_versions += 1;
+                continue;
+            };
+            let installed = Self::installed(&root, m)?.is_some();
+            let key = (
+                &m.key.id,
+                &m.key.os,
+                &m.key.arch,
+                &m.key.abi,
+                &m.provider,
+                m.kind as u8,
+            );
+            groups.entry(key).or_default().push((version, m, installed));
+        }
+        for group in groups.values() {
+            let Some((installed_version, installed, _)) = group
+                .iter()
+                .filter(|(_, _, installed)| *installed)
+                .max_by(|a, b| a.0.cmp(&b.0))
+            else {
+                continue;
+            };
+            let Some((_, available, _)) = group
+                .iter()
+                .filter(|(version, _, present)| !*present && version > installed_version)
+                .max_by(|a, b| a.0.cmp(&b.0))
+            else {
+                continue;
+            };
+            let blocked = Self::relations(&root, &catalog, available)
+                .err()
+                .map(|e| e.message)
+                .or_else(|| {
+                    crate::runner_integrity::RunnerProfile::for_manifest(available)
+                        .and_then(|p| p.host_readiness().err())
+                        .map(|e| e.message)
+                });
+            report.updates.push(CatalogUpdate {
+                installed: (*installed).clone(),
+                available: (*available).clone(),
+                blocked_reason: blocked,
+            });
+        }
+        Ok(report)
     }
     #[cfg(target_os = "linux")]
     fn version_dir(root: &Path, key: &ComponentKey) -> PathBuf {
@@ -701,13 +800,8 @@ impl Store {
                     "Select the original matching local archive; this runner has no download URL",
                 ));
             }
-            let url = manifest
-                .artifact
-                .url
-                .as_deref()
-                .ok_or_else(|| error("invalid_manifest", "Missing HTTPS artifact URL"))?;
             task.phase("downloading");
-            self.downloader.fetch(url, &archive, max_size, task)?;
+            self.downloader.fetch(&root, manifest, &archive, task)?;
             File::open(&archive)?.sync_all()?;
         }
         task.check()?;
@@ -890,134 +984,9 @@ impl Store {
     }
 }
 
-trait ArtifactDownloader: Send + Sync {
-    fn fetch(&self, url: &str, destination: &Path, max_size: u64, task: &SharedTask) -> Result<()>;
-}
-struct LinuxCurl;
-impl ArtifactDownloader for LinuxCurl {
-    fn fetch(
-        &self,
-        value: &str,
-        destination: &Path,
-        max_size: u64,
-        task: &SharedTask,
-    ) -> Result<()> {
-        let mut url = https(value)?;
-        let deadline = Instant::now() + Duration::from_secs(300);
-        for _ in 0..=5 {
-            task.check()?;
-            let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
-            if remaining == 0 {
-                return Err(error("download_timeout", "Component download timed out"));
-            }
-            // curl is a replaceable Linux transfer provider. Disable user
-            // configuration and automatic redirection. Validate each redirect
-            // ourselves; TLS certificate verification is never disabled.
-            let mut child = Command::new("curl")
-                .args([
-                    "--disable",
-                    "--silent",
-                    "--show-error",
-                    "--fail",
-                    "--proto",
-                    "=https",
-                    "--proto-redir",
-                    "=https",
-                    "--connect-timeout",
-                    "20",
-                    "--max-time",
-                    &remaining.to_string(),
-                    "--max-filesize",
-                    &max_size.to_string(),
-                    "--header",
-                    "Accept-Encoding: identity",
-                    "--write-out",
-                    "%{http_code}\n%{redirect_url}",
-                    "--output",
-                ])
-                .arg(destination)
-                .args(["--url", url.as_str()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| {
-                    error(
-                        "download_unavailable",
-                        format!("Linux curl transfer provider: {e}"),
-                    )
-                })?;
-            loop {
-                if let Err(e) = task.check() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(e);
-                }
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(error("download_timeout", "Component download timed out"));
-                }
-                if let Ok(meta) = fs::metadata(destination) {
-                    if meta.len() > max_size {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(error(
-                            "archive_limit",
-                            "Downloaded artifact exceeds size limit",
-                        ));
-                    }
-                    task.progress(meta.len());
-                }
-                match child.try_wait() {
-                    Ok(Some(_)) => break,
-                    Ok(None) => thread::sleep(Duration::from_millis(100)),
-                    Err(e) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(e.into());
-                    }
-                }
-            }
-            let output = child.wait_with_output()?;
-            if !output.status.success() {
-                return Err(error(
-                    if output.status.code() == Some(63) {
-                        "archive_limit"
-                    } else {
-                        "download_failed"
-                    },
-                    format!("HTTPS transfer failed: {}", output.status),
-                ));
-            }
-            if output.stdout.len() > 8192 {
-                return Err(error("invalid_url", "Redirect response too long"));
-            }
-            let response = std::str::from_utf8(&output.stdout)
-                .map_err(|_| error("download_failed", "Invalid transfer response"))?;
-            let (status, redirect) = response
-                .split_once('\n')
-                .ok_or_else(|| error("download_failed", "Invalid HTTPS response"))?;
-            let code = status
-                .parse::<u16>()
-                .map_err(|_| error("download_failed", "Invalid HTTPS status"))?;
-            match code {
-                200..=299 => {
-                    task.progress(fs::metadata(destination)?.len());
-                    return Ok(());
-                }
-                301 | 302 | 303 | 307 | 308 => {
-                    let next = url
-                        .join(redirect)
-                        .map_err(|e| error("invalid_url", e.to_string()))?;
-                    url = https(next.as_str())?;
-                }
-                _ => return Err(error("download_failed", format!("HTTPS response {code}"))),
-            }
-        }
-        Err(error("download_failed", "Too many HTTPS redirects"))
-    }
-}
+#[path = "component_download.rs"]
+mod download;
+use download::{ArtifactDownloader, LinuxCurl};
 
 fn relative(path: &Path) -> Result<PathBuf> {
     let raw = path
@@ -1323,11 +1292,17 @@ fn extract(file: File, format: ArchiveFormat, payload: &Path, task: &SharedTask)
 struct SharedTask {
     state: Mutex<InstallTask>,
     cancel: AtomicBool,
+    pause: AtomicBool,
 }
 impl SharedTask {
     fn check(&self) -> Result<()> {
         if self.cancel.load(Ordering::Acquire) {
             Err(error("cancelled", "Installation cancelled"))
+        } else if self.pause.load(Ordering::Acquire) {
+            Err(error(
+                "paused",
+                "Download paused; resume explicitly from the pinned catalog",
+            ))
         } else {
             Ok(())
         }
@@ -1354,11 +1329,15 @@ impl SharedTask {
             Err(e) => {
                 state.status = if e.code == "cancelled" || self.cancel.load(Ordering::Acquire) {
                     TaskStatus::Cancelled
+                } else if e.code == "paused" {
+                    TaskStatus::Paused
                 } else {
                     TaskStatus::Failed
                 };
                 state.phase = if state.status == TaskStatus::Cancelled {
                     "cancelled"
+                } else if state.status == TaskStatus::Paused {
+                    "paused"
                 } else {
                     "failed"
                 }
@@ -1382,7 +1361,7 @@ impl ComponentManager {
         Self {
             store: Arc::new(Store {
                 data: root,
-                downloader: Box::new(LinuxCurl),
+                downloader: Box::new(LinuxCurl::default()),
             }),
             tasks: Mutex::new(vec![]),
             next: AtomicU64::new(0),
@@ -1527,6 +1506,37 @@ fn pin_local_runner(
     })
 }
 impl ComponentManager {
+    fn start_install(
+        &self,
+        request: InstallRequest,
+        expected: Option<&str>,
+    ) -> Result<InstallTask> {
+        let usage_guard = self.usage_guard()?;
+        let manifest = self.store.manifest_for(&request.key)?;
+        if expected.is_some_and(|sha| sha != manifest.artifact.sha256) {
+            return Err(error(
+                "artifact_changed",
+                "Pinned artifact digest changed; check catalog and confirm again",
+            ));
+        }
+        if manifest.artifact.source == ArtifactSource::Local && request.local_archive.is_none() {
+            return Err(error(
+                "local_archive_required",
+                "This version has no download URL; select the matching local archive",
+            ));
+        }
+        let local = request
+            .local_archive
+            .as_deref()
+            .map(local_archive)
+            .transpose()?;
+        self.start_task(
+            manifest.key.clone(),
+            manifest.artifact.size_bytes,
+            usage_guard,
+            move |store, task| store.perform(&manifest, local, false, task),
+        )
+    }
     fn start_task(
         &self,
         key: ComponentKey,
@@ -1576,6 +1586,7 @@ impl ComponentManager {
         let task = Arc::new(SharedTask {
             state: Mutex::new(state.clone()),
             cancel: AtomicBool::new(false),
+            pause: AtomicBool::new(false),
         });
         let store = self.store.clone();
         let handle = task.clone();
@@ -1710,25 +1721,14 @@ impl ComponentService for ComponentManager {
             .collect())
     }
     fn install(&self, request: InstallRequest) -> Result<InstallTask> {
-        let usage_guard = self.usage_guard()?;
-        let manifest = self.store.manifest_for(&request.key)?;
-        if manifest.artifact.source == ArtifactSource::Local && request.local_archive.is_none() {
-            return Err(error(
-                "local_archive_required",
-                "This version has no download URL; select the matching local archive",
-            ));
-        }
-        let local = request
-            .local_archive
-            .as_deref()
-            .map(local_archive)
-            .transpose()?;
-        self.start_task(
-            manifest.key.clone(),
-            manifest.artifact.size_bytes,
-            usage_guard,
-            move |store, task| store.perform(&manifest, local, false, task),
-        )
+        self.start_install(request, None)
+    }
+    fn install_pinned(
+        &self,
+        request: InstallRequest,
+        expected_sha256: &str,
+    ) -> Result<InstallTask> {
+        self.start_install(request, Some(expected_sha256))
     }
     fn import_local_runner(&self, request: ImportLocalRunnerRequest) -> Result<InstallTask> {
         let usage_guard = self.usage_guard()?;
@@ -1762,6 +1762,39 @@ impl ComponentService for ComponentManager {
             store.perform(&manifest, Some(source), true, task)
         })
     }
+    fn pause(&self, id: &str) -> Result<InstallTask> {
+        let tasks = self.tasks.lock().unwrap();
+        let entry = tasks
+            .iter()
+            .find(|e| e.task.state.lock().unwrap().id == id)
+            .ok_or_else(|| error("task_not_found", "Unknown install task"))?;
+        let mut state = entry.task.state.lock().unwrap();
+        if state.status.terminal() {
+            return Ok(state.clone());
+        }
+        if state.phase != "downloading" || state.total_bytes.is_none() {
+            return Err(error(
+                "task_not_pausable",
+                "Only a pinned HTTPS artifact download can be paused",
+            ));
+        }
+        entry.task.pause.store(true, Ordering::Release);
+        state.phase = "pausing".into();
+        Ok(state.clone())
+    }
+    fn download_cache(&self) -> Result<Vec<DownloadCacheEntry>> {
+        download::list(&self.store.root()?)
+    }
+    fn discard_download(&self, id: &str) -> Result<()> {
+        download::discard(&self.store.root()?, id)
+    }
+    #[cfg(target_os = "linux")]
+    fn check_upstream_release(&self, provider: UpstreamProvider) -> Result<UpstreamRelease> {
+        Ok(crate::component_upstream::lookup(provider))
+    }
+    fn check_catalog_updates(&self) -> Result<CatalogUpdateReport> {
+        self.store.catalog_updates()
+    }
     fn cancel(&self, id: &str) -> Result<InstallTask> {
         let tasks = self.tasks.lock().unwrap();
         let entry = tasks
@@ -1769,6 +1802,12 @@ impl ComponentService for ComponentManager {
             .find(|e| e.task.state.lock().unwrap().id == id)
             .ok_or_else(|| error("task_not_found", "Unknown install task"))?;
         let mut state = entry.task.state.lock().unwrap();
+        if state.phase == "pausing" {
+            return Err(error(
+                "task_pausing",
+                "Wait for pause to finish, then explicitly discard the cached download if desired",
+            ));
+        }
         if !state.status.terminal() && state.phase != "publishing" {
             entry.task.cancel.store(true, Ordering::Release);
             state.phase = "cancelling".into();

@@ -2,6 +2,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:wine_cellar/core/client.dart';
+import 'package:wine_cellar/core/desktop_client.dart';
 import 'package:wine_cellar/core/models.dart';
 import 'package:wine_cellar/main.dart';
 
@@ -510,7 +511,9 @@ class MockCellar implements CellarClient {
   Future<ComponentTask> installComponent(
     ComponentKey key, {
     String? localArchive,
+    String? expectedSha256,
   }) async {
+    pinnedSha = expectedSha256;
     selectedLocalArchive = localArchive;
     final task = ComponentTask(
       id: 'install-1',
@@ -524,18 +527,77 @@ class MockCellar implements CellarClient {
     return task;
   }
 
+  String? pinnedSha;
+  final cachedDownloads = <DownloadCacheEntry>[];
+  final catalogUpdates = <CatalogUpdate>[];
+  int checks = 0;
+  @override
+  Future<CatalogUpdateReport> checkCatalogUpdates() async {
+    checks++;
+    return CatalogUpdateReport(catalogUpdates, 0);
+  }
+
+  int upstreamChecks = 0;
+  @override
+  Future<UpstreamRelease> checkUpstreamRelease(
+    UpstreamProvider provider,
+  ) async {
+    upstreamChecks++;
+    return UpstreamRelease(
+      provider: provider,
+      repository: 'doitsujin/dxvk',
+      releasesUrl: 'https://github.com/doitsujin/dxvk/releases',
+      tag: 'v3.2.1',
+      publishedAt: '2026-12-31T11:22:33Z',
+    );
+  }
+
+  @override
+  Future<List<DownloadCacheEntry>> listDownloadCache() async => [
+    ...cachedDownloads,
+  ];
+  @override
+  Future<void> discardDownload(String cacheId) async {
+    cachedDownloads.removeWhere((e) => e.id == cacheId);
+  }
+
+  @override
+  Future<ComponentTask> pauseInstall(String taskId) async {
+    final i = installTasks.indexWhere((t) => t.id == taskId);
+    final old = installTasks[i];
+    final updated = ComponentTask(
+      id: old.id,
+      key: old.key,
+      status: InstallStatus.paused,
+      phase: 'paused',
+      bytesProcessed: old.bytesProcessed,
+      totalBytes: old.totalBytes,
+    );
+    installTasks[i] = updated;
+    return updated;
+  }
+
   @override
   Future<List<ComponentTask>> listInstallTasks() async => [...installTasks];
   @override
   Future<ComponentTask> cancelInstall(String taskId) async =>
       installTasks.single;
+  bool lastRequireReflink = false;
+  String? lastIncrementalBase;
   final snapshots = <PrefixSnapshot>[];
   final snapshotTasks = <SnapshotTask>[];
   @override
   Future<List<PrefixSnapshot>> listSnapshots(String environmentId) async =>
       snapshots.where((s) => s.environmentId == environmentId).toList();
   @override
-  Future<SnapshotTask> createSnapshot(String environmentId, String name) async {
+  Future<SnapshotTask> createSnapshot(
+    String environmentId,
+    String name, {
+    bool requireReflink = false,
+    String? incrementalBase,
+  }) async {
+    lastRequireReflink = requireReflink;
+    lastIncrementalBase = incrementalBase;
     final record = PrefixSnapshot(
       id: 'snapshot-${snapshots.length}',
       environmentId: environmentId,
@@ -715,6 +777,17 @@ class MockCellar implements CellarClient {
   Future<void> close() async {}
 }
 
+class StorageMockCellar extends MockCellar implements StorageDirectoryClient {
+  String? opened;
+  @override
+  Future<String> currentStorageDirectory() async => '/local/current library';
+  @override
+  Future<String> openStorageDirectory(String path) async {
+    opened = path;
+    return path;
+  }
+}
+
 void main() {
   testWidgets(
     'interrupted session history exposes only explicit idle recovery',
@@ -824,7 +897,13 @@ void main() {
     expect(find.text('Download'), findsNothing);
     await tester.tap(find.text('Reverify local archive'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), '/tmp/same-wine.tar.xz');
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      '/tmp/same-wine.tar.xz',
+    );
     await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();
     expect(mock.selectedLocalArchive, '/tmp/same-wine.tar.xz');
@@ -1163,6 +1242,90 @@ void main() {
     expect(mock.sessions.single.executable, '/test/Office.exe');
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets(
+    'official upstream metadata is separately explicit and non-installing',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1400, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final mock = MockCellar();
+      await tester.pumpWidget(CellarApp(client: mock));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Components').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Check catalog updates'));
+      await tester.pumpAndSettle();
+      expect(mock.upstreamChecks, 0);
+      await tester.tap(find.text('Official upstream metadata'));
+      await tester.pumpAndSettle();
+      expect(mock.upstreamChecks, 0);
+      await tester.tap(find.text('Check official release'));
+      await tester.pumpAndSettle();
+      expect(mock.upstreamChecks, 1);
+      expect(find.text('Published tag: v3.2.1'), findsOneWidget);
+      expect(mock.installTasks, isEmpty);
+      expect(mock.components, isEmpty);
+      await tester.tap(find.text('Close').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('checks pinned catalog explicitly and confirms new version', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar();
+    ComponentEntry version(String v, bool installed) => ComponentEntry(
+      key: ComponentKey('dxvk', v, 'linux', 'x86_64', 'windows-pe'),
+      name: 'DXVK $v',
+      kind: 'dxvk',
+      provider: 'Official',
+      license: 'zlib',
+      sourceUrl: 'https://example.com',
+      artifactUrl: 'https://example.com/dxvk-$v.tar.gz',
+      sha256: 'a' * 64,
+      hostCompatible: true,
+      installed: installed,
+      sizeBytes: 1024,
+    );
+    final installed = version('1.0', true), available = version('2.0', false);
+    mock.components.addAll([installed, available]);
+    mock.catalogUpdates.add(CatalogUpdate(installed, available, null));
+    mock.cachedDownloads.add(
+      DownloadCacheEntry('id', available, 512, false, null),
+    );
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Components').first);
+    await tester.pumpAndSettle();
+    expect(mock.checks, 0);
+    await tester.tap(find.text('Check catalog updates'));
+    await tester.pumpAndSettle();
+    expect(mock.checks, 1);
+    expect(mock.installTasks, isEmpty);
+    await tester.tap(find.text('Review install'));
+    await tester.pumpAndSettle();
+    expect(mock.installTasks, isEmpty);
+    await tester.tap(find.text('Download and verify'));
+    await tester.pumpAndSettle();
+    expect(mock.installTasks.single.key, available.key);
+    expect(mock.pinnedSha, available.sha256);
+    await tester.tap(find.text('Download cache'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discard'));
+    await tester.pumpAndSettle();
+    expect(mock.cachedDownloads.length, 1);
+    await tester.tap(find.text('Discard cached bytes'));
+    await tester.pumpAndSettle();
+    expect(mock.cachedDownloads, isEmpty);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('imports catalog manifest and requests verified local install', (
     tester,
   ) async {
@@ -1670,6 +1833,78 @@ void main() {
         'Daily copy',
         'Imported',
       ]);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+  testWidgets('opens separate storage without changing current environment', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = StorageMockCellar();
+    await mock.createEnvironment('Current', EnvironmentTemplate.custom);
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose directory'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Current library: /local/current library'),
+      findsOneWidget,
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Other storage directory (absolute path)'),
+      '/mnt/storage with spaces',
+    );
+    await tester.tap(find.text('Open separate library'));
+    await tester.pumpAndSettle();
+    expect(mock.opened, '/mnt/storage with spaces');
+    expect(mock.environments.single.name, 'Current');
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets(
+    'snapshot can require reflink or choose verified incremental base',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1400, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final mock = MockCellar();
+      final env = await mock.createEnvironment(
+        'Office',
+        EnvironmentTemplate.custom,
+      );
+      final base = await mock.createSnapshot(env.id, 'Base');
+      await tester.pumpWidget(CellarApp(client: mock));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Snapshots'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Require copy-on-write snapshot'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Snapshot name'),
+        'Strict',
+      );
+      await tester.tap(find.text('Create snapshot'));
+      await tester.pumpAndSettle();
+      expect(mock.lastRequireReflink, true);
+      expect(mock.lastIncrementalBase, isNull);
+      await tester.tap(find.text('No incremental base'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Base').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Snapshot name'),
+        'Incremental',
+      );
+      await tester.ensureVisible(find.text('Create snapshot'));
+      await tester.tap(find.text('Create snapshot'));
+      await tester.pumpAndSettle();
+      expect(mock.lastRequireReflink, false);
+      expect(mock.lastIncrementalBase, base.snapshot!.id);
       await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
       await tester.pumpWidget(const SizedBox.shrink());

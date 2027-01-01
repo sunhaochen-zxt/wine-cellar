@@ -16,6 +16,8 @@ pub struct SessionPlan {
     pub prefix: PathBuf,
     pub init: Option<CommandSpec>,
     pub launch: CommandSpec,
+    pub pre_launch: Option<CommandSpec>,
+    pub post_launch: Option<CommandSpec>,
     pub wait: CommandSpec,
     pub graceful_stop: CommandSpec,
     pub force_stop: CommandSpec,

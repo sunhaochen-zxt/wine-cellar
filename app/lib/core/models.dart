@@ -193,6 +193,24 @@ enum SyncPreference {
       values.firstWhere((value) => value.wire == wire);
 }
 
+/// Explicit host execution policy; null on the settings inherits defaults.
+class HostCommandSetting {
+  const HostCommandSetting.disabled() : executable = null, arguments = const [];
+  const HostCommandSetting.command(this.executable, this.arguments);
+  final String? executable;
+  final List<String> arguments;
+  factory HostCommandSetting.fromJson(Map<String, dynamic> json) =>
+      json['kind'] == 'command'
+      ? HostCommandSetting.command(
+          json['executable'] as String,
+          (json['arguments'] as List? ?? []).cast<String>(),
+        )
+      : const HostCommandSetting.disabled();
+  Map<String, dynamic> toJson() => executable == null
+      ? {'kind': 'disabled'}
+      : {'kind': 'command', 'executable': executable, 'arguments': arguments};
+}
+
 class LaunchSettings {
   const LaunchSettings({
     this.workingDirectory,
@@ -201,12 +219,28 @@ class LaunchSettings {
     this.gpu,
     this.mangohud,
     this.gamemode,
+    this.gamescope,
+    this.gamescopeFps,
+    this.dxvkFrameRate,
+    this.disableDxvk,
+    this.disableVkd3d,
+    this.disableNvapi,
+    this.wrapper,
+    this.preLaunch,
+    this.postLaunch,
   });
   final String? workingDirectory;
   final Map<String, String?> environment;
   final Map<String, DllMode?> dllOverrides;
   final GpuPreference? gpu;
-  final bool? mangohud, gamemode;
+  final bool? mangohud,
+      gamemode,
+      gamescope,
+      disableDxvk,
+      disableVkd3d,
+      disableNvapi;
+  final int? gamescopeFps, dxvkFrameRate;
+  final HostCommandSetting? wrapper, preLaunch, postLaunch;
   factory LaunchSettings.fromJson(Map<String, dynamic> json) => LaunchSettings(
     workingDirectory: json['working_directory'] as String?,
     environment: (json['environment'] as Map<String, dynamic>? ?? {})
@@ -222,6 +256,25 @@ class LaunchSettings {
         : GpuPreference.fromWire(json['gpu'] as String),
     mangohud: json['mangohud'] as bool?,
     gamemode: json['gamemode'] as bool?,
+    gamescope: json['gamescope'] as bool?,
+    gamescopeFps: json['gamescope_fps'] as int?,
+    dxvkFrameRate: json['dxvk_frame_rate'] as int?,
+    disableDxvk: json['disable_dxvk'] as bool?,
+    disableVkd3d: json['disable_vkd3d'] as bool?,
+    disableNvapi: json['disable_nvapi'] as bool?,
+    wrapper: json['wrapper'] == null
+        ? null
+        : HostCommandSetting.fromJson(json['wrapper'] as Map<String, dynamic>),
+    preLaunch: json['pre_launch'] == null
+        ? null
+        : HostCommandSetting.fromJson(
+            json['pre_launch'] as Map<String, dynamic>,
+          ),
+    postLaunch: json['post_launch'] == null
+        ? null
+        : HostCommandSetting.fromJson(
+            json['post_launch'] as Map<String, dynamic>,
+          ),
   );
   Map<String, dynamic> toJson() => {
     'working_directory': workingDirectory,
@@ -232,6 +285,15 @@ class LaunchSettings {
     'gpu': gpu?.wire,
     'mangohud': mangohud,
     'gamemode': gamemode,
+    'gamescope': gamescope,
+    'gamescope_fps': gamescopeFps,
+    'dxvk_frame_rate': dxvkFrameRate,
+    'disable_dxvk': disableDxvk,
+    'disable_vkd3d': disableVkd3d,
+    'disable_nvapi': disableNvapi,
+    'wrapper': wrapper?.toJson(),
+    'pre_launch': preLaunch?.toJson(),
+    'post_launch': postLaunch?.toJson(),
   };
 }
 
@@ -625,9 +687,14 @@ enum InstallStatus {
   running,
   succeeded,
   failed,
-  cancelled;
+  cancelled,
+  paused;
 
-  bool get terminal => this == succeeded || this == failed || this == cancelled;
+  bool get terminal =>
+      this == succeeded ||
+      this == failed ||
+      this == cancelled ||
+      this == paused;
 }
 
 class ComponentTask {
@@ -721,13 +788,14 @@ class SnapshotTask {
     required this.status,
     required this.phase,
     required this.bytesProcessed,
+    this.deduplicatedBytes = 0,
     this.error,
     this.snapshot,
   });
   final String id, environmentId, phase;
   final SnapshotOperation operation;
   final InstallStatus status;
-  final int bytesProcessed;
+  final int bytesProcessed, deduplicatedBytes;
   final String? error;
   final PrefixSnapshot? snapshot;
   factory SnapshotTask.fromJson(Map<String, dynamic> json) => SnapshotTask(
@@ -737,6 +805,7 @@ class SnapshotTask {
     status: InstallStatus.values.byName(json['status'] as String),
     phase: json['phase'] as String,
     bytesProcessed: json['bytes_processed'] as int,
+    deduplicatedBytes: json['deduplicated_bytes'] as int? ?? 0,
     error: (json['error'] as Map?)?['message'] as String?,
     snapshot: json['snapshot'] == null
         ? null
@@ -882,5 +951,105 @@ class ProgramDiscovery {
         json['scanned_links'] as int,
         json['skipped_links'] as int,
         json['truncated'] == true,
+      );
+}
+
+class CatalogUpdate {
+  const CatalogUpdate(this.installed, this.available, this.blockedReason);
+  final ComponentEntry installed, available;
+  final String? blockedReason;
+  factory CatalogUpdate.fromJson(Map<String, dynamic> json) => CatalogUpdate(
+    ComponentEntry.fromJson({
+      'manifest': json['installed'],
+      'host_compatible': true,
+      'installed': true,
+    }),
+    ComponentEntry.fromJson({
+      'manifest': json['available'],
+      'host_compatible': true,
+      'installed': false,
+    }),
+    json['blocked_reason'] as String?,
+  );
+}
+
+class CatalogUpdateReport {
+  const CatalogUpdateReport(this.updates, this.incomparableVersions);
+  final List<CatalogUpdate> updates;
+  final int incomparableVersions;
+  factory CatalogUpdateReport.fromJson(Map<String, dynamic> json) =>
+      CatalogUpdateReport(
+        (json['updates'] as List)
+            .map((v) => CatalogUpdate.fromJson(v as Map<String, dynamic>))
+            .toList(),
+        json['incomparable_versions'] as int,
+      );
+}
+
+class DownloadCacheEntry {
+  const DownloadCacheEntry(
+    this.id,
+    this.manifest,
+    this.committedBytes,
+    this.active,
+    this.error,
+  );
+  final String id;
+  final ComponentEntry? manifest;
+  final int committedBytes;
+  final bool active;
+  final String? error;
+  factory DownloadCacheEntry.fromJson(Map<String, dynamic> json) =>
+      DownloadCacheEntry(
+        json['id'] as String,
+        json['manifest'] == null
+            ? null
+            : ComponentEntry.fromJson({
+                'manifest': json['manifest'],
+                'host_compatible': true,
+                'installed': false,
+              }),
+        json['committed_bytes'] as int,
+        json['active'] as bool,
+        json['error'] as String?,
+      );
+}
+
+enum UpstreamProvider {
+  dxvk('dxvk', 'DXVK'),
+  vkd3dProton('vkd3d_proton', 'VKD3D-Proton'),
+  dxvkNvapi('dxvk_nvapi', 'DXVK-NVAPI'),
+  kron4ekWine('kron4ek_wine', 'Kron4ek Wine Builds'),
+  bottlesWine('bottles_wine', 'Bottles Wine builds');
+
+  const UpstreamProvider(this.wire, this.label);
+  final String wire, label;
+  static UpstreamProvider fromWire(String value) =>
+      values.singleWhere((item) => item.wire == value);
+}
+
+class UpstreamRelease {
+  const UpstreamRelease({
+    required this.provider,
+    required this.repository,
+    required this.releasesUrl,
+    this.tag,
+    this.publishedAt,
+    this.error,
+    this.retryAfterSeconds,
+  });
+  final UpstreamProvider provider;
+  final String repository, releasesUrl;
+  final String? tag, publishedAt, error;
+  final int? retryAfterSeconds;
+  factory UpstreamRelease.fromJson(Map<String, dynamic> json) =>
+      UpstreamRelease(
+        provider: UpstreamProvider.fromWire(json['provider'] as String),
+        repository: json['repository'] as String,
+        releasesUrl: json['releases_url'] as String,
+        tag: json['tag'] as String?,
+        publishedAt: json['published_at'] as String?,
+        error: (json['error'] as Map?)?['message'] as String?,
+        retryAfterSeconds: json['retry_after_seconds'] as int?,
       );
 }

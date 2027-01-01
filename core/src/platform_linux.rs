@@ -124,11 +124,7 @@ impl RuntimeService for LinuxRuntime {
         overrides: &crate::launch_settings::LaunchSettings,
         plan: &mut SessionPlan,
     ) -> Result<()> {
-        crate::game_tools::HostGameTools::discover().configure(
-            defaults,
-            overrides,
-            &mut plan.launch,
-        )
+        crate::game_tools::HostGameTools::discover().configure_advanced(defaults, overrides, plan)
     }
     fn switch_runner(&self, prefix: &Path, target: &str) -> Result<()> {
         let _lock = crate::prefix_lock::acquire(prefix)?;
@@ -404,6 +400,8 @@ impl LinuxRuntime {
             None
         };
         let plan = SessionPlan {
+            pre_launch: None,
+            post_launch: None,
             prefix: prefix.clone(),
             windows_probe: probe,
             dxvk: None,

@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "key": {
+    "id": "dxvk",
+    "version": "3.1.1",
+    "os": "linux",
+    "arch": "x86_64",
+    "abi": "windows-pe"
+  },
+  "name": "DXVK 3.1.1",
+  "kind": "dxvk",
+  "provider": "doitsujin/dxvk",
+  "license": "Zlib",
+  "source_url": "https://github.com/doitsujin/dxvk/tree/v3.1.1",
+  "dependencies": [],
+  "conflicts": [],
+  "capabilities": [
+    "d3d8",
+    "d3d9",
+    "d3d10",
+    "d3d11",
+    "vulkan"
+  ],
+  "artifact": {
+    "url": "https://github.com/doitsujin/dxvk/releases/download/v3.1.1/dxvk-3.1.1.tar.gz",
+    "sha256": "40565b4a724aadc4433fa4e010b4b23916d9b1f1baeee64e17186db94f54e608",
+    "size_bytes": 18041512,
+    "format": "tar_gz"
+  }
+}

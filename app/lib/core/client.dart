@@ -90,11 +90,22 @@ abstract interface class CellarClient {
   Future<ComponentTask> installComponent(
     ComponentKey key, {
     String? localArchive,
+    String? expectedSha256,
   });
+  Future<CatalogUpdateReport> checkCatalogUpdates();
+  Future<UpstreamRelease> checkUpstreamRelease(UpstreamProvider provider);
+  Future<List<DownloadCacheEntry>> listDownloadCache();
+  Future<void> discardDownload(String cacheId);
+  Future<ComponentTask> pauseInstall(String taskId);
   Future<List<ComponentTask>> listInstallTasks();
   Future<ComponentTask> cancelInstall(String taskId);
   Future<List<PrefixSnapshot>> listSnapshots(String environmentId);
-  Future<SnapshotTask> createSnapshot(String environmentId, String name);
+  Future<SnapshotTask> createSnapshot(
+    String environmentId,
+    String name, {
+    bool requireReflink = false,
+    String? incrementalBase,
+  });
   Future<void> deleteEnvironment(String environmentId, String confirmedName);
   Future<void> deleteSnapshot(String environmentId, String snapshotId);
   Future<SnapshotTask> restoreSnapshot(String environmentId, String snapshotId);

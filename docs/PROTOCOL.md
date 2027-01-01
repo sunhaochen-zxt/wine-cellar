@@ -875,3 +875,121 @@ override map. Inherit removes an override; Unset removes the inherited
 variable; explicit values are passed only to the launched application.
 Existing custom env values remain editable. These are optional requests,
 not guarantees of audio latency or a visible graphics HUD.
+
+### Advanced application launch controls
+
+Launch settings retain their environment/application inheritance. The optional
+typed fields `gamescope`, `gamescope_fps`, `dxvk_frame_rate`,
+`disable_dxvk`, `disable_vkd3d`, and `disable_nvapi` default to unset.
+A per-app boolean false explicitly reverses a true environment default.
+Gamescope availability reports only the executable found on host PATH; the
+host must provide working drivers and nested Xwayland. When enabled it wraps
+only the application command, passing [Gamescope's](https://github.com/ValveSoftware/gamescope/blob/master/src/main.cpp) `-r FPS --` for a positive requested
+nested refresh rate, and the child uses Gamescope's nested X11 display rather than the host
+Wayland socket. A zero Gamescope rate omits the rate flag (not a guarantee of
+uncapped compositor behavior). DXVK frame rate controls `DXVK_CONFIG` on the app command only, using
+the upstream `dxgi.maxFrameRate` / `d3d9.maxFrameRate` and newer
+`dxvk.maxFrameRate` options ([v2.7.1 config](https://github.com/doitsujin/dxvk/blob/v2.7.1/dxvk.conf)
+and [v3.1 config](https://github.com/doitsujin/dxvk/blob/v3.1/dxvk.conf)).
+UI 0 requests disabling the built-in limiter (upstream -1). Explicit typed
+FPS replaces only conflicting rate keys and unsets the obsolete
+`DXVK_FRAME_RATE` variable; other custom DXVK_CONFIG records are preserved.
+Absent options preserve env values. Actual rendering and FPS support depends on the installed host tools
+and graphics stack.
+
+The per-program DXVK/VKD3D bypass changes the managed DLL load policy from
+native to Wine builtin-only on that program and its children; the prefix
+DLL files and shared component locks remain unchanged. DXVK bypass forces
+both dependent VKD3D and NVAPI off. NVAPI bypass disables its managed DLLs
+and sets `DXVK_ENABLE_NVAPI=0`. Programs that need native implementations
+may fail under these requests; a runner's builtin implementation is not
+guaranteed. The app cannot enable a graphics component which is not selected
+in the prefix. Other concurrent applications continue using their own
+effective policy. No component removal, replacement, or snapshot occurs.
+
+The optional fields `wrapper`, `pre_launch`, `post_launch` use
+`{"kind":"command","executable":"/absolute/trusted/executable",
+"arguments":["one argument","literal ; text"]}` or explicit
+`{"kind":"disabled"}` to suppress an inherited command. Null/unset inherits,
+and defaults are off. Only existing executable regular files are accepted at
+launch; they run with the user's permissions and are not sandboxed. Arguments
+are literal argv elements; no shell command string is constructed. An
+explicit trusted script may itself interpret its arguments. The user wrapper
+runs outermost and receives the wrapped launcher pathname plus its arguments
+after the specified wrapper arguments. It must exec or wait for its wrapped
+process to preserve launcher tracking.
+
+Pre-hook executes once after prefix preparation for that session; nonzero exit
+or timeout prevents application launch. Post-hook executes after that session's
+tracked launcher exits including nonzero exit, before group member release;
+it is not a guarantee that every detached Windows process has finished.
+Post nonzero exit or timeout produces a failed session; the application has
+already run. Hooks are foreground commands with a 60-second timeout, their
+own process group, bounded session logs, and selected working directory.
+They receive CELLAR_PREFIX (not Wine's control env). Both are skipped on
+session cancellation before execution; running hooks are stopped on
+cancellation or group failure. Do not detach/background work from a hook:
+detached children may outlive the tracked command. Native recovery/config
+tools ignore ordinary app hook/wrapper settings.
+
+Portable backup/template exports omit host commands, and imports/duplicates
+clear host wrapper/hook selections (including legacy files containing those
+fields). Review imported settings and explicitly reselect trusted local
+executables. No arbitrary host script is activated from imported
+configuration metadata.
+
+Fixture verification uses the actual stdio core IPC and simultaneous
+launches but not a real Gamescope compositor or real Windows GPU workload.
+Real host driver and compositor behavior and application-level builtin
+graphics fallback still require separate testing.
+
+### Explicit storage roots and space-saving snapshots
+
+The Linux manager and CLI use the same private data root. To open another
+library, Settings → Storage directories opens a separate manager process with
+`--data-dir`; the current library and daemon remain unchanged. The launcher
+can also be invoked directly with an absolute `--data-dir` path, and native
+desktop entries pin their library's root. The native validation entry points:
+```sh
+wine-cellar-core --cli --data-dir /current/library --json storage current
+wine-cellar-core --cli --data-dir /current/library --json storage prepare /other/library
+```
+The latter accepts an owned, non-shared empty directory (or creates its final
+directory under an existing real parent), or validates an existing Cellar
+library; it rejects symlinks, overlapping roots, and unrelated nonempty
+directories. It does not move or remove anything from either library. This
+is an alternate whole-library root, not automatic per-prefix relocation.
+
+Ordinary stopped-prefix copying (including duplicate, snapshot create and
+restore) attempts native Linux FICLONE on fresh independent file inodes and
+falls back to a verified byte copy when the filesystem does not support it.
+The source is hashed and the complete destination is independently verified.
+The ordinary snapshot format, including existing v1 manifests, is unchanged.
+The explicit snapshot modes are:
+
+```json
+{"api_version":1,"id":64,"method":"create_snapshot","params":{"environment_id":"env-...","name":"Require COW","require_reflink":true}}
+{"api_version":1,"id":65,"method":"create_snapshot","params":{"environment_id":"env-...","name":"Incremental","incremental_base":"snapshot-..."}}
+```
+
+Strict COW requires FICLONE for every nonempty file and cancels publication if
+that operation is unsupported; it does not fall back silently. Filesystem
+copy-on-write preserves independent inodes, sharing only unchanged extents.
+The amount of physical space saved depends on the filesystem and later writes.
+
+Incremental mode is independent of FICLONE support. Select an existing
+completed snapshot in the same environment. Cellar verifies the base tree,
+copies the current stopped prefix into private staging, and replaces only
+unchanged singly-linked staged files with hardlinks to matching files in the
+verified internal snapshot (same relative path, bytes, owner/group,
+permissions, mtime and xattrs). It never links a live prefix inode and never
+merges separate intra-tree hardlink groups. Base, staged, and live tree
+digests must still match before publication. The task reports reused logical
+file bytes, not an estimate of physical blocks saved. Staging can temporarily
+require the space for a full copy; final retained data avoids those duplicate
+allocated inodes. The resulting snapshot is a complete normal v1 tree,
+independently restorable even after deleting the base. Restore copies to
+fresh live inodes; the manager does not edit internal snapshot file contents.
+Do not manually edit internal snapshot directories: shared snapshot file
+contents may be affected together and checksum checks will reject damage.
+There is no automatic snapshot, scheduling, deletion, or migration.

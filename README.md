@@ -4,7 +4,7 @@ An open-source, cross-platform Wine environment manager for Android and Linux, b
 
 > Wine Cellar 是一个面向 Android 和 Linux 的跨平台 Wine 环境管理器。核心理念是像 Bottles 一样管理相互独立的 Windows 应用环境，而不是只做游戏启动器。
 
-**Status: Linux development preview.** Linux supports private Wine prefixes, editable saved shortcuts and literal launch arguments, concurrent per-program launches, reconnectable session management, bounded persistent logs and identity-checked Windows process control. The catalog includes verified standard glibc WoW64 and multilib Wine runners, explicit local archive import, DXVK, VKD3D-Proton and DXVK-NVAPI with independent DLL transactions, and reference-aware component removal. Desktop entries, a native CLI, explicit Start Menu discovery, and direct environment duplication/config/external import are available. Environment defaults and per-program overrides, optional MangoHud/GameMode, and typed native Wine tools are available. Stopped-prefix snapshots, portable backup/import, explicit deletion, direct runner switching and optional isolated migration are implemented. Dependency installation remains manual with an extension contract; Android is deferred until Linux is stable. GPU and application compatibility depend on the selected runtime, host and display; see [validation](docs/DEVELOPMENT.md) and [Linux compatibility](docs/LINUX_COMPATIBILITY.md). No releases are available.
+**Status: Linux development preview.** Linux supports private Wine prefixes, editable saved shortcuts and literal launch arguments, concurrent per-program launches, reconnectable session management, bounded persistent logs and identity-checked Windows process control. The catalog includes verified standard glibc WoW64 and multilib Wine runners, explicit local archive import, DXVK, VKD3D-Proton and DXVK-NVAPI with independent DLL transactions, and reference-aware component removal. Desktop entries, a native CLI, explicit Start Menu discovery, and direct environment duplication/config/external import are available. Environment defaults and per-program overrides, optional MangoHud/GameMode/Gamescope, explicit trusted launch hooks/wrappers and per-program graphics bypass are available. Typed native Wine tools are supported. Stopped-prefix snapshots (including explicit incremental mode and optional strict reflink), alternate library roots, portable backup/import, explicit deletion, direct runner switching and optional isolated migration are implemented. Dependency installation remains manual with an extension contract; Android is deferred until Linux is stable. GPU and application compatibility depend on the selected runtime, host and display; see [validation](docs/DEVELOPMENT.md) and [Linux compatibility](docs/LINUX_COMPATIBILITY.md). No releases are available.
 
 ## Goals
 
@@ -50,7 +50,7 @@ Existing open-source projects (Wine, Box64, DXVK, VKD3D-Proton and others) may b
 - [x] Verified portable prefix export/import and reference-aware component removal
 - [x] Explicit internal snapshot deletion and durable diagnostics
 - [x] Manual EXE/MSI installation and dependency extension interface
-- [ ] Optional snapshot deduplication
+- [x] Explicit incremental snapshot deduplication and best-effort reflink copies
 - [x] Automated local regression, manual-only CI, and Linux ABI compatibility documentation
 - [ ] Android real-device runtime and display validation
 
@@ -274,3 +274,28 @@ Prefix configuration and Wine tools offer explicit Windows versions,
 drive mappings, local font copies/removal, and optional PulseAudio and
 DXVK HUD settings. No operation automatically installs dependencies or
 creates a snapshot.
+
+
+### Advanced controls and components
+
+Launch overrides support optional Gamescope, DXVK frame-rate settings,
+per-application graphics bypass and explicit trusted executable wrappers
+and pre/post hooks. Neither selecting a component nor these client-only
+overrides changes other applications' settings. Imported backups and
+templates never activate host commands from another installation. See
+[protocol details](docs/PROTOCOL.md).
+
+The component list supports [manual pinned-catalog comparison and pause/resume
+of verified downloads](docs/COMPONENT_DOWNLOADS.md). A distinct official
+release metadata query is explicit and read-only; it does not install or
+trust a new component automatically. Existing versions remain installed
+and selected until explicitly changed. The optional development Wine 11.23
+is labelled rather than made a default.
+
+Settings → Storage directories opens a separate library in another
+owned directory without moving the existing environment. Copy operations
+attempt reflink and safely fall back; explicit strict reflink snapshots
+fail on unsupported filesystems. Manual incremental snapshots reuse
+unchanged internal snapshot files and remain independently restorable
+even after deleting the base. Peak staging can still require full-copy
+space. Do not modify internal snapshot directories manually.

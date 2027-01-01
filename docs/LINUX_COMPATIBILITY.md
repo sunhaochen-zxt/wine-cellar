@@ -147,3 +147,13 @@ updated Debian 13 QEMU GUI mapped a real 1280x720 window; the included
 `wine-cellar-cli` used its private daemon to get an empty environment list.
 No Ubuntu/Bookworm physical desktop rendering or hardware GPU test
 was implied.
+
+### Advanced launch, storage and interface update
+
+The final Linux release core and bundled core again matched byte-for-byte
+(SHA-256 e9bba4db7c09383f96a79407dc60a97e05e671b1a78beac0e8b51a37c34a623e).
+The authenticated Ubuntu 24.04 and Debian 12 isolated loaders repeated
+the persistent IPC smoke. The Debian 13 real X11 manager and CLI shared
+the private daemon; the advanced graphics and incremental real-Wine
+regressions passed separately. The tests do not imply physical GPU,
+native Gamescope compositor or arbitrary application compatibility.

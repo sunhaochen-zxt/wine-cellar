@@ -1360,3 +1360,85 @@ fn explicit_environment_and_snapshot_deletion_release_component_references() {
     assert!(!Path::new(&payload).exists());
     assert_eq!(storage.list().unwrap()[0].id, snapshot_env.id);
 }
+
+#[test]
+fn manual_catalog_update_comparison_is_pinned_and_provider_scoped() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let manager = ComponentManager::new(data.clone());
+    let archive = tmp.path().join("fixture.tar");
+    fixture(&archive, ArchiveFormat::Tar);
+    let installed = manifest("catalog-update", "1.9", &archive, ArchiveFormat::Tar);
+    manager.register(installed.clone()).unwrap();
+    let task = install(&manager, &installed, &archive);
+    assert_eq!(task.status, TaskStatus::Succeeded);
+    let mut candidate = installed.clone();
+    candidate.key.version = "1.10".into();
+    manager.register(candidate.clone()).unwrap();
+    let mut unknown = candidate.clone();
+    unknown.key.version = "2.0-rc1".into();
+    manager.register(unknown).unwrap();
+    let mut dev = candidate.clone();
+    dev.key.version = "99.0".into();
+    dev.capabilities.push("development".into());
+    manager.register(dev).unwrap();
+    let mut alternate = candidate.clone();
+    alternate.key.version = "9.0".into();
+    alternate.provider = "Different provider".into();
+    manager.register(alternate).unwrap();
+    let mut other_abi = candidate.clone();
+    other_abi.key.version = "20.0".into();
+    other_abi.key.abi = "other".into();
+    manager.register(other_abi).unwrap();
+    let core = wine_cellar_core::protocol::Core::new(wine_cellar_core::platform_linux::services(
+        data.clone(),
+    ));
+    let call =
+        |method: &str, params: serde_json::Value| {
+            serde_json::to_value(core.handle(
+                &json!({"api_version":1,"id":1,"method":method,"params":params}).to_string(),
+            ))
+            .unwrap()
+        };
+    let report = call("check_catalog_updates", serde_json::Value::Null);
+    assert_eq!(report["status"], "ok", "{report}");
+    let update = report["result"]["updates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["installed"]["key"]["id"] == "catalog-update")
+        .unwrap();
+    assert_eq!(update["available"]["key"]["version"], "1.10");
+    assert_eq!(
+        update["available"]["artifact"]["sha256"],
+        candidate.artifact.sha256
+    );
+    assert_eq!(update["blocked_reason"], serde_json::Value::Null);
+    assert!(report["result"]["incomparable_versions"].as_u64().unwrap() >= 1);
+    assert!(!data.join("components/store/catalog-update/1.10").exists());
+    let mut blocked = candidate.clone();
+    blocked.key.version = "2.0".into();
+    blocked.dependencies = vec![key("missing-dependency", "1")];
+    manager.register(blocked).unwrap();
+    let report = call("check_catalog_updates", serde_json::Value::Null);
+    let update = report["result"]["updates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["installed"]["key"]["id"] == "catalog-update")
+        .unwrap();
+    assert_eq!(update["available"]["key"]["version"], "2.0");
+    assert!(
+        update["blocked_reason"]
+            .as_str()
+            .unwrap()
+            .contains("missing-dependency")
+    );
+    let bad = call(
+        "install_pinned_component",
+        json!({"key":candidate.key,"expected_sha256":"0".repeat(64),"local_archive":archive}),
+    );
+    assert_eq!(bad["error"]["code"], "artifact_changed");
+    assert!(!data.join("components/store/catalog-update/1.10").exists());
+}
