@@ -71,7 +71,9 @@ Wine Cellar 或 root 权限。开发时也可使用 `flutter run -d linux`。
 
 在仓库根目录执行 `scripts/check-linux.sh` 可检查和构建项目；
 `scripts/package-linux.sh /absolute/new-output-directory` 可将已验证的
-本地产物、源码及校验和打包。GitHub Actions 仅手动触发。
+本地产物、源码及校验和打包。运行
+`scripts/check-linux-package.py /absolute/output-directory` 可校验归档、
+完整包内容并验证解包核心的独立重启。GitHub Actions 仅手动触发。
 
 ## 技术架构
 

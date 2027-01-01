@@ -866,3 +866,59 @@ using the bundled CJK fallback; the previous test-only external CJK
 fonts were removed before this run. The screenshots are actual release
 window captures, not designs; see the two-language project README.
 No physical GPU was used.
+
+## Post-audit pre-release Wine and package regression
+
+A separate offline Debian 13 x86-64 QEMU guest ran the **exact audited
+release core**, SHA-256
+`21484e741c393cda5e2579d9f4f59c2e9f5fbd174adaeef58b62e845edc397bc`.
+The independently rebuilt standalone core matched the Flutter bundle
+byte-for-byte. The initialized managed Wine 10 WoW64 prefix was disposable
+test data only; Xvfb and software Vulkan served its displays. The guest
+completed with exit 0. Results:
+
+- Real concurrent native DXVK/VKD3D/NVAPI loading versus a second
+  builtin-only launch, literal wrapper/pre/post command arguments,
+  restoration of the original DLL files and a subsequent native launch
+  passed again on the audited binary.
+- `linux_audit_portable_smoke` exported a full **562,913,764-byte** portable
+  archive from the stopped real Wine prefix while it had explicit
+  host-command metadata. The live catalog (including the hooks and all
+  shortcuts) was identical before and after export. The imported Bottle
+  had a new identity, verified marker data and rebased shortcut, and did
+  not retain the host commands. The restored real Windows cmd.exe printed
+  its marker and exited 0, demonstrating that the intentionally failing
+  source pre-hook could not affect the imported copy. Explicit cleanup
+  removed only the new test Bottle, shortcut and backup, and restored
+  the original test catalog settings.
+- `linux_incremental_real_smoke` used an initialized prefix with 1,873
+  objects and 562,354,043 logical bytes in its normal base snapshot.
+  The explicit incremental snapshot reused 562,354,037 logical bytes.
+  Deleting the base, changing the live marker, restoring the incremental
+  snapshot independently and reading the original marker through actual
+  Windows cmd.exe all passed. The terminal task was followed immediately
+  by the next requested operation, including base deletion/restore; all
+  completed successfully. Reused logical bytes are not a measurement of
+  exact physical blocks saved. All disposable snapshots were removed.
+
+Repeat these test entry points only in a **disposable** initialized
+managed prefix with test-local components and a functioning display.
+The new portable smoke requires the explicit
+`WINE_CELLAR_DISPOSABLE_TEST=1` guard, named prefix, and a new output
+archive path. It changes test metadata and creates/removes a restored
+test Bottle; never point it at a real user's library. See the usage
+strings in `core/examples/linux_audit_portable_smoke.rs`,
+`linux_advanced_graphics_smoke.rs` and `linux_incremental_real_smoke.rs`.
+
+The local Linux x86-64 preview archives were also built using
+`scripts/package-linux.sh`. The new
+`scripts/check-linux-package.py` verified the archive and full payload
+SHA-256 manifests, source archive, font license, packaged CLI help and
+core hello/create/list/restart through directly inherited stdio with
+spaces in the application and disposable library paths. A deliberately
+corrupted archive and a checksum-matching archive containing a traversal
+member were rejected. This package-only checker does not require a
+host Unix socket daemon or run Wine; native manager/daemon and actual
+Wine validation were performed separately in the guest. The bundle is
+a relocatable **development preview**, not a signed/published release.
+No GitHub Actions work or physical GPU test was performed.

@@ -25,6 +25,11 @@ release for manual testing, run
 `scripts/package-linux.sh /absolute/new-output-directory`. This creates a
 relocatable x86-64 tar.gz, a companion tracked-source archive and SHA-256
 checksums; it does not install system files, publish a release or run CI.
+Validate the generated output using
+`scripts/check-linux-package.py /absolute/new-output-directory`. It checks
+archive and per-file SHA-256, verifies the source archive, font license and
+packaged core IPC restart in temporary paths containing spaces. It does not
+launch Wine or require a Unix socket daemon.
 
 Install a supported system Wine distribution including its matching wineserver.
 From **Bottles**, create a Bottle, open its card and choose **Run EXE**. Enter an absolute path

@@ -62,3 +62,15 @@ failure behavior has not been exhaustively tested. The process and
 component reviews found no additional reproduced issues in their tested
 scope; that is not a guarantee that no defects exist. Android/macOS are
 not supported release targets yet.
+
+## Post-audit native regression
+
+The audited release binary was subsequently exercised in a disposable
+offline Debian 13 VM with actual managed Wine and software Vulkan.
+Concurrent graphics overrides/DLL restoration, full portable
+export/import with host-command sanitization, restored Windows cmd.exe
+execution, and independent incremental snapshot restore after deleting its
+base all passed. The exact archive size, logical byte reuse, hashes,
+cleanup and repeatable smoke/package entry points are recorded in
+[DEVELOPMENT.md](DEVELOPMENT.md#post-audit-pre-release-wine-and-package-regression).
+Physical GPU and release-distribution evidence gaps remain unchanged.

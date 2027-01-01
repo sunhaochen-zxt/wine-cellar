@@ -82,6 +82,8 @@ privileges are required. For a development session, use
 From the repository root, `scripts/check-linux.sh` checks and builds
 the project; `scripts/package-linux.sh /absolute/new-output-directory`
 packages an already validated local release and its source with checksums.
+Run `scripts/check-linux-package.py /absolute/output-directory` to verify the
+archives, complete payload and a disposable packaged-core restart.
 GitHub Actions workflows are manual-only.
 
 ## Architecture
