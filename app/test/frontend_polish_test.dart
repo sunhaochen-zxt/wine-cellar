@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:wine_cellar/core/models.dart';
 import 'package:wine_cellar/main.dart';
 
-import 'widget_test.dart' show MockCellar;
+import 'widget_test.dart' show MockCellar, openBottle;
 
 ComponentEntry component(String name, String kind, bool installed) =>
     ComponentEntry(
@@ -94,6 +94,7 @@ void main() {
       );
       await tester.pumpWidget(CellarApp(client: mock));
       await tester.pumpAndSettle();
+      await openBottle(tester, env.id);
       final run = find.widgetWithText(FilledButton, 'Run EXE');
       expect(tester.widget<FilledButton>(run).onPressed, isNotNull);
       await tester.tap(find.text('Library').first);

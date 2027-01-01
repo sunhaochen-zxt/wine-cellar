@@ -127,7 +127,7 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
             DropdownButtonFormField<String>(
               initialValue: _environmentId,
               isExpanded: true,
-              decoration: const InputDecoration(labelText: 'Environment'),
+              decoration: const InputDecoration(labelText: 'Bottle'),
               items: widget.environments
                   .map(
                     (e) => DropdownMenuItem(value: e.id, child: Text(e.name)),

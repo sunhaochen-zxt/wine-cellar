@@ -6,6 +6,20 @@ import 'package:wine_cellar/core/desktop_client.dart';
 import 'package:wine_cellar/core/models.dart';
 import 'package:wine_cellar/main.dart';
 
+Future<void> openBottle(WidgetTester tester, String id) async {
+  final tile = find.byKey(ValueKey('open-bottle-$id'));
+  await tester.ensureVisible(tile);
+  await tester.tap(tile);
+  await tester.pumpAndSettle();
+}
+
+Future<void> tapBottleAction(WidgetTester tester, String label) async {
+  final target = find.byTooltip(label);
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  await tester.tap(target);
+}
+
 class MockCellar implements CellarClient {
   @override
   Future<PrefixConfiguration> configurePrefix(
@@ -822,7 +836,7 @@ void main() {
       await tester.tap(find.text('Sessions'));
       await tester.pumpAndSettle();
       expect(find.textContaining('interrupted ·'), findsOneWidget);
-      expect(find.text('Force-stop environment'), findsNothing);
+      expect(find.text('Force-stop Bottle'), findsNothing);
       await tester.tap(find.text('Prefix diagnostics'));
       await tester.pumpAndSettle();
       expect(find.text('A stale marker remains.'), findsOneWidget);
@@ -846,7 +860,8 @@ void main() {
       await mock.createEnvironment('Game', EnvironmentTemplate.gaming);
       await tester.pumpWidget(CellarApp(client: mock));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Launch defaults'));
+      await openBottle(tester, mock.environments.first.id);
+      await tapBottleAction(tester, 'Launch defaults');
       await tester.pumpAndSettle();
       final hud = find.text('MangoHud');
       await tester.ensureVisible(hud);
@@ -935,7 +950,7 @@ void main() {
       '/tmp/environment.cellar',
     );
     await tester.enterText(
-      find.widgetWithText(TextField, 'New environment name'),
+      find.widgetWithText(TextField, 'New Bottle name'),
       'Restored',
     );
     await tester.tap(find.text('Import'));
@@ -1019,7 +1034,8 @@ void main() {
       );
     await tester.pumpWidget(CellarApp(client: mock));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Wine tools'));
+    await openBottle(tester, mock.environments.first.id);
+    await tapBottleAction(tester, 'Wine tools');
     await tester.pumpAndSettle();
     expect(find.text('Wine tools · Native tools'), findsOneWidget);
     expect(find.text('Managed Wine'), findsWidgets);
@@ -1064,7 +1080,8 @@ void main() {
       await mock.createEnvironment('Game presets', EnvironmentTemplate.gaming);
       await tester.pumpWidget(CellarApp(client: mock));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Launch defaults'));
+      await openBottle(tester, mock.environments.first.id);
+      await tapBottleAction(tester, 'Launch defaults');
       await tester.pumpAndSettle();
       final pulse = find.text('PulseAudio latency');
       await tester.ensureVisible(pulse);
@@ -1116,7 +1133,7 @@ void main() {
     await tester.pumpWidget(CellarApp(client: mock));
     await tester.pumpAndSettle();
     expect(find.text('Your cellar is empty'), findsOneWidget);
-    await tester.tap(find.text('New environment'));
+    await tester.tap(find.text('New Bottle'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Create'));
     await tester.pumpAndSettle();
@@ -1151,9 +1168,10 @@ void main() {
       await tester.pumpAndSettle();
       // Environment settings are edited
       // independently and do not change the shortcut's explicit overrides.
-      await tester.tap(find.text('Environments').first);
+      await tester.tap(find.text('Bottles').first);
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Launch defaults'));
+      await openBottle(tester, mock.environments.first.id);
+      await tapBottleAction(tester, 'Launch defaults');
       await tester.pumpAndSettle();
       final envField = find.byWidgetPredicate(
         (widget) =>
@@ -1214,6 +1232,7 @@ void main() {
     await mock.createEnvironment('Office', EnvironmentTemplate.application);
     await tester.pumpWidget(CellarApp(client: mock));
     await tester.pumpAndSettle();
+    await openBottle(tester, mock.environments.first.id);
     await tester.tap(find.text('Run EXE'));
     await tester.pumpAndSettle();
     await tester.enterText(
@@ -1234,6 +1253,7 @@ void main() {
     await mock.createEnvironment('Office', EnvironmentTemplate.application);
     await tester.pumpWidget(CellarApp(client: mock));
     await tester.pumpAndSettle();
+    await openBottle(tester, mock.environments.first.id);
     await tester.tap(find.text('Run EXE'));
     await tester.pumpAndSettle();
     await tester.enterText(
@@ -1383,12 +1403,13 @@ void main() {
     );
     await tester.pumpWidget(CellarApp(client: mock));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Graphics'));
+    await openBottle(tester, mock.environments.first.id);
+    await tapBottleAction(tester, 'Graphics');
     await tester.pumpAndSettle();
     await tester.tap(find.text('DXVK 3.1'));
     await tester.pumpAndSettle();
     expect(mock.environments.single.dxvk?.key.version, '3.1');
-    await tester.tap(find.byTooltip('Graphics'));
+    await tapBottleAction(tester, 'Graphics');
     await tester.pumpAndSettle();
     await tester.tap(find.text('Wine builtin'));
     await tester.pumpAndSettle();
@@ -1416,6 +1437,7 @@ void main() {
     await tester.pumpWidget(CellarApp(client: mock));
     await tester.pumpAndSettle();
     expect(find.textContaining('Locked: Wine B'), findsOneWidget);
+    await openBottle(tester, mock.environments.first.id);
     await tester.tap(find.text('Run EXE'));
     await tester.pumpAndSettle();
     expect(find.text('Wine B (WoW64)'), findsOneWidget);
@@ -1492,13 +1514,14 @@ void main() {
     await mock.createSnapshot(office.id, 'Before upgrade');
     await tester.pumpWidget(CellarApp(client: mock));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Delete environment').first);
+    await openBottle(tester, mock.environments.first.id);
+    await tapBottleAction(tester, 'Delete Bottle');
     await tester.pumpAndSettle();
     expect(find.text('Permanently delete Office?'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(mock.environments.length, 2);
-    await tester.tap(find.byTooltip('Snapshots').first);
+    await tapBottleAction(tester, 'Snapshots');
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Delete snapshot'));
     await tester.pumpAndSettle();
@@ -1508,9 +1531,9 @@ void main() {
     expect(mock.snapshots, isEmpty);
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Delete environment').first);
+    await tapBottleAction(tester, 'Delete Bottle');
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Permanently delete environment'));
+    await tester.tap(find.text('Permanently delete Bottle'));
     await tester.pumpAndSettle();
     expect(mock.environments.single.name, 'Keep me');
     await tester.pumpWidget(const SizedBox.shrink());
@@ -1525,7 +1548,8 @@ void main() {
     await mock.createEnvironment('Office', EnvironmentTemplate.application);
     await tester.pumpWidget(CellarApp(client: mock));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Snapshots'));
+    await openBottle(tester, mock.environments.first.id);
+    await tapBottleAction(tester, 'Snapshots');
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'Before upgrade');
     await tester.tap(find.text('Create snapshot'));
@@ -1564,7 +1588,8 @@ void main() {
     );
     await tester.pumpWidget(CellarApp(client: mock));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Snapshots'));
+    await openBottle(tester, mock.environments.first.id);
+    await tapBottleAction(tester, 'Snapshots');
     await tester.pumpAndSettle();
     expect(find.text('Current runner: Wine A (WoW64)'), findsOneWidget);
     await tester.tap(find.text('Migrate Wine'));
@@ -1612,7 +1637,8 @@ void main() {
     ]);
     await tester.pumpWidget(CellarApp(client: mock));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Graphics'));
+    await openBottle(tester, mock.environments.first.id);
+    await tapBottleAction(tester, 'Graphics');
     await tester.pumpAndSettle();
     await tester.tap(find.text('DXVK-NVAPI settings (disabled)'));
     await tester.pumpAndSettle();
@@ -1621,7 +1647,7 @@ void main() {
     expect(mock.environments.single.dxvk?.key.version, '3.1');
     expect(mock.environments.single.nvapi?.key.version, '0.9.3');
     expect(mock.snapshotTasks, isEmpty);
-    await tester.tap(find.byTooltip('Graphics'));
+    await tapBottleAction(tester, 'Graphics');
     await tester.pumpAndSettle();
     await tester.tap(find.text('Wine builtin (disable DXVK-NVAPI too)'));
     await tester.pumpAndSettle();
@@ -1672,7 +1698,8 @@ void main() {
     ]);
     await tester.pumpWidget(CellarApp(client: mock));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('DirectX 12'));
+    await openBottle(tester, mock.environments.first.id);
+    await tapBottleAction(tester, 'DirectX 12');
     await tester.pumpAndSettle();
     await tester.tap(find.text('VKD3D-Proton 3.2 + DXVK 3.1'));
     await tester.pumpAndSettle();
@@ -1680,7 +1707,7 @@ void main() {
     expect(mock.environments.single.vkd3d?.key.version, '3.2');
     expect(mock.snapshots, isEmpty);
     expect(mock.snapshotTasks, isEmpty);
-    await tester.tap(find.byTooltip('Graphics'));
+    await tapBottleAction(tester, 'Graphics');
     await tester.pumpAndSettle();
     await tester.tap(find.text('Wine builtin (disable VKD3D-Proton too)'));
     await tester.pumpAndSettle();
@@ -1705,7 +1732,8 @@ void main() {
       await mock.createEnvironment('Fresh Wine', EnvironmentTemplate.custom);
       await tester.pumpWidget(CellarApp(client: mock));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Launch defaults'));
+      await openBottle(tester, mock.environments.first.id);
+      await tapBottleAction(tester, 'Launch defaults');
       await tester.pumpAndSettle();
       await tester.tap(find.text('Default Wine runner'));
       await tester.pumpAndSettle();
@@ -1716,12 +1744,13 @@ void main() {
       expect(mock.environments.single.defaultRuntimeId, 'managed-default');
       expect(mock.environments.single.managedRuntimeId, isNull);
       expect(find.textContaining('Default: Preferred Wine'), findsOneWidget);
+      await tester.ensureVisible(find.text('Run EXE'));
       await tester.tap(find.text('Run EXE'));
       await tester.pumpAndSettle();
       expect(find.text('Preferred Wine'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Launch defaults'));
+      await tapBottleAction(tester, 'Launch defaults');
       await tester.pumpAndSettle();
       await tester.tap(find.text('Default Wine runner'));
       await tester.pumpAndSettle();
@@ -1754,7 +1783,8 @@ void main() {
       );
       await tester.pumpWidget(CellarApp(client: mock));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Switch Wine runner'));
+      await openBottle(tester, mock.environments.first.id);
+      await tapBottleAction(tester, 'Switch Wine runner');
       await tester.pumpAndSettle();
       await tester.tap(find.text('Wine B'));
       await tester.pumpAndSettle();
@@ -1786,10 +1816,11 @@ void main() {
       );
       await tester.pumpWidget(CellarApp(client: mock));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Rename environment'));
+      await openBottle(tester, mock.environments.first.id);
+      await tapBottleAction(tester, 'Rename Bottle');
       await tester.pumpAndSettle();
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Environment name'),
+        find.widgetWithText(TextFormField, 'Bottle name'),
         'Renamed environment',
       );
       await tester.tap(find.text('Save'));
@@ -1850,13 +1881,17 @@ void main() {
       await mock.createEnvironment('Daily', EnvironmentTemplate.custom);
       await tester.pumpWidget(CellarApp(client: mock));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Duplicate environment'));
+      await openBottle(tester, mock.environments.first.id);
+      await tapBottleAction(tester, 'Duplicate Bottle');
       await tester.pumpAndSettle();
       expect(find.text('Daily copy'), findsOneWidget);
       await tester.tap(find.widgetWithText(FilledButton, 'Duplicate'));
       await tester.pumpAndSettle();
       expect(mock.backupTasks.last.operation, 'duplicate');
       await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byTooltip('All Bottles'));
+      await tester.tap(find.byTooltip('All Bottles'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Import backup'));
       await tester.pumpAndSettle();
@@ -1869,7 +1904,7 @@ void main() {
         '/tmp/old-prefix',
       );
       await tester.enterText(
-        find.widgetWithText(TextField, 'New environment name'),
+        find.widgetWithText(TextField, 'New Bottle name'),
         'Imported',
       );
       await tester.tap(find.widgetWithText(FilledButton, 'Import prefix'));
@@ -1934,7 +1969,8 @@ void main() {
       final base = await mock.createSnapshot(env.id, 'Base');
       await tester.pumpWidget(CellarApp(client: mock));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Snapshots'));
+      await openBottle(tester, mock.environments.first.id);
+      await tapBottleAction(tester, 'Snapshots');
       await tester.pumpAndSettle();
       await tester.tap(find.text('Require copy-on-write snapshot'));
       await tester.pumpAndSettle();

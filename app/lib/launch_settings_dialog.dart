@@ -332,7 +332,7 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
             DropdownMenuItem(
               value: 'inherit',
               child: Text(
-                widget.sync == null ? 'Inherit environment' : 'Host default',
+                widget.sync == null ? 'Inherit Bottle' : 'Host default',
               ),
             ),
             DropdownMenuItem(value: 'on', child: Text('Enable $name')),
@@ -363,7 +363,7 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
           children: [
             Text(
               widget.sync == null
-                  ? 'Unset fields inherit environment defaults. Settings affect only this launch or saved shortcut.'
+                  ? 'Unset fields inherit Bottle defaults. Settings affect only this launch or saved shortcut.'
                   : 'These defaults apply to future launches. Synchronization belongs to the whole prefix; stop running programs before changing its active mode.',
             ),
             const SizedBox(height: 12),

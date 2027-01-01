@@ -68,7 +68,7 @@ class _StorageDirectoryDialogState extends State<StorageDirectoryDialog> {
           Text('Current library: ${_current ?? "Loading…"}'),
           const SizedBox(height: 12),
           const Text(
-            'Open a separate manager window using an empty folder or an existing Wine Cellar library. Your current environments, components, shortcuts, and sessions remain in this library; no files are moved.',
+            'Open a separate manager window using an empty folder or an existing Wine Cellar library. Your current Bottles, components, shortcuts, and sessions remain in this library; no files are moved.',
           ),
           const SizedBox(height: 12),
           TextField(

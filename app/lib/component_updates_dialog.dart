@@ -25,7 +25,7 @@ class _CatalogUpdatesDialogState extends State<CatalogUpdatesDialog> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'This compares installed versions with the registered pinned catalog only. It does not contact upstream providers or install anything automatically. Installing a new version does not select it in any environment.',
+            'This compares installed versions with the registered pinned catalog only. It does not contact upstream providers or install anything automatically. Installing a new version does not select it in any Bottle.',
           ),
           const SizedBox(height: 12),
           Expanded(
@@ -128,7 +128,7 @@ class _DownloadCacheDialogState extends State<DownloadCacheDialog> {
           'Discard ${entry.manifest?.name ?? "unidentified partial"}?',
         ),
         content: const Text(
-          'Only this private cached download is deleted. Installed components and Wine environments remain unchanged.',
+          'Only this private cached download is deleted. Installed components and Bottles remain unchanged.',
         ),
         actions: [
           TextButton(

@@ -77,12 +77,22 @@ relocatable x86-64 tar.gz, a companion tracked-source archive and SHA-256
 checksums; it does not install system files, publish a release or run CI.
 
 Install a supported system Wine distribution including its matching wineserver.
-From Environments, create a profile, choose **Run EXE**, enter an absolute path
+From **Bottles**, create a Bottle, open its card and choose **Run EXE**. Enter an absolute path
 to a trusted executable and select the runtime/display. Arguments are provided
 one per line (no shell expansion). The first launch initializes the prefix.
-Auto display prefers native Wayland when detected; explicit X11 is available for compatibility. Native Wine Wayland window creation was verified locally with Weston headless/Pixman and no X11/XWayland; GPU acceleration remains unverified. The Sessions screen lists owned Linux command PIDs and their cumulative CPU time/working set, exit status and logs. With the optional probe it also lists Windows PIDs within the selected prefix and allows explicit identity-checked termination of non-protected processes. The Windows app opens its own native window. Use **Save shortcut** to register a reusable launch entry without running it; deleting the entry never deletes the EXE or prefix. Use **Edit shortcut** to change its name, executable, literal argument list, display backend or debug setting; runtime, environment and launch overrides remain unchanged. **Rename environment** changes only the display name, not the prefix identity or runner binding. Neither edit creates a snapshot.
+Auto display prefers native Wayland when detected; explicit X11 is available for compatibility. Native Wine Wayland window creation was verified locally with Weston headless/Pixman and no X11/XWayland; GPU acceleration remains unverified. The Sessions screen lists owned Linux command PIDs and their cumulative CPU time/working set, exit status and logs. With the optional probe it also lists Windows PIDs within the selected prefix and allows explicit identity-checked termination of non-protected processes. The Windows app opens its own native window. Use **Save shortcut** to register a reusable launch entry without running it; deleting the entry never deletes the EXE or prefix. Use **Edit shortcut** to change its name, executable, literal argument list, display backend or debug setting; runtime, environment and launch overrides remain unchanged. **Rename Bottle** changes only the display name, not the prefix identity or runner binding. Neither edit creates a snapshot.
 
-The **Wine tools** button on each environment opens Wine's own configuration
+The Bottle list shows each prefix's name, template, runner, saved program
+count and active-session state. Open a card to manage that Bottle: launch
+programs, discover Start Menu shortcuts scoped to its prefix, change
+configuration or graphics, open Wine tools, create/restore manual snapshots,
+export/duplicate, rename or delete. The global Library still aggregates all
+saved programs; Components and Sessions remain global. The back arrow returns
+to the list even when the detail page is scrolled. Narrow windows stack the
+management groups. "Bottle" is the UI name for an existing environment; the
+stored identifiers, prefix layout, CLI and IPC are unchanged.
+
+The **Wine tools** entry on the Bottle detail page opens Wine's own configuration
 (winecfg includes Windows version, library overrides, drive mappings and virtual
 desktop settings), Registry Editor, graphical Command Prompt, MSI installer,
 Uninstaller, File Explorer, or a named virtual desktop with explicit dimensions.

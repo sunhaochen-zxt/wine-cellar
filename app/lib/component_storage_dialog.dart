@@ -116,7 +116,7 @@ class _ComponentStorageDialogState extends State<ComponentStorageDialog> {
               'Measured version directories include payload and metadata, '
               'without following symlinks. Allocated blocks can differ from '
               'eventual freed space because of shared files or filesystem behavior. '
-              'Referenced components and active environment operations cannot be removed.',
+              'Referenced components and active Bottle operations cannot be removed.',
             ),
             if (_busy) const LinearProgressIndicator(),
             if (_message != null)

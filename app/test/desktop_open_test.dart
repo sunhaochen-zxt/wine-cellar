@@ -18,7 +18,7 @@ void main() {
       CellarApp(client: mock, openedFile: '/tmp/My App.exe'),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Choose Wine environment'), findsOneWidget);
+    expect(find.text('Choose Wine Bottle'), findsOneWidget);
     expect(mock.sessions, isEmpty);
     await tester.tap(
       find.descendant(

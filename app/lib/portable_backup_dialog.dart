@@ -174,7 +174,7 @@ class _PortableBackupDialogState extends State<PortableBackupDialog> {
     child: AlertDialog(
       title: Text(
         _mode == 'import'
-            ? 'Import portable environment'
+            ? 'Import portable Bottle'
             : _import
             ? _action
             : '$_action · ${widget.environment!.name}',
@@ -211,7 +211,7 @@ class _PortableBackupDialogState extends State<PortableBackupDialog> {
                         ),
                         DropdownMenuItem(
                           value: 'duplicate',
-                          child: Text('Duplicate environment'),
+                          child: Text('Duplicate Bottle'),
                         ),
                         DropdownMenuItem(
                           value: 'export_config',
@@ -235,11 +235,11 @@ class _PortableBackupDialogState extends State<PortableBackupDialog> {
               ),
               const SizedBox(height: 12),
               Text(switch (_mode) {
-                'duplicate' => 'Copies a stopped environment into a new independent prefix, preserving internal shortcuts and settings. No snapshot is created.',
-                'export_config' => 'Exports only environment settings, not applications, runner binding, or prefix files. Never overwrites a file.',
+                'duplicate' => 'Copies a stopped Bottle into a new independent prefix, preserving internal shortcuts and settings. No snapshot is created.',
+                'export_config' => 'Exports only Bottle settings, not applications, runner binding, or prefix files. Never overwrites a file.',
                 'import_config' => 'Creates a fresh profile with recorded settings, without installing any dependencies or choosing a runner.',
                 'import_external' => 'Choose the actual trusted Wine prefix directory containing system.reg and user.reg. Close its Wine and wineserver first. Copies data, not foreign launcher settings or runner packages. Review external mappings before launch.',
-                'import' => 'Choose a trusted backup archive. Import creates a new environment, never overwrites one, and does not execute Wine. Review external path mappings and install missing runner/components before launching.',
+                'import' => 'Choose a trusted backup archive. Import creates a new Bottle, never overwrites one, and does not execute Wine. Review external path mappings and install missing runner/components before launching.',
                 _ => 'Stop all programs before exporting. Choose a new local output filename, for example /home/user/Office.cellar. Prefix data and settings are included, not runner downloads or external drives. No snapshot is created.',
               }),
               const SizedBox(height: 16),
@@ -261,7 +261,7 @@ class _PortableBackupDialogState extends State<PortableBackupDialog> {
                   controller: _name,
                   enabled: !_running,
                   decoration: const InputDecoration(
-                    labelText: 'New environment name',
+                    labelText: 'New Bottle name',
                   ),
                 ),
               ],

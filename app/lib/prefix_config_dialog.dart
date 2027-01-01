@@ -96,7 +96,7 @@ class _PrefixConfigDialogState extends State<PrefixConfigDialog> {
           mainAxisSize: MainAxisSize.min,
           children: [
             const Text(
-              'Use the runner which initialized this environment. Stop Wine first. Drive mappings grant Windows programs access to the selected host folder. Only links and explicitly imported font copies are changed; no automatic backup.',
+              'Use the runner which initialized this Bottle. Stop Wine first. Drive mappings grant Windows programs access to the selected host folder. Only links and explicitly imported font copies are changed; no automatic backup.',
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
