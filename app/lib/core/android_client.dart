@@ -20,6 +20,18 @@ class AndroidCellarClient extends ProtocolCellarClient {
   Future<String?> configDirectory() =>
       channel.invokeMethod<String>('configDirectory');
 
+  Future<String?> selectWindowsExecutable() =>
+      channel.invokeMethod<String>('selectWindowsExecutable');
+
+  /// Explicit, pinned publisher download. Core re-verifies before installing.
+  Future<void> installBionicRunner() async {
+    final path = await channel.invokeMethod<String>('downloadBionicRunner');
+    if (path == null) {
+      throw const CellarException('runner_download', 'Runner download failed');
+    }
+    await call('install_runtime_archive', {'archive_path': path});
+  }
+
   @override
   Future<dynamic> call(String method, [Map<String, dynamic>? params]) async {
     if (_closed) {

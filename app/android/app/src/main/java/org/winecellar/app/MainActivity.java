@@ -2,6 +2,8 @@
 package org.winecellar.app;
 
 import android.os.Handler;
+import android.content.Intent;
+import android.app.Activity;
 import android.os.Looper;
 import io.flutter.embedding.android.FlutterActivity;
 import io.flutter.embedding.engine.FlutterEngine;
@@ -17,17 +19,18 @@ final class NativeCore {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean loaded;
-    private native void nativeOpen(byte[] root);
+    private native void nativeOpenWithRuntime(byte[] root, byte[] translator);
     private native byte[] nativeCall(byte[] request);
 
     static NativeCore instance() { return INSTANCE; }
 
-    void call(File root, String request, MethodChannel.Result result) {
+    void call(File root, File nativeDir, String request, MethodChannel.Result result) {
         worker.execute(() -> {
             try {
                 if (!loaded) {
                     System.loadLibrary("wine_cellar_core");
-                    nativeOpen(root.getAbsolutePath().getBytes(StandardCharsets.UTF_8));
+                    nativeOpenWithRuntime(root.getAbsolutePath().getBytes(StandardCharsets.UTF_8),
+                        new File(nativeDir, "libcellar_box64.so").getAbsolutePath().getBytes(StandardCharsets.UTF_8));
                     loaded = true;
                 }
                 String response = new String(nativeCall(request.getBytes(StandardCharsets.UTF_8)),
@@ -43,12 +46,16 @@ final class NativeCore {
 
 public final class MainActivity extends FlutterActivity {
     private MethodChannel channel;
+    private static final int PICK_EXE=9041;
+    private MethodChannel.Result pendingExe;
+    private static final ExecutorService downloads=Executors.newSingleThreadExecutor();
 
     @Override
     public void configureFlutterEngine(FlutterEngine engine) {
         super.configureFlutterEngine(engine);
         File root = new File(getApplicationContext().getFilesDir(), "wine-cellar");
         File config = new File(getApplicationContext().getFilesDir(), "wine-cellar-ui");
+        File nativeDir=new File(getApplicationInfo().nativeLibraryDir);
         channel = new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),
             "org.winecellar.app/core");
         channel.setMethodCallHandler((call, result) -> {
@@ -56,9 +63,31 @@ public final class MainActivity extends FlutterActivity {
                 case "configDirectory":
                     result.success(config.getAbsolutePath());
                     break;
+                case "selectWindowsExecutable":
+                    if (pendingExe != null) { result.error("busy","File picker already open",null); break; }
+                    pendingExe=result;
+                    Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                    picker.setType("*/*");picker.addCategory(Intent.CATEGORY_OPENABLE);
+                    try { startActivityForResult(picker,PICK_EXE); }
+                    catch(Exception e){pendingExe=null;result.error("file_picker",e.getMessage(),null);}
+                    break;
+                case "downloadBionicRunner":
+                    if (!new File(nativeDir,"libcellar_box64.so").isFile()) {
+                        result.error("android_translator_unavailable","Box64 is not packaged",null);
+                        break;
+                    }
+                    downloads.execute(() -> {
+                        try {
+                            String path=PinnedRuntimeDownload.download(root.toPath()).toString();
+                            new Handler(Looper.getMainLooper()).post(()->result.success(path));
+                        } catch(Exception e) {
+                            new Handler(Looper.getMainLooper()).post(()->result.error("runner_download",e.getMessage(),null));
+                        }
+                    });
+                    break;
                 case "call":
                     if (call.arguments instanceof String) {
-                        NativeCore.instance().call(root, (String) call.arguments, result);
+                        NativeCore.instance().call(root, nativeDir, (String) call.arguments, result);
                     } else {
                         result.error("invalid_request", "Expected a JSON string", null);
                     }
@@ -69,8 +98,22 @@ public final class MainActivity extends FlutterActivity {
         });
     }
 
+    @Override public void onActivityResult(int requestCode,int resultCode,Intent data) {
+        super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode!=PICK_EXE||pendingExe==null)return;
+        MethodChannel.Result result=pendingExe;pendingExe=null;
+        if(resultCode!=Activity.RESULT_OK||data==null||data.getData()==null){result.success(null);return;}
+        var uri=data.getData();var context=getApplicationContext();
+        downloads.execute(()->{
+            try{String path=ExecutableImport.importExe(context.getContentResolver(),uri,new File(context.getFilesDir(),"wine-cellar").toPath()).toString();
+                new Handler(Looper.getMainLooper()).post(()->result.success(path));}
+            catch(Exception e){new Handler(Looper.getMainLooper()).post(()->result.error("exe_import",e.getMessage(),null));}
+        });
+    }
+
     @Override
     public void cleanUpFlutterEngine(FlutterEngine engine) {
+        if (pendingExe != null) {pendingExe.success(null);pendingExe=null;}
         if (channel != null) {
             channel.setMethodCallHandler(null);
             channel = null;

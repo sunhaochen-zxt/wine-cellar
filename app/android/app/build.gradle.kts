@@ -70,3 +70,26 @@ val buildCellarCore by tasks.registering(Exec::class) {
 }
 android.sourceSets.getByName("main").jniLibs.srcDir(nativeOutput)
 tasks.named("preBuild").configure { dependsOn(buildCellarCore) }
+
+// Optional, explicitly pinned translator derived from our source-built CPU
+// probe. Without it the Android core remains a metadata-only preview.
+val box64Apk = providers.environmentVariable("CELLAR_ANDROID_BOX64_APK")
+val box64Sha = providers.environmentVariable("CELLAR_ANDROID_BOX64_SHA256")
+val box64Output = layout.buildDirectory.dir("generated/cellarBox64JniLibs")
+val box64Notices = layout.buildDirectory.dir("generated/cellarBox64Assets")
+if (box64Apk.isPresent) {
+    require(box64Sha.isPresent) { "Set CELLAR_ANDROID_BOX64_SHA256" }
+    val stageBox64 by tasks.registering(Exec::class) {
+        inputs.file(file(box64Apk.get()))
+        inputs.property("sha256", box64Sha.get())
+        outputs.dir(box64Output)
+        outputs.dir(box64Notices)
+        commandLine("bash", repository.resolve("scripts/stage-android-box64.sh").absolutePath,
+            file(box64Apk.get()).absolutePath, box64Sha.get(), box64Output.get().asFile.absolutePath,
+            box64Notices.get().asFile.absolutePath)
+    }
+    android.sourceSets.getByName("main").jniLibs.srcDir(box64Output)
+    android.sourceSets.getByName("main").assets.srcDir(box64Notices)
+    android.packaging.jniLibs.useLegacyPackaging = true
+    tasks.named("preBuild").configure { dependsOn(stageBox64) }
+}

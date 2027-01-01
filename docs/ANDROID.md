@@ -419,3 +419,49 @@ includes up to three relevant error lines. "Copy short results" and
 (including missing success marker, timeout, truncation, reset and
 separator checks), and the Java application sources compiled against
 SDK 36. No new APK was issued solely for the log presentation change.
+
+## Formal Android backend: Bionic console vertical slice
+
+The real Android app now has a distinct RuntimeService/ProcessService,
+rather than the diagnostic Activity or Linux supervisor. An explicitly
+pinned GameNative WCP download is initiated by the user through Flutter,
+transported via the application Java bridge, then verified independently
+by the Rust installer. The installer copies into its private staging
+area, checks exact size and SHA-256, bounds entry count and unpacked size,
+accepts only the fourteen documented internal aliases, creates links
+after regular files, checks ELF machine and publishes atomically. A
+versioned managed runner ID binds the prefix on first execution.
+
+Android can import a selected EXE via SAF into a private unique path, use
+the standard Bottle metadata and typed launch protocol, and launch via
+the package-installed ARM64 Box64 (not an Android executable from
+writable storage). Arguments are literal. One active session per Bottle,
+a prefix lease, interruption marker, bounded stdout/stderr logs, and
+session-scoped wineserver stop/wait are implemented. Interrupted prefix
+recovery verifies the private server has stopped without killing an
+unrelated process. Only server synchronization is supported; Linux
+host tools and provider-controlled environment overrides are rejected.
+No display, graphics, audio, Windows process enumeration, foreground
+service lifecycle, automatic snapshot, or durable session log is claimed.
+SAF import currently handles a single EXE, not an arbitrary directory
+or companion DLL tree.
+
+Compile a formal APK only when a tested source-built Box64 CPU probe APK
+is supplied through CELLAR_ANDROID_BOX64_APK and its SHA-256 through
+CELLAR_ANDROID_BOX64_SHA256. Gradle stages the ARM64 ELF and source/license
+notices as generated assets/native libraries, and requests extraction of
+the native executable. Without that explicit input the app remains a
+metadata-only preview. No binary is committed to this repository.
+
+Verification: the actual pinned 78,337,732-byte WCP was imported by the
+new Rust installer on the host; its internal links were verified.
+A replaceable, fake test translator validated the full IPC path including
+runner install, discovery, literal argv, prefix initialization, log
+capture, competing session rejection, force stop, prefix binding, and
+non-destructive interruption recovery. This is a host integration
+fixture, not physical Wine execution. 29 Rust library tests passed;
+the ARM64 Android core cross-compiled with NDK r28c and its LOAD
+segments were 16 KiB aligned. Java app sources compiled against SDK 36
+and the genuine Flutter embedding plus lifecycle dependency. Full
+Flutter analysis/Gradle APK and physical formal-app launches remain
+unverified, and no hosted CI was used.

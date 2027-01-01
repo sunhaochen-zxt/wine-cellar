@@ -52,6 +52,9 @@ pub enum Action {
         ignored: bool,
     },
     ListRuntimes,
+    InstallRuntimeArchive {
+        archive_path: String,
+    },
     ConfigurePrefix(crate::prefix_config::PrefixConfigRequest),
     SwitchRunner {
         environment_id: String,
@@ -578,6 +581,11 @@ impl Core {
                 json!(true)
             }
             Action::ListRuntimes => json!(self.services.runtime.discover()?),
+            Action::InstallRuntimeArchive { archive_path } => json!(
+                self.services
+                    .runtime
+                    .install_runtime_archive(&std::path::PathBuf::from(archive_path))?
+            ),
             Action::ConfigurePrefix(request) => {
                 let prefix = self.services.storage.prefix(&request.environment_id)?;
                 json!(self.services.runtime.configure_prefix(

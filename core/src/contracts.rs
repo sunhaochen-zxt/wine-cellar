@@ -52,6 +52,12 @@ pub trait RuntimeService: Send + Sync {
         )
     }
     fn discover(&self) -> Result<Vec<Runtime>>;
+    fn install_runtime_archive(&self, _path: &std::path::Path) -> Result<Runtime> {
+        Err(CellarError::new(
+            "unsupported",
+            "This runtime provider does not import runner archives",
+        ))
+    }
     fn game_tool_capabilities(&self) -> Vec<Capability> {
         vec![
             Capability::new(

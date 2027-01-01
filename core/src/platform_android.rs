@@ -2,6 +2,8 @@
 //! Android's initial provider owns private Bottle metadata only. Never treat
 //! Linux's process/display adapters as Android implementations.
 use crate::{
+    android_process::AndroidProcesses,
+    android_runtime::AndroidRuntime,
     components::NoComponents,
     contracts::*,
     domain::*,
@@ -11,7 +13,7 @@ use crate::{
 };
 use std::path::PathBuf;
 
-struct AndroidStorage(JsonStorage);
+struct AndroidStorage(JsonStorage, bool);
 impl StorageService for AndroidStorage {
     fn list(&self) -> Result<Vec<Environment>> {
         self.0.list()
@@ -32,16 +34,46 @@ impl StorageService for AndroidStorage {
         self.0
             .set_launch_settings(id, settings, sync, default_runner)
     }
-    // In particular, do not create the prefix directory or allow saved EXEs
-    // to reference Android paths before a real runtime and SAF provider exist.
-}
-struct AndroidRuntime;
-impl RuntimeService for AndroidRuntime {
-    fn discovery_capability(&self) -> Capability {
-        unavailable(Feature::RuntimeDiscovery, "Android runner provider")
+    fn prefix_capability(&self) -> Capability {
+        Capability::new(
+            Feature::PrefixStorage,
+            self.1,
+            "Private per-Bottle prefix; only initialized on explicit launch",
+        )
     }
-    fn discover(&self) -> Result<Vec<Runtime>> {
-        Ok(vec![])
+    fn prefix(&self, id: &str) -> Result<PathBuf> {
+        if !self.1 {
+            return Err(CellarError::new(
+                "unsupported",
+                "Package-installed Android runtime is unavailable",
+            ));
+        }
+        self.0.prefix(id)
+    }
+    fn applications(&self) -> Result<Vec<Application>> {
+        self.0.applications()
+    }
+    fn register_application(&self, name: &str, launch: LaunchRequest) -> Result<Application> {
+        if !self.1 {
+            return Err(CellarError::new(
+                "unsupported",
+                "Android runtime unavailable",
+            ));
+        }
+        self.0.register_application(name, launch)
+    }
+    fn update_application(&self, id: &str, edit: ApplicationEdit) -> Result<Application> {
+        self.0.update_application(id, edit)
+    }
+    fn update_application_settings(
+        &self,
+        id: &str,
+        settings: LaunchSettings,
+    ) -> Result<Application> {
+        self.0.update_application_settings(id, settings)
+    }
+    fn remove_application(&self, id: &str) -> Result<()> {
+        self.0.remove_application(id)
     }
 }
 struct AndroidDeferred;
@@ -82,15 +114,25 @@ impl CapabilityService for AndroidDeferred {
     }
 }
 pub fn services(root: PathBuf) -> Services {
+    services_with_translator(root, None)
+}
+pub fn services_with_translator(root: PathBuf, translator: Option<PathBuf>) -> Services {
+    let runtime = AndroidRuntime::new(root.clone(), translator);
+    let enabled = runtime.discovery_capability().available;
+    let process: Box<dyn ProcessService> = if enabled {
+        Box::new(AndroidProcesses::new())
+    } else {
+        Box::new(AndroidDeferred)
+    };
     Services {
-        runtime: Box::new(AndroidRuntime),
-        storage: Box::new(AndroidStorage(JsonStorage::new(root))),
+        runtime: Box::new(runtime),
+        storage: Box::new(AndroidStorage(JsonStorage::new(root), enabled)),
         components: Box::new(NoComponents),
         snapshots: Box::new(NoSnapshots),
         display: Box::new(AndroidDeferred),
         input: Box::new(AndroidDeferred),
         audio: Box::new(AndroidDeferred),
-        process: Box::new(AndroidDeferred),
+        process,
         lifecycle: Box::new(AndroidDeferred),
         host: Box::new(AndroidDeferred),
     }
@@ -153,5 +195,174 @@ mod tests {
         let list = call(&reopened, "list_environments", Value::Null);
         assert_eq!(list["result"][0]["id"], id);
         assert_eq!(list["result"][0]["name"], "改名 Bottle");
+    }
+}
+
+#[cfg(test)]
+mod runner_tests {
+    use super::*;
+    use crate::{android_runner, protocol::Core};
+    use serde_json::{Value, json};
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        path::Path,
+        thread,
+        time::{Duration, Instant},
+    };
+    fn call(core: &Core, method: &str, params: Value) -> Value {
+        serde_json::to_value(
+            core.handle(
+                &json!({"api_version":1,"id":1,"method":method,"params":params}).to_string(),
+            ),
+        )
+        .unwrap()
+    }
+    fn wait_for_terminal(core: &Core, id: &str) -> Value {
+        let start = Instant::now();
+        loop {
+            let sessions = call(core, "list_sessions", Value::Null);
+            let item = sessions["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["id"] == id)
+                .unwrap()
+                .clone();
+            if ["exited", "failed", "interrupted"].contains(&item["state"].as_str().unwrap()) {
+                return item;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "session not terminal: {item}"
+            );
+            thread::sleep(Duration::from_millis(30));
+        }
+    }
+    /// This opt-in host test uses real publisher WCP bytes but a fake translator
+    /// to check managed process/argument/lifecycle behavior, not Wine emulation.
+    #[test]
+    fn android_pinned_wcp_and_managed_sessions() {
+        let Ok(source) = std::env::var("CELLAR_ANDROID_WCP") else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("runner-inbox")).unwrap();
+        let archive = root.join("runner-inbox/bionic-proton.wcp.xz");
+        fs::copy(source, &archive).unwrap();
+        let native = tmp.path().join("native");
+        fs::create_dir(&native).unwrap();
+        let translator = native.join("libcellar_box64.so");
+        fs::write(
+            &translator,
+            r#"#!/bin/sh
+case "$1" in
+  */bin/wineserver) exit 0 ;;
+  */bin/wine)
+    shift
+    if [ "$1" = wineboot ]; then
+      printf 'registry' > "$WINEPREFIX/system.reg"
+      printf 'fixture-wineboot\n'
+    elif [ "$2" = slow ]; then
+      exec sleep 20
+    else
+      printf 'fixture-pe:%s\n' "$2"
+    fi
+    ;;
+  *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&translator, fs::Permissions::from_mode(0o700)).unwrap();
+        let core = Core::new(services_with_translator(root.clone(), Some(translator)));
+        let install = call(
+            &core,
+            "install_runtime_archive",
+            json!({"archive_path":archive}),
+        );
+        assert_eq!(install["status"], "ok", "{install}");
+        assert_eq!(install["result"]["id"], android_runner::ID);
+        let runners = call(&core, "list_runtimes", Value::Null);
+        assert_eq!(runners["result"].as_array().unwrap().len(), 1);
+        let wine = Path::new(runners["result"][0]["executable"].as_str().unwrap());
+        assert!(fs::symlink_metadata(wine).unwrap().file_type().is_symlink());
+        let env = call(
+            &core,
+            "create_environment",
+            json!({"name":"Android bottle","template":"custom"}),
+        );
+        let id = env["result"]["id"].as_str().unwrap();
+        let exe = root.join("测试 program.exe");
+        fs::write(&exe, b"MZfixture").unwrap();
+        let start = call(
+            &core,
+            "start_session",
+            json!({"environment_id":id,"runtime_id":android_runner::ID,"executable":exe,"arguments":["literal ; space"]}),
+        );
+        assert_eq!(start["status"], "ok", "{start}");
+        let sid = start["result"]["id"].as_str().unwrap();
+        let s = wait_for_terminal(&core, sid);
+        assert_eq!(s["state"], "exited", "{s}");
+        assert_eq!(s["exit_code"], 0);
+        let logs = call(&core, "session_logs", json!({"session_id":sid,"after":0}));
+        assert!(
+            logs.to_string().contains("fixture-pe:literal ; space"),
+            "{logs}"
+        );
+        let prefix = root.join("environments").join(id).join("prefix");
+        assert!(prefix.join("system.reg").is_file());
+        let second = call(
+            &core,
+            "start_session",
+            json!({"environment_id":id,"runtime_id":android_runner::ID,"executable":exe,"arguments":["slow"]}),
+        );
+        assert_eq!(second["status"], "ok", "{second}");
+        let sid = second["result"]["id"].as_str().unwrap();
+        let busy = call(
+            &core,
+            "start_session",
+            json!({"environment_id":id,"runtime_id":android_runner::ID,"executable":exe,"arguments":[]}),
+        );
+        assert_eq!(busy["error"]["code"], "environment_busy", "{busy}");
+        let stop = call(
+            &core,
+            "stop_session",
+            json!({"session_id":sid,"mode":"force"}),
+        );
+        assert_eq!(stop["status"], "ok", "{stop}");
+        let s = wait_for_terminal(&core, sid);
+        assert_eq!(s["state"], "exited", "{s}");
+        assert!(
+            !prefix
+                .parent()
+                .unwrap()
+                .join(".android-session-active")
+                .exists()
+        );
+        fs::write(
+            prefix.parent().unwrap().join(".android-session-active"),
+            "interrupted",
+        )
+        .unwrap();
+        let recovery = call(
+            &core,
+            "verify_prefix_recovery",
+            json!({"environment_id":id}),
+        );
+        assert_eq!(recovery["status"], "ok", "{recovery}");
+        assert!(
+            !prefix
+                .parent()
+                .unwrap()
+                .join(".android-session-active")
+                .exists()
+        );
+        assert_eq!(
+            fs::read_to_string(prefix.join("system.reg")).unwrap(),
+            "registry"
+        );
     }
 }

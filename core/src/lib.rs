@@ -68,3 +68,12 @@ mod prefix_config_linux;
 mod android_jni;
 #[cfg(any(target_os = "android", test, feature = "android-jni-smoke"))]
 mod platform_android;
+
+#[cfg(any(target_os = "android", test, feature = "android-jni-smoke"))]
+mod android_runner;
+
+#[cfg(any(target_os = "android", test, feature = "android-jni-smoke"))]
+mod android_runtime;
+
+#[cfg(any(target_os = "android", test, feature = "android-jni-smoke"))]
+mod android_process;

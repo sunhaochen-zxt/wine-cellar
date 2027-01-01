@@ -33,6 +33,31 @@ pub extern "system" fn Java_org_winecellar_app_NativeCore_nativeOpen(
     _object: JObject,
     root: JByteArray,
 ) {
+    open(&mut env, root, None);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_winecellar_app_NativeCore_nativeOpenWithRuntime(
+    mut env: JNIEnv,
+    _object: JObject,
+    root: JByteArray,
+    translator: JByteArray,
+) {
+    let path = match env
+        .convert_byte_array(translator)
+        .ok()
+        .and_then(|p| String::from_utf8(p).ok())
+    {
+        Some(p) => Some(PathBuf::from(p)),
+        None => {
+            throw(&mut env, "Invalid package-installed translator path");
+            return;
+        }
+    };
+    open(&mut env, root, path);
+}
+
+fn open(env: &mut JNIEnv, root: JByteArray, translator: Option<PathBuf>) {
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
         let bytes = env.convert_byte_array(root).map_err(|e| e.to_string())?;
         let root = PathBuf::from(String::from_utf8(bytes).map_err(|e| e.to_string())?);
@@ -50,15 +75,18 @@ pub extern "system" fn Java_org_winecellar_app_NativeCore_nativeOpen(
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         *state = Some(HostCore {
-            core: Core::new(platform_android::services(root.clone())),
+            core: Core::new(platform_android::services_with_translator(
+                root.clone(),
+                translator,
+            )),
             root,
         });
         Ok(())
     }));
     match result {
         Ok(Ok(())) => (),
-        Ok(Err(message)) => throw(&mut env, &message),
-        Err(_) => throw(&mut env, "Android core initialization panicked"),
+        Ok(Err(message)) => throw(env, &message),
+        Err(_) => throw(env, "Android core initialization panicked"),
     }
 }
 

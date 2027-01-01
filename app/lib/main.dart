@@ -258,6 +258,18 @@ class _CellarHomeState extends State<CellarHome> {
     }
   }
 
+  Future<void> _installAndroidRunner() async {
+    final client = widget.client;
+    if (client is! AndroidCellarClient) return;
+    setState(() { _loading = true; _error = null; });
+    try {
+      await client.installBionicRunner();
+      if (mounted) await _refresh();
+    } catch (error) {
+      if (mounted) setState(() { _error = error.toString(); _loading = false; });
+    }
+  }
+
   Future<void> _refreshComponents() async {
     if (_componentPolling) return;
     _componentPolling = true;
@@ -1112,6 +1124,9 @@ class _CellarHomeState extends State<CellarHome> {
         runtimes,
         _host?.capabilities ?? const [],
         initialPath: initialPath,
+        pickExecutable: widget.client is AndroidCellarClient
+            ? (widget.client as AndroidCellarClient).selectWindowsExecutable
+            : null,
       ),
     );
     if (!mounted || selection == null) return;
@@ -1494,6 +1509,14 @@ class _CellarHomeState extends State<CellarHome> {
                   "Bottle metadata is available. Wine execution, graphics components and runtime sessions are not implemented yet.",
                 ),
               ),
+            if (_host?.platform == 'android' && widget.client is AndroidCellarClient && _runtimes.isEmpty && _supports('runtime_discovery'))
+              FilledButton.icon(
+                onPressed: _loading ? null : _installAndroidRunner,
+                icon: const Icon(Icons.download),
+                label: Text(context.tr('Install Android Bionic Proton runner')),
+              ),
+            if (_host?.platform == 'android' && _supports('runtime_discovery'))
+              _Notice(context.tr('Android development preview'), context.tr('Console sessions only. Graphical Windows applications, graphics and audio are not supported yet.')),
             if (bottle != null) ...[
               if (_loading) const LinearProgressIndicator(),
               _bottleDetail(bottle),
@@ -1518,7 +1541,7 @@ class _CellarHomeState extends State<CellarHome> {
                 ...switch (_selected) {
                   0 => _applicationPanel(),
                   1 => _environmentPanel(),
-                  2 => _componentPanel(),
+                  2 => _androidHost ? _androidComponents() : _componentPanel(),
                   3 => _sessionPanel(),
                   4 => _hostPanel(),
                   _ => <Widget>[],
@@ -1722,8 +1745,10 @@ class _CellarHomeState extends State<CellarHome> {
       ),
   ];
 
+  bool get _androidHost => _host?.platform == 'android';
+
   bool get _androidMetadataOnly =>
-      _host?.platform == 'android' && !_supports('runtime_discovery');
+      _androidHost && !_supports('runtime_discovery');
 
   bool _supports(String feature) =>
       _host?.capabilities.any((c) => c.feature == feature && c.available) ==
@@ -1754,7 +1779,7 @@ class _CellarHomeState extends State<CellarHome> {
         Icons.settings_outlined,
         _loading ? null : () => _editEnvironmentSettings(bottle),
       ),
-      if (bottle.managedRuntimeId != null)
+      if (bottle.managedRuntimeId != null && !_androidHost)
         BottleAction(
           context.tr("Switch Wine runner"),
           _runnerLabel(bottle),
@@ -1768,7 +1793,7 @@ class _CellarHomeState extends State<CellarHome> {
           bottle.nvapi?.key.version ?? context.tr('disabled'),
         ]),
         Icons.tune,
-        _loading || _androidMetadataOnly ? null : () => _selectGraphics(bottle),
+        _loading || _androidHost ? null : () => _selectGraphics(bottle),
       ),
       BottleAction(
         context.tr("DirectX 12"),
@@ -1776,13 +1801,13 @@ class _CellarHomeState extends State<CellarHome> {
           bottle.vkd3d?.key.version ?? context.tr('builtin'),
         ]),
         Icons.sports_esports_outlined,
-        _loading || _androidMetadataOnly ? null : () => _selectD3d12(bottle),
+        _loading || _androidHost ? null : () => _selectD3d12(bottle),
       ),
       BottleAction(
         context.tr("Prefix drives and fonts"),
         context.tr("Drive mappings, Windows directories and fonts"),
         Icons.folder_open_outlined,
-        idle && ready ? () => _prefixConfiguration(bottle) : null,
+        idle && ready && !_androidHost ? () => _prefixConfiguration(bottle) : null,
       ),
     ]);
     final tools = BottleActionGroup(context.tr("Tools"), [
@@ -1790,9 +1815,9 @@ class _CellarHomeState extends State<CellarHome> {
         context.tr("Wine tools"),
         context.tr("Winecfg, registry editor, installer and other utilities"),
         Icons.build_outlined,
-        ready ? () => _nativeTools(bottle) : null,
+        ready && !_androidHost ? () => _nativeTools(bottle) : null,
       ),
-      if (_diagnosticsAvailable)
+      if (_diagnosticsAvailable || (_androidHost && ready))
         BottleAction(
           context.tr("Prefix diagnostics"),
           context.tr("Inspect interrupted sessions and recover idle prefixes"),
@@ -1975,6 +2000,16 @@ class _CellarHomeState extends State<CellarHome> {
               .contains(query);
     }).toList();
   }
+
+  List<Widget> _androidComponents() => [
+    _Notice(context.tr('Android development preview'), context.tr('Console sessions only. Graphical Windows applications, graphics and audio are not supported yet.')),
+    for (final runner in _runtimes)
+      Card(child: ListTile(
+        leading: const Icon(Icons.check_circle_outline),
+        title: Text(runner.name),
+        subtitle: Text(context.tr('Installed Android runtime')),
+      )),
+  ];
 
   List<Widget> _componentPanel() => [
     _Notice(
@@ -2820,8 +2855,10 @@ class _LaunchDialog extends StatefulWidget {
     this.runtimes,
     this.capabilities, {
     this.initialPath,
+    this.pickExecutable,
   });
   final String? initialPath;
+  final Future<String?> Function()? pickExecutable;
   final CellarEnvironment environment;
   final List<RuntimeInfo> runtimes;
   final List<Capability> capabilities;
@@ -2915,12 +2952,14 @@ class _LaunchDialogState extends State<_LaunchDialog> {
                 items: [
                   DropdownMenuItem(
                     value: DisplayPreference.auto,
-                    child: Text(context.tr("Auto · prefer Wayland")),
+                    child: Text(context.tr(widget.pickExecutable == null ? "Auto · prefer Wayland" : "Console only")),
                   ),
+                  if (widget.pickExecutable == null)
                   DropdownMenuItem(
                     value: DisplayPreference.wayland,
                     child: Text(context.tr("Native Wayland")),
                   ),
+                  if (widget.pickExecutable == null)
                   DropdownMenuItem(
                     value: DisplayPreference.x11,
                     child: Text(context.tr("X11 compatibility")),
@@ -2935,6 +2974,17 @@ class _LaunchDialogState extends State<_LaunchDialog> {
                 controller: _path,
                 decoration: InputDecoration(
                   labelText: context.tr("Absolute EXE path"),
+                  suffixIcon: widget.pickExecutable == null ? null : IconButton(
+                    icon: const Icon(Icons.folder_open),
+                    onPressed: () async {
+                      try {
+                        final path = await widget.pickExecutable!();
+                        if (mounted && path != null) setState(() => _path.text = path);
+                      } catch (error) {
+                        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+                      }
+                    },
+                  ),
                 ),
                 validator: (value) =>
                     value != null &&
