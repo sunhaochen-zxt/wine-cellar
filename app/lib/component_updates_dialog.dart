@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'package:material_ui/material_ui.dart';
 
+import 'cellar_localizations.dart';
+
 import 'core/client.dart';
 import 'core/models.dart';
 import 'upstream_release_dialog.dart';
@@ -17,15 +19,17 @@ class _CatalogUpdatesDialogState extends State<CatalogUpdatesDialog> {
       .checkCatalogUpdates();
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Registered catalog updates'),
+    title: Text(context.tr("Registered catalog updates")),
     content: SizedBox(
       width: 650,
       height: 450,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'This compares installed versions with the registered pinned catalog only. It does not contact upstream providers or install anything automatically. Installing a new version does not select it in any Bottle.',
+          Text(
+            context.tr(
+              "This compares installed versions with the registered pinned catalog only. It does not contact upstream providers or install anything automatically. Installing a new version does not select it in any Bottle.",
+            ),
           ),
           const SizedBox(height: 12),
           Expanded(
@@ -40,12 +44,17 @@ class _CatalogUpdatesDialogState extends State<CatalogUpdatesDialog> {
                 return ListView(
                   children: [
                     if (report.updates.isEmpty)
-                      const Text(
-                        'No newer comparable registered versions found.',
+                      Text(
+                        context.tr(
+                          "No newer comparable registered versions found.",
+                        ),
                       ),
                     if (report.incomparableVersions > 0)
                       Text(
-                        '${report.incomparableVersions} custom/non-numeric versions not ordered automatically.',
+                        context.tr(
+                          "{0} custom/non-numeric versions not ordered automatically.",
+                          [report.incomparableVersions],
+                        ),
                       ),
                     for (final update in report.updates)
                       ListTile(
@@ -53,14 +62,21 @@ class _CatalogUpdatesDialogState extends State<CatalogUpdatesDialog> {
                           '${update.available.name}: ${update.installed.key.version} → ${update.available.key.version}',
                         ),
                         subtitle: SelectableText(
-                          'SHA-256: ${update.available.sha256}\n${update.available.localOnly ? "Matching local archive required" : update.available.artifactUrl}'
-                          '${update.blockedReason == null ? "" : "\n${update.blockedReason}"}',
+                          context.tr("SHA-256: {0}\n{1}{2}", [
+                            update.available.sha256,
+                            update.available.localOnly
+                                ? "Matching local archive required"
+                                : update.available.artifactUrl,
+                            update.blockedReason == null
+                                ? ""
+                                : "\n${update.blockedReason}",
+                          ]),
                         ),
                         trailing: FilledButton.tonal(
                           onPressed: update.blockedReason == null
                               ? () => Navigator.pop(context, update.available)
                               : null,
-                          child: const Text('Review install'),
+                          child: Text(context.tr("Review install")),
                         ),
                       ),
                   ],
@@ -77,16 +93,16 @@ class _CatalogUpdatesDialogState extends State<CatalogUpdatesDialog> {
           context: context,
           builder: (_) => UpstreamReleaseDialog(client: widget.client),
         ),
-        child: const Text('Official upstream metadata'),
+        child: Text(context.tr("Official upstream metadata")),
       ),
       TextButton(
         onPressed: () =>
             setState(() => _future = widget.client.checkCatalogUpdates()),
-        child: const Text('Check again'),
+        child: Text(context.tr("Check again")),
       ),
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: const Text('Close'),
+        child: Text(context.tr("Close")),
       ),
     ],
   );
@@ -125,19 +141,23 @@ class _DownloadCacheDialogState extends State<DownloadCacheDialog> {
       context: context,
       builder: (context) => AlertDialog(
         title: Text(
-          'Discard ${entry.manifest?.name ?? "unidentified partial"}?',
+          context.tr("Discard {0}?", [
+            entry.manifest?.name ?? "unidentified partial",
+          ]),
         ),
-        content: const Text(
-          'Only this private cached download is deleted. Installed components and Bottles remain unchanged.',
+        content: Text(
+          context.tr(
+            "Only this private cached download is deleted. Installed components and Bottles remain unchanged.",
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(context.tr("Cancel")),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Discard cached bytes'),
+            child: Text(context.tr("Discard cached bytes")),
           ),
         ],
       ),
@@ -163,15 +183,17 @@ class _DownloadCacheDialogState extends State<DownloadCacheDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Download cache'),
+    title: Text(context.tr("Download cache")),
     content: SizedBox(
       width: 650,
       height: 450,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Paused/interrupted pinned downloads retain only range-checked bytes. Resume may restart if the server does not support ranges or changed its validator. No cached archive is installed without a complete SHA-256 check.',
+          Text(
+            context.tr(
+              "Paused/interrupted pinned downloads retain only range-checked bytes. Resume may restart if the server does not support ranges or changed its validator. No cached archive is installed without a complete SHA-256 check.",
+            ),
           ),
           if (_busy) const LinearProgressIndicator(),
           if (_error != null) Text(_error!),
@@ -186,19 +208,29 @@ class _DownloadCacheDialogState extends State<DownloadCacheDialog> {
                   return const Center(child: CircularProgressIndicator());
                 }
                 if (entries.isEmpty) {
-                  return const Text('No retained downloads.');
+                  return Text(context.tr("No retained downloads."));
                 }
                 return ListView(
                   children: [
                     for (final entry in entries)
                       ListTile(
                         title: Text(
-                          entry.manifest?.name ?? 'Corrupt cache entry',
+                          entry.manifest?.name ??
+                              context.tr("Corrupt cache entry"),
                         ),
                         subtitle: SelectableText(
-                          '${(entry.committedBytes / (1024 * 1024)).toStringAsFixed(2)} MiB retained'
-                          '${entry.manifest?.sizeBytes == null ? "" : " / ${(entry.manifest!.sizeBytes! / (1024 * 1024)).toStringAsFixed(2)} MiB"}'
-                          '\n${entry.active ? "Active" : entry.error ?? entry.manifest?.sha256 ?? entry.id}',
+                          context.tr("{0} MiB retained{1}\n{2}", [
+                            (entry.committedBytes / (1024 * 1024))
+                                .toStringAsFixed(2),
+                            entry.manifest?.sizeBytes == null
+                                ? ""
+                                : " / ${(entry.manifest!.sizeBytes! / (1024 * 1024)).toStringAsFixed(2)} MiB",
+                            entry.active
+                                ? "Active"
+                                : entry.error ??
+                                      entry.manifest?.sha256 ??
+                                      entry.id,
+                          ]),
                         ),
                         trailing: Wrap(
                           spacing: 4,
@@ -213,13 +245,13 @@ class _DownloadCacheDialogState extends State<DownloadCacheDialog> {
                                       context,
                                       _matching(entry),
                                     ),
-                              child: const Text('Resume'),
+                              child: Text(context.tr("Resume")),
                             ),
                             TextButton(
                               onPressed: _busy || entry.active
                                   ? null
                                   : () => _discard(entry),
-                              child: const Text('Discard'),
+                              child: Text(context.tr("Discard")),
                             ),
                           ],
                         ),
@@ -237,11 +269,11 @@ class _DownloadCacheDialogState extends State<DownloadCacheDialog> {
         onPressed: _busy
             ? null
             : () => setState(() => _future = widget.client.listDownloadCache()),
-        child: const Text('Refresh'),
+        child: Text(context.tr("Refresh")),
       ),
       TextButton(
         onPressed: _busy ? null : () => Navigator.pop(context),
-        child: const Text('Close'),
+        child: Text(context.tr("Close")),
       ),
     ],
   );

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'package:material_ui/material_ui.dart';
 
+import 'cellar_localizations.dart';
+
 import 'core/models.dart';
 
 class LocalRunnerImportDialog extends StatefulWidget {
@@ -34,7 +36,9 @@ class _LocalRunnerImportDialogState extends State<LocalRunnerImportDialog> {
     if (!path.startsWith('/') ||
         !['.tar', '.tar.xz', '.tar.gz', '.tar.zst'].any(suffix.endsWith)) {
       setState(
-        () => _error = 'Choose an absolute path to a .tar, .tar.xz, .tar.gz or .tar.zst archive.',
+        () => _error = context.tr(
+          'Choose an absolute path to a .tar, .tar.xz, .tar.gz or .tar.zst archive.',
+        ),
       );
       return;
     }
@@ -44,7 +48,9 @@ class _LocalRunnerImportDialogState extends State<LocalRunnerImportDialog> {
         !token.hasMatch(id) ||
         !token.hasMatch(version)) {
       setState(
-        () => _error = 'Enter a name (1–80 characters), ID and version. Use letters, digits, periods, hyphens or underscores for the identifiers.',
+        () => _error = context.tr(
+          'Enter a name (1–80 characters), ID and version. Use letters, digits, periods, hyphens or underscores for the identifiers.',
+        ),
       );
       return;
     }
@@ -56,7 +62,7 @@ class _LocalRunnerImportDialogState extends State<LocalRunnerImportDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Import local Wine runner'),
+    title: Text(context.tr("Import local Wine runner")),
     content: SizedBox(
       width: 500,
       child: SingleChildScrollView(
@@ -64,33 +70,39 @@ class _LocalRunnerImportDialogState extends State<LocalRunnerImportDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text(
-              'Choose a trusted Linux x86-64 glibc WoW64 or multilib Wine archive with the standard bin/wine, bin/wineserver and both Windows architecture trees. The profile is detected automatically; multilib needs 32-bit host libraries. The exact bytes are hashed and staged without running code or creating a prefix. No download URL is stored; reselect the matching archive to reinstall.',
+            Text(
+              context.tr(
+                "Choose a trusted Linux x86-64 glibc WoW64 or multilib Wine archive with the standard bin/wine, bin/wineserver and both Windows architecture trees. The profile is detected automatically; multilib needs 32-bit host libraries. The exact bytes are hashed and staged without running code or creating a prefix. No download URL is stored; reselect the matching archive to reinstall.",
+              ),
             ),
             const SizedBox(height: 16),
             TextField(
               controller: _path,
-              decoration: const InputDecoration(
-                labelText: 'Absolute archive path',
+              decoration: InputDecoration(
+                labelText: context.tr("Absolute archive path"),
               ),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: _name,
-              decoration: const InputDecoration(labelText: 'Display name'),
+              decoration: InputDecoration(
+                labelText: context.tr("Display name"),
+              ),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: _id,
-              decoration: const InputDecoration(
-                labelText: 'Component ID',
-                helperText: 'For example local-wine; an existing ID/version is immutable.',
+              decoration: InputDecoration(
+                labelText: context.tr("Component ID"),
+                helperText: context.tr(
+                  "For example local-wine; an existing ID/version is immutable.",
+                ),
               ),
             ),
             const SizedBox(height: 12),
             TextField(
               controller: _version,
-              decoration: const InputDecoration(labelText: 'Version'),
+              decoration: InputDecoration(labelText: context.tr("Version")),
             ),
             if (_error != null)
               Text(
@@ -104,9 +116,12 @@ class _LocalRunnerImportDialogState extends State<LocalRunnerImportDialog> {
     actions: [
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
+        child: Text(context.tr("Cancel")),
       ),
-      FilledButton(onPressed: _submit, child: const Text('Import and verify')),
+      FilledButton(
+        onPressed: _submit,
+        child: Text(context.tr("Import and verify")),
+      ),
     ],
   );
 }

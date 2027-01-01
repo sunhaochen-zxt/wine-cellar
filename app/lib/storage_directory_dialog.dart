@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'package:material_ui/material_ui.dart';
 
+import 'cellar_localizations.dart';
+
 import 'core/desktop_client.dart';
 
 class StorageDirectoryDialog extends StatefulWidget {
@@ -33,7 +35,7 @@ class _StorageDirectoryDialogState extends State<StorageDirectoryDialog> {
   Future<void> _open() async {
     final selected = _path.text;
     if (!selected.startsWith('/')) {
-      setState(() => _error = 'Enter an absolute local directory.');
+      setState(() => _error = context.tr('Enter an absolute local directory.'));
       return;
     }
     setState(() {
@@ -58,24 +60,26 @@ class _StorageDirectoryDialogState extends State<StorageDirectoryDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Storage directories'),
+    title: Text(context.tr("Storage directories")),
     content: SizedBox(
       width: 480,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('Current library: ${_current ?? "Loading…"}'),
+          Text(context.tr("Current library: {0}", [_current ?? "Loading…"])),
           const SizedBox(height: 12),
-          const Text(
-            'Open a separate manager window using an empty folder or an existing Wine Cellar library. Your current Bottles, components, shortcuts, and sessions remain in this library; no files are moved.',
+          Text(
+            context.tr(
+              "Open a separate manager window using an empty folder or an existing Wine Cellar library. Your current Bottles, components, shortcuts, and sessions remain in this library; no files are moved.",
+            ),
           ),
           const SizedBox(height: 12),
           TextField(
             controller: _path,
             enabled: !_busy,
-            decoration: const InputDecoration(
-              labelText: 'Other storage directory (absolute path)',
+            decoration: InputDecoration(
+              labelText: context.tr("Other storage directory (absolute path)"),
             ),
           ),
           if (_error != null)
@@ -83,18 +87,19 @@ class _StorageDirectoryDialogState extends State<StorageDirectoryDialog> {
               _error!,
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
-          if (_opened != null) Text('Opened separate library: $_opened'),
+          if (_opened != null)
+            Text(context.tr("Opened separate library: {0}", [_opened])),
         ],
       ),
     ),
     actions: [
       TextButton(
         onPressed: _busy ? null : () => Navigator.pop(context),
-        child: const Text('Close'),
+        child: Text(context.tr("Close")),
       ),
       FilledButton(
         onPressed: _busy || _current == null ? null : _open,
-        child: const Text('Open separate library'),
+        child: Text(context.tr("Open separate library")),
       ),
     ],
   );

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'package:material_ui/material_ui.dart';
 
+import 'cellar_localizations.dart';
+
 import 'cellar_theme.dart';
 import 'core/models.dart';
 
@@ -40,10 +42,16 @@ class BottleListCard extends StatelessWidget {
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text('${bottle.template.label} · $runner'),
-            Text('$programCount ${programCount == 1 ? "program" : "programs"}'),
+            Text('${context.tr(bottle.template.label)} · $runner'),
+            Text(
+              context.tr(programCount == 1 ? '{0} program' : '{0} programs', [
+                programCount,
+              ]),
+            ),
             CellarStatusPill(
-              running == 0 ? 'Stopped' : '$running running',
+              running == 0
+                  ? context.tr("Stopped")
+                  : context.tr("{0} running", [running]),
               icon: running == 0
                   ? Icons.stop_circle_outlined
                   : Icons.play_circle_outline,

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'package:material_ui/material_ui.dart';
 
+import 'cellar_localizations.dart';
+
 import 'core/client.dart';
 import 'core/models.dart';
 
@@ -64,18 +66,20 @@ class _PrefixConfigDialogState extends State<PrefixConfigDialog> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Remove imported font?'),
-        content: const Text(
-          'Only the imported prefix copy will be removed; the original font file is not touched.',
+        title: Text(context.tr("Remove imported font?")),
+        content: Text(
+          context.tr(
+            "Only the imported prefix copy will be removed; the original font file is not touched.",
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
+            child: Text(context.tr("Cancel")),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Remove'),
+            child: Text(context.tr("Remove")),
           ),
         ],
       ),
@@ -87,7 +91,9 @@ class _PrefixConfigDialogState extends State<PrefixConfigDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text('Prefix configuration · ${widget.environment.name}'),
+    title: Text(
+      context.tr("Prefix configuration · {0}", [widget.environment.name]),
+    ),
     content: SizedBox(
       width: 540,
       child: SingleChildScrollView(
@@ -95,13 +101,15 @@ class _PrefixConfigDialogState extends State<PrefixConfigDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text(
-              'Use the runner which initialized this Bottle. Stop Wine first. Drive mappings grant Windows programs access to the selected host folder. Only links and explicitly imported font copies are changed; no automatic backup.',
+            Text(
+              context.tr(
+                "Use the runner which initialized this Bottle. Stop Wine first. Drive mappings grant Windows programs access to the selected host folder. Only links and explicitly imported font copies are changed; no automatic backup.",
+              ),
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
               initialValue: _runtime,
-              decoration: const InputDecoration(labelText: 'Wine runner'),
+              decoration: InputDecoration(labelText: context.tr("Wine runner")),
               items: [
                 for (final r in widget.runtimes)
                   DropdownMenuItem(value: r.id, child: Text(r.name)),
@@ -127,7 +135,7 @@ class _PrefixConfigDialogState extends State<PrefixConfigDialog> {
             if (_config != null) ...[
               const SizedBox(height: 14),
               Text(
-                'Drive mappings',
+                context.tr("Drive mappings"),
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               for (final d in _config!.drives)
@@ -142,9 +150,9 @@ class _PrefixConfigDialogState extends State<PrefixConfigDialog> {
                               : () => _apply(
                                   PrefixConfigOperation.removeDrive(d.letter),
                                 ),
-                          child: const Text('Unmap'),
+                          child: Text(context.tr("Unmap")),
                         )
-                      : const Text('Read only'),
+                      : Text(context.tr("Read only")),
                 ),
               Row(
                 children: [
@@ -170,8 +178,8 @@ class _PrefixConfigDialogState extends State<PrefixConfigDialog> {
                   Expanded(
                     child: TextField(
                       controller: _drive,
-                      decoration: const InputDecoration(
-                        labelText: 'Absolute host directory',
+                      decoration: InputDecoration(
+                        labelText: context.tr("Absolute host directory"),
                       ),
                     ),
                   ),
@@ -187,15 +195,17 @@ class _PrefixConfigDialogState extends State<PrefixConfigDialog> {
                           _drive.text.trim(),
                         ),
                       ),
-                child: const Text('Map drive'),
+                child: Text(context.tr("Map drive")),
               ),
               const SizedBox(height: 16),
               Text(
-                'Local fonts',
+                context.tr("Local fonts"),
                 style: Theme.of(context).textTheme.titleMedium,
               ),
-              const Text(
-                'Import trusted .ttf, .otf or .ttc files into this prefix. Wine may enumerate them at the next start; individual application support is not guaranteed.',
+              Text(
+                context.tr(
+                  "Import trusted .ttf, .otf or .ttc files into this prefix. Wine may enumerate them at the next start; individual application support is not guaranteed.",
+                ),
               ),
               for (final name in _config!.fonts)
                 ListTile(
@@ -208,13 +218,13 @@ class _PrefixConfigDialogState extends State<PrefixConfigDialog> {
                   ),
                   trailing: TextButton(
                     onPressed: _busy ? null : () => _removeFont(name),
-                    child: const Text('Remove font'),
+                    child: Text(context.tr("Remove font")),
                   ),
                 ),
               TextField(
                 controller: _font,
-                decoration: const InputDecoration(
-                  labelText: 'Absolute local font file',
+                decoration: InputDecoration(
+                  labelText: context.tr("Absolute local font file"),
                 ),
               ),
               const SizedBox(height: 8),
@@ -224,7 +234,7 @@ class _PrefixConfigDialogState extends State<PrefixConfigDialog> {
                     : () => _apply(
                         PrefixConfigOperation.installFont(_font.text.trim()),
                       ),
-                child: const Text('Install font'),
+                child: Text(context.tr("Install font")),
               ),
             ],
           ],
@@ -236,11 +246,11 @@ class _PrefixConfigDialogState extends State<PrefixConfigDialog> {
         onPressed: _busy
             ? null
             : () => _apply(const PrefixConfigOperation.inspect()),
-        child: const Text('Refresh'),
+        child: Text(context.tr("Refresh")),
       ),
       TextButton(
         onPressed: _busy ? null : () => Navigator.pop(context),
-        child: const Text('Close'),
+        child: Text(context.tr("Close")),
       ),
     ],
   );

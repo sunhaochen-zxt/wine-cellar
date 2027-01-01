@@ -3,6 +3,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'cellar_localizations.dart';
+
 import 'core/client.dart';
 import 'core/models.dart';
 
@@ -94,7 +96,9 @@ class _PortableBackupDialogState extends State<PortableBackupDialog> {
         (_needsName && name.isEmpty) ||
         (_mode == 'import_external' && !_confirmedStopped)) {
       setState(
-        () => _error = 'Enter the required absolute path, new name, and stopped confirmation.',
+        () => _error = context.tr(
+          'Enter the required absolute path, new name, and stopped confirmation.',
+        ),
       );
       return;
     }
@@ -174,7 +178,7 @@ class _PortableBackupDialogState extends State<PortableBackupDialog> {
     child: AlertDialog(
       title: Text(
         _mode == 'import'
-            ? 'Import portable Bottle'
+            ? context.tr("Import portable Bottle")
             : _import
             ? _action
             : '$_action · ${widget.environment!.name}',
@@ -188,34 +192,36 @@ class _PortableBackupDialogState extends State<PortableBackupDialog> {
             children: [
               DropdownButtonFormField<String>(
                 initialValue: _mode,
-                decoration: const InputDecoration(labelText: 'Operation'),
+                decoration: InputDecoration(labelText: context.tr("Operation")),
                 items: _import
-                    ? const [
+                    ? [
                         DropdownMenuItem(
                           value: 'import',
-                          child: Text('Import portable backup'),
+                          child: Text(context.tr("Import portable backup")),
                         ),
                         DropdownMenuItem(
                           value: 'import_config',
-                          child: Text('Import configuration only'),
+                          child: Text(context.tr("Import configuration only")),
                         ),
                         DropdownMenuItem(
                           value: 'import_external',
-                          child: Text('Import external Wine prefix'),
+                          child: Text(
+                            context.tr("Import external Wine prefix"),
+                          ),
                         ),
                       ]
-                    : const [
+                    : [
                         DropdownMenuItem(
                           value: 'export',
-                          child: Text('Export portable backup'),
+                          child: Text(context.tr("Export portable backup")),
                         ),
                         DropdownMenuItem(
                           value: 'duplicate',
-                          child: Text('Duplicate Bottle'),
+                          child: Text(context.tr("Duplicate Bottle")),
                         ),
                         DropdownMenuItem(
                           value: 'export_config',
-                          child: Text('Export configuration only'),
+                          child: Text(context.tr("Export configuration only")),
                         ),
                       ],
                 onChanged: _running
@@ -234,14 +240,16 @@ class _PortableBackupDialogState extends State<PortableBackupDialog> {
                       },
               ),
               const SizedBox(height: 12),
-              Text(switch (_mode) {
-                'duplicate' => 'Copies a stopped Bottle into a new independent prefix, preserving internal shortcuts and settings. No snapshot is created.',
-                'export_config' => 'Exports only Bottle settings, not applications, runner binding, or prefix files. Never overwrites a file.',
-                'import_config' => 'Creates a fresh profile with recorded settings, without installing any dependencies or choosing a runner.',
-                'import_external' => 'Choose the actual trusted Wine prefix directory containing system.reg and user.reg. Close its Wine and wineserver first. Copies data, not foreign launcher settings or runner packages. Review external mappings before launch.',
-                'import' => 'Choose a trusted backup archive. Import creates a new Bottle, never overwrites one, and does not execute Wine. Review external path mappings and install missing runner/components before launching.',
-                _ => 'Stop all programs before exporting. Choose a new local output filename, for example /home/user/Office.cellar. Prefix data and settings are included, not runner downloads or external drives. No snapshot is created.',
-              }),
+              Text(
+                context.tr(switch (_mode) {
+                  'duplicate' => 'Copies a stopped Bottle into a new independent prefix, preserving internal shortcuts and settings. No snapshot is created.',
+                  'export_config' => 'Exports only Bottle settings, not applications, runner binding, or prefix files. Never overwrites a file.',
+                  'import_config' => 'Creates a fresh profile with recorded settings, without installing any dependencies or choosing a runner.',
+                  'import_external' => 'Choose the actual trusted Wine prefix directory containing system.reg and user.reg. Close its Wine and wineserver first. Copies data, not foreign launcher settings or runner packages. Review external mappings before launch.',
+                  'import' => 'Choose a trusted backup archive. Import creates a new Bottle, never overwrites one, and does not execute Wine. Review external path mappings and install missing runner/components before launching.',
+                  _ => 'Stop all programs before exporting. Choose a new local output filename, for example /home/user/Office.cellar. Prefix data and settings are included, not runner downloads or external drives. No snapshot is created.',
+                }),
+              ),
               const SizedBox(height: 16),
               if (_needsPath)
                 TextField(
@@ -249,10 +257,10 @@ class _PortableBackupDialogState extends State<PortableBackupDialog> {
                   enabled: !_running,
                   decoration: InputDecoration(
                     labelText: _mode == 'import_external'
-                        ? 'External prefix path'
+                        ? context.tr("External prefix path")
                         : _mode.endsWith('config')
-                        ? 'Configuration file path'
-                        : 'Backup file path',
+                        ? context.tr("Configuration file path")
+                        : context.tr("Backup file path"),
                   ),
                 ),
               if (_needsName) ...[
@@ -260,8 +268,8 @@ class _PortableBackupDialogState extends State<PortableBackupDialog> {
                 TextField(
                   controller: _name,
                   enabled: !_running,
-                  decoration: const InputDecoration(
-                    labelText: 'New Bottle name',
+                  decoration: InputDecoration(
+                    labelText: context.tr("New Bottle name"),
                   ),
                 ),
               ],
@@ -272,15 +280,21 @@ class _PortableBackupDialogState extends State<PortableBackupDialog> {
                       ? null
                       : (value) =>
                             setState(() => _confirmedStopped = value ?? false),
-                  title: const Text(
-                    'All external Wine programs and wineserver are stopped',
+                  title: Text(
+                    context.tr(
+                      "All external Wine programs and wineserver are stopped",
+                    ),
                   ),
                 ),
               if (_task != null) ...[
                 const SizedBox(height: 16),
                 if (_running) const LinearProgressIndicator(),
                 Text(
-                  '${_task!.status.name} · ${_task!.phase.replaceAll("_", " ")} · ${(_task!.bytesProcessed / 1048576).toStringAsFixed(1)} MiB',
+                  context.tr("{0} · {1} · {2} MiB", [
+                    context.tr(_task!.status.name),
+                    context.tr(_task!.phase.replaceAll("_", " ")),
+                    (_task!.bytesProcessed / 1048576).toStringAsFixed(1),
+                  ]),
                 ),
                 if (_task!.error != null) Text(_task!.error!),
                 for (final warning in _task!.warnings)
@@ -301,17 +315,19 @@ class _PortableBackupDialogState extends State<PortableBackupDialog> {
       actions: [
         TextButton(
           onPressed: _starting ? null : () => Navigator.pop(context),
-          child: Text(_running ? 'Close (continues)' : 'Close'),
+          child: Text(
+            _running ? context.tr("Close (continues)") : context.tr("Close"),
+          ),
         ),
         if (_running)
           TextButton(
             onPressed: _task == null || _cancelRequested ? null : _cancel,
-            child: const Text('Cancel task'),
+            child: Text(context.tr("Cancel task")),
           ),
         if (_task?.status != InstallStatus.succeeded)
           FilledButton(
             onPressed: _running ? null : _start,
-            child: Text(_action),
+            child: Text(context.tr(_action)),
           ),
       ],
     ),

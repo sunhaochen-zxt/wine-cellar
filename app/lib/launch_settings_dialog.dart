@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'cellar_localizations.dart';
+
 import 'core/models.dart';
 
 class LaunchSettingsDialog extends StatefulWidget {
@@ -184,7 +186,7 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
         _runner.isEmpty ? null : _runner,
       ));
     } on FormatException catch (error) {
-      setState(() => _error = error.message);
+      setState(() => _error = context.tr(error.message));
     }
   }
 
@@ -208,18 +210,21 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
       isExpanded: true,
       key: ValueKey('$key:$selected'),
       initialValue: selected,
-      decoration: InputDecoration(labelText: label),
+      decoration: InputDecoration(labelText: context.tr(label)),
       items: [
-        const DropdownMenuItem(
+        DropdownMenuItem(
           value: 'inherit',
-          child: Text('Inherit / host default'),
+          child: Text(context.tr("Inherit / host default")),
         ),
-        const DropdownMenuItem(value: 'unset', child: Text('Unset variable')),
+        DropdownMenuItem(
+          value: 'unset',
+          child: Text(context.tr("Unset variable")),
+        ),
         for (final p in presets.entries)
-          DropdownMenuItem(value: p.key, child: Text(p.value)),
-        const DropdownMenuItem(
+          DropdownMenuItem(value: p.key, child: Text(context.tr(p.value))),
+        DropdownMenuItem(
           value: 'custom',
-          child: Text('Custom (advanced environment variables)'),
+          child: Text(context.tr("Custom (advanced environment variables)")),
         ),
       ],
       onChanged: (choice) {
@@ -250,19 +255,23 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
         : value
         ? 'disable'
         : 'enable',
-    decoration: InputDecoration(labelText: name),
+    decoration: InputDecoration(labelText: context.tr(name)),
     items: [
-      const DropdownMenuItem(
+      DropdownMenuItem(
         value: 'inherit',
-        child: Text('Inherit / selected prefix components'),
+        child: Text(context.tr("Inherit / selected prefix components")),
       ),
       DropdownMenuItem(
         value: 'disable',
-        child: Text('Disable $name for this launch'),
+        child: Text(
+          context.tr("Disable {0} for this launch", [context.tr(name)]),
+        ),
       ),
       DropdownMenuItem(
         value: 'enable',
-        child: Text('Use $name if selected in prefix'),
+        child: Text(
+          context.tr("Use {0} if selected in prefix", [context.tr(name)]),
+        ),
       ),
     ],
     onChanged: (v) =>
@@ -275,13 +284,19 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
       DropdownButtonFormField<String>(
         isExpanded: true,
         initialValue: editor.mode,
-        decoration: InputDecoration(labelText: label),
-        items: const [
-          DropdownMenuItem(value: 'inherit', child: Text('Inherit / off')),
-          DropdownMenuItem(value: 'disabled', child: Text('Explicitly off')),
+        decoration: InputDecoration(labelText: context.tr(label)),
+        items: [
+          DropdownMenuItem(
+            value: 'inherit',
+            child: Text(context.tr("Inherit / off")),
+          ),
+          DropdownMenuItem(
+            value: 'disabled',
+            child: Text(context.tr("Explicitly off")),
+          ),
           DropdownMenuItem(
             value: 'command',
-            child: Text('Run trusted local executable'),
+            child: Text(context.tr("Run trusted local executable")),
           ),
         ],
         onChanged: (v) {
@@ -292,7 +307,9 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
         TextField(
           controller: editor.path,
           decoration: InputDecoration(
-            labelText: '$label executable (absolute path)',
+            labelText: context.tr("{0} executable (absolute path)", [
+              context.tr(label),
+            ]),
           ),
         ),
         TextField(
@@ -300,8 +317,12 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
           minLines: 1,
           maxLines: 3,
           decoration: InputDecoration(
-            labelText: '$label literal arguments (JSON string array)',
-            helperText: 'Example: ["--flag", "file with spaces"]',
+            labelText: context.tr("{0} literal arguments (JSON string array)", [
+              label,
+            ]),
+            helperText: context.tr(
+              "Example: [\"--flag\", \"file with spaces\"]",
+            ),
           ),
         ),
       ],
@@ -327,16 +348,24 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
               : value
               ? 'on'
               : 'off',
-          decoration: InputDecoration(labelText: name),
+          decoration: InputDecoration(labelText: context.tr(name)),
           items: [
             DropdownMenuItem(
               value: 'inherit',
               child: Text(
-                widget.sync == null ? 'Inherit Bottle' : 'Host default',
+                widget.sync == null
+                    ? context.tr("Inherit Bottle")
+                    : context.tr("Host default"),
               ),
             ),
-            DropdownMenuItem(value: 'on', child: Text('Enable $name')),
-            DropdownMenuItem(value: 'off', child: Text('Disable $name')),
+            DropdownMenuItem(
+              value: 'on',
+              child: Text(context.tr("Enable {0}", [context.tr(name)])),
+            ),
+            DropdownMenuItem(
+              value: 'off',
+              child: Text(context.tr("Disable {0}", [context.tr(name)])),
+            ),
           ],
           onChanged: (value) => change(
             value == null || value == 'inherit' ? null : value == 'on',
@@ -344,8 +373,12 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
         ),
         Text(
           available
-              ? 'Executable found on host. Actual support depends on libraries, driver and daemon.'
-              : 'Not detected on host. Install separately before enabling; no automatic installation.',
+              ? context.tr(
+                  "Executable found on host. Actual support depends on libraries, driver and daemon.",
+                )
+              : context.tr(
+                  "Not detected on host. Install separately before enabling; no automatic installation.",
+                ),
         ),
       ],
     );
@@ -363,34 +396,48 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
           children: [
             Text(
               widget.sync == null
-                  ? 'Unset fields inherit Bottle defaults. Settings affect only this launch or saved shortcut.'
-                  : 'These defaults apply to future launches. Synchronization belongs to the whole prefix; stop running programs before changing its active mode.',
+                  ? context.tr(
+                      "Unset fields inherit Bottle defaults. Settings affect only this launch or saved shortcut.",
+                    )
+                  : context.tr(
+                      "These defaults apply to future launches. Synchronization belongs to the whole prefix; stop running programs before changing its active mode.",
+                    ),
             ),
             const SizedBox(height: 12),
             if (widget.environment != null) ...[
               if (widget.environment!.managedRuntimeId != null)
                 Text(
-                  'Bound runner: ${widget.runtimes.where((r) => r.id == _runner).firstOrNull?.name ?? "Unavailable"}. Use Switch Wine runner to change it.',
+                  context.tr(
+                    "Bound runner: {0}. Use Switch Wine runner to change it.",
+                    [
+                      widget.runtimes
+                              .where((r) => r.id == _runner)
+                              .firstOrNull
+                              ?.name ??
+                          "Unavailable",
+                    ],
+                  ),
                 )
               else
                 DropdownButtonFormField<String>(
                   initialValue: _runner,
                   isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Default Wine runner',
-                    helperText:
-                        'Preselected for new launches. Change it anytime.',
+                  decoration: InputDecoration(
+                    labelText: context.tr("Default Wine runner"),
+                    helperText: context.tr(
+                      "Preselected for new launches. Change it anytime.",
+                    ),
                   ),
                   items: [
-                    const DropdownMenuItem(
+                    DropdownMenuItem(
                       value: '',
-                      child: Text('Choose on launch'),
+                      child: Text(context.tr("Choose on launch")),
                     ),
                     if (_runner.isNotEmpty &&
                         !widget.runtimes.any((r) => r.id == _runner))
                       DropdownMenuItem(
                         value: _runner,
-                        child: const Text('Saved runner unavailable'),
+                        child: Text(context.tr("Saved runner unavailable")),
                       ),
                     for (final runner in widget.runtimes)
                       DropdownMenuItem(
@@ -405,13 +452,13 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
             TextField(
               controller: _cwd,
               enabled: !_exeDirectory,
-              decoration: const InputDecoration(
-                labelText: 'Working directory (absolute path)',
+              decoration: InputDecoration(
+                labelText: context.tr("Working directory (absolute path)"),
               ),
             ),
             CheckboxListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('Use executable directory'),
+              title: Text(context.tr("Use executable directory")),
               value: _exeDirectory,
               onChanged: (value) =>
                   setState(() => _exeDirectory = value ?? false),
@@ -422,10 +469,11 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
               onChanged: (_) => setState(() {}),
               minLines: 2,
               maxLines: 5,
-              decoration: const InputDecoration(
-                labelText: 'Environment variables',
-                helperText:
-                    'NAME=value per line; NAME alone removes a variable.',
+              decoration: InputDecoration(
+                labelText: context.tr("Environment variables"),
+                helperText: context.tr(
+                  "NAME=value per line; NAME alone removes a variable.",
+                ),
               ),
             ),
             const SizedBox(height: 16),
@@ -437,8 +485,10 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
               '120': '120 ms',
               '200': '200 ms',
             }),
-            const Text(
-              'Request for PulseAudio-compatible Wine audio; lower latency may stutter.',
+            Text(
+              context.tr(
+                "Request for PulseAudio-compatible Wine audio; lower latency may stutter.",
+              ),
             ),
             const SizedBox(height: 12),
             _envPreset('DXVK HUD', 'DXVK_HUD', const {
@@ -447,15 +497,19 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
               'fps,frametimes': 'FPS + frame times',
               'full': 'Full HUD',
             }),
-            const Text('Only DXVK-rendered applications honor this value.'),
+            Text(
+              context.tr("Only DXVK-rendered applications honor this value."),
+            ),
             const SizedBox(height: 16),
             TextField(
               controller: _dlls,
               minLines: 2,
               maxLines: 5,
-              decoration: const InputDecoration(
-                labelText: 'DLL overrides',
-                helperText: 'name=native, builtin, native_builtin, builtin_native or disabled. Name alone removes an inherited custom rule.',
+              decoration: InputDecoration(
+                labelText: context.tr("DLL overrides"),
+                helperText: context.tr(
+                  "name=native, builtin, native_builtin, builtin_native or disabled. Name alone removes an inherited custom rule.",
+                ),
                 helperMaxLines: 3,
               ),
             ),
@@ -463,14 +517,19 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
             DropdownButtonFormField<String>(
               isExpanded: true,
               initialValue: _gpu?.wire ?? '',
-              decoration: const InputDecoration(labelText: 'GPU preference'),
+              decoration: InputDecoration(
+                labelText: context.tr("GPU preference"),
+              ),
               items: [
-                const DropdownMenuItem(
+                DropdownMenuItem(
                   value: '',
-                  child: Text('Inherit / host default'),
+                  child: Text(context.tr("Inherit / host default")),
                 ),
                 for (final gpu in GpuPreference.values)
-                  DropdownMenuItem(value: gpu.wire, child: Text(gpu.label)),
+                  DropdownMenuItem(
+                    value: gpu.wire,
+                    child: Text(context.tr(gpu.label)),
+                  ),
               ],
               onChanged: (value) => setState(
                 () => _gpu = value == null || value.isEmpty
@@ -478,8 +537,10 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
                     : GpuPreference.fromWire(value),
               ),
             ),
-            const Text(
-              'GPU offload is a driver request; hardware availability is not guaranteed.',
+            Text(
+              context.tr(
+                "GPU offload is a driver request; hardware availability is not guaranteed.",
+              ),
             ),
             const SizedBox(height: 16),
             _gameTool(
@@ -497,10 +558,12 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
             ),
             const SizedBox(height: 12),
             ExpansionTile(
-              title: const Text('Advanced launch control'),
+              title: Text(context.tr("Advanced launch control")),
               children: [
-                const Text(
-                  'Per-program graphics overrides do not change DLL files or other running programs. Disabling DXVK also disables dependent VKD3D and NVAPI. Built-in fallback depends on Wine.',
+                Text(
+                  context.tr(
+                    "Per-program graphics overrides do not change DLL files or other running programs. Disabling DXVK also disables dependent VKD3D and NVAPI. Built-in fallback depends on Wine.",
+                  ),
                 ),
                 _graphicsOverride(
                   'DXVK',
@@ -527,22 +590,28 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
                 TextField(
                   controller: _gamescopeFps,
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Gamescope nested refresh (FPS)',
-                    helperText: 'Blank inherits; 0 omits the refresh override. Uses nested X11.',
+                  decoration: InputDecoration(
+                    labelText: context.tr("Gamescope nested refresh (FPS)"),
+                    helperText: context.tr(
+                      "Blank inherits; 0 omits the refresh override. Uses nested X11.",
+                    ),
                   ),
                 ),
                 TextField(
                   controller: _dxvkFps,
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'DXVK FPS cap',
-                    helperText: 'Blank inherits; 0 requests uncapped.',
+                  decoration: InputDecoration(
+                    labelText: context.tr("DXVK FPS cap"),
+                    helperText: context.tr(
+                      "Blank inherits; 0 requests uncapped.",
+                    ),
                   ),
                 ),
                 const SizedBox(height: 12),
-                const Text(
-                  'Host commands run as you, not inside a sandbox. Only choose trusted executables. Wrapper receives the original command and literal argv. Pre-hook failure aborts launch; post-hook runs after the tracked launcher exits (not necessarily all Wine descendants). Hooks time out after 60 seconds.',
+                Text(
+                  context.tr(
+                    "Host commands run as you, not inside a sandbox. Only choose trusted executables. Wrapper receives the original command and literal argv. Pre-hook failure aborts launch; post-hook runs after the tracked launcher exits (not necessarily all Wine descendants). Hooks time out after 60 seconds.",
+                  ),
                 ),
                 _hostCommand('Launch wrapper', _wrapper),
                 _hostCommand('Pre-launch hook', _preLaunch),
@@ -554,17 +623,22 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
               DropdownButtonFormField<SyncPreference>(
                 initialValue: _sync,
                 isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Prefix synchronization',
+                decoration: InputDecoration(
+                  labelText: context.tr("Prefix synchronization"),
                 ),
                 items: [
                   for (final sync in SyncPreference.values)
-                    DropdownMenuItem(value: sync, child: Text(sync.label)),
+                    DropdownMenuItem(
+                      value: sync,
+                      child: Text(context.tr(sync.label)),
+                    ),
                 ],
                 onChanged: (value) => setState(() => _sync = value),
               ),
-              const Text(
-                'Runner-specific flags may be ignored by unsupported runners. NTSync also requires accessible /dev/ntsync. Windows version is configured through Winecfg.',
+              Text(
+                context.tr(
+                  "Runner-specific flags may be ignored by unsupported runners. NTSync also requires accessible /dev/ntsync. Windows version is configured through Winecfg.",
+                ),
               ),
             ],
             if (_error != null)
@@ -582,9 +656,12 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
     actions: [
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
+        child: Text(context.tr("Cancel")),
       ),
-      FilledButton(onPressed: _submit, child: const Text('Save settings')),
+      FilledButton(
+        onPressed: _submit,
+        child: Text(context.tr("Save settings")),
+      ),
     ],
   );
 }

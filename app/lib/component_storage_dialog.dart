@@ -3,6 +3,8 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'cellar_localizations.dart';
+
 import 'core/client.dart';
 import 'core/models.dart';
 
@@ -55,22 +57,27 @@ class _ComponentStorageDialogState extends State<ComponentStorageDialog> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Remove ${entry.name}?'),
+        title: Text(context.tr("Remove {0}?", [entry.name])),
         content: Text(
-          'Remove the installed ${entry.key.version} version '
-          '(${entry.key.os}/${entry.key.arch}/${entry.key.abi}, '
-          '${_bytes(entry.size.allocatedBytes)} allocated). '
-          'The catalog entry, existing installer/archive, Wine prefixes and '
-          'snapshots will remain. You can reinstall this version later.',
+          context.tr(
+            "Remove the installed {0} version ({1}/{2}/{3}, {4} allocated). The catalog entry, existing installer/archive, Wine prefixes and snapshots will remain. You can reinstall this version later.",
+            [
+              entry.key.version,
+              entry.key.os,
+              entry.key.arch,
+              entry.key.abi,
+              _bytes(entry.size.allocatedBytes),
+            ],
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
+            child: Text(context.tr("Cancel")),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Remove version'),
+            child: Text(context.tr("Remove version")),
           ),
         ],
       ),
@@ -100,7 +107,7 @@ class _ComponentStorageDialogState extends State<ComponentStorageDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Installed component storage'),
+    title: Text(context.tr("Installed component storage")),
     content: SizedBox(
       width: 620,
       child: SingleChildScrollView(
@@ -109,14 +116,17 @@ class _ComponentStorageDialogState extends State<ComponentStorageDialog> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              'Allocated: ${_bytes(_entries.fold(0, (sum, e) => sum + e.size.allocatedBytes))}',
+              context.tr("Allocated: {0}", [
+                _bytes(
+                  _entries.fold(0, (sum, e) => sum + e.size.allocatedBytes),
+                ),
+              ]),
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            const Text(
-              'Measured version directories include payload and metadata, '
-              'without following symlinks. Allocated blocks can differ from '
-              'eventual freed space because of shared files or filesystem behavior. '
-              'Referenced components and active Bottle operations cannot be removed.',
+            Text(
+              context.tr(
+                "Measured version directories include payload and metadata, without following symlinks. Allocated blocks can differ from eventual freed space because of shared files or filesystem behavior. Referenced components and active Bottle operations cannot be removed.",
+              ),
             ),
             if (_busy) const LinearProgressIndicator(),
             if (_message != null)
@@ -125,21 +135,26 @@ class _ComponentStorageDialogState extends State<ComponentStorageDialog> {
                 child: SelectableText(_message!),
               ),
             if (_entries.isEmpty && !_busy)
-              const Padding(
+              Padding(
                 padding: EdgeInsets.only(top: 12),
-                child: Text('No installed component versions.'),
+                child: Text(context.tr("No installed component versions.")),
               ),
             for (final entry in _entries)
               ListTile(
                 title: Text(entry.name),
                 subtitle: Text(
-                  '${entry.key.version} · ${entry.key.os}/${entry.key.arch}/${entry.key.abi}\n'
-                  '${_bytes(entry.size.allocatedBytes)} allocated · '
-                  '${_bytes(entry.size.logicalBytes)} logical',
+                  context.tr("{0} · {1}/{2}/{3}\n{4} allocated · {5} logical", [
+                    entry.key.version,
+                    entry.key.os,
+                    entry.key.arch,
+                    entry.key.abi,
+                    _bytes(entry.size.allocatedBytes),
+                    _bytes(entry.size.logicalBytes),
+                  ]),
                 ),
                 trailing: TextButton(
                   onPressed: _busy ? null : () => _remove(entry),
-                  child: const Text('Remove'),
+                  child: Text(context.tr("Remove")),
                 ),
               ),
           ],
@@ -149,11 +164,11 @@ class _ComponentStorageDialogState extends State<ComponentStorageDialog> {
     actions: [
       TextButton(
         onPressed: _busy ? null : () => _refresh(),
-        child: const Text('Refresh sizes'),
+        child: Text(context.tr("Refresh sizes")),
       ),
       TextButton(
         onPressed: _busy ? null : () => Navigator.pop(context),
-        child: const Text('Close'),
+        child: Text(context.tr("Close")),
       ),
     ],
   );

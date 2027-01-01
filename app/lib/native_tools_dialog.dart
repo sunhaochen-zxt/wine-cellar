@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'package:material_ui/material_ui.dart';
 
+import 'cellar_localizations.dart';
+
 import 'core/models.dart';
 
 /// Explicit entry points to Wine's tools; settings remain native Wine UI and
@@ -46,7 +48,7 @@ class _NativeToolsDialogState extends State<NativeToolsDialog> {
     final value = int.tryParse(text ?? '');
     return value != null && value >= min && value <= max
         ? null
-        : 'Enter $min–$max';
+        : context.tr('Enter {0}–{1}', [min, max]);
   }
 
   void _launch() {
@@ -75,7 +77,7 @@ class _NativeToolsDialogState extends State<NativeToolsDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text('Wine tools · ${widget.environment.name}'),
+    title: Text(context.tr("Wine tools · {0}", [widget.environment.name])),
     content: SizedBox(
       width: 460,
       child: SingleChildScrollView(
@@ -87,7 +89,9 @@ class _NativeToolsDialogState extends State<NativeToolsDialog> {
             children: [
               DropdownButtonFormField<String>(
                 initialValue: _runtime,
-                decoration: const InputDecoration(labelText: 'Wine runtime'),
+                decoration: InputDecoration(
+                  labelText: context.tr("Wine runtime"),
+                ),
                 items: [
                   for (final runtime in widget.runtimes)
                     DropdownMenuItem(
@@ -102,10 +106,15 @@ class _NativeToolsDialogState extends State<NativeToolsDialog> {
               const SizedBox(height: 16),
               DropdownButtonFormField<NativeToolKind>(
                 initialValue: _tool,
-                decoration: const InputDecoration(labelText: 'Native tool'),
+                decoration: InputDecoration(
+                  labelText: context.tr("Native tool"),
+                ),
                 items: [
                   for (final tool in NativeToolKind.values)
-                    DropdownMenuItem(value: tool, child: Text(tool.label)),
+                    DropdownMenuItem(
+                      value: tool,
+                      child: Text(context.tr(tool.label)),
+                    ),
                 ],
                 onChanged: (value) {
                   if (value != null) setState(() => _tool = value);
@@ -113,14 +122,14 @@ class _NativeToolsDialogState extends State<NativeToolsDialog> {
               ),
               Padding(
                 padding: const EdgeInsets.only(top: 8),
-                child: Text(_tool.description),
+                child: Text(context.tr(_tool.description)),
               ),
               if (_tool == NativeToolKind.windowsVersion) ...[
                 const SizedBox(height: 16),
                 DropdownButtonFormField<String>(
                   initialValue: _version,
-                  decoration: const InputDecoration(
-                    labelText: 'Windows version',
+                  decoration: InputDecoration(
+                    labelText: context.tr("Windows version"),
                   ),
                   items: [
                     for (final item in const {
@@ -146,15 +155,15 @@ class _NativeToolsDialogState extends State<NativeToolsDialog> {
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _msi,
-                  decoration: const InputDecoration(
-                    labelText: 'Absolute MSI path',
+                  decoration: InputDecoration(
+                    labelText: context.tr("Absolute MSI path"),
                   ),
                   validator: (value) =>
                       value != null &&
                           value.startsWith('/') &&
                           value.toLowerCase().endsWith('.msi')
                       ? null
-                      : 'Enter an absolute .msi path',
+                      : context.tr('Enter an absolute .msi path'),
                 ),
               ],
               if (_tool == NativeToolKind.virtualDesktop) ...[
@@ -165,7 +174,9 @@ class _NativeToolsDialogState extends State<NativeToolsDialog> {
                       child: TextFormField(
                         controller: _width,
                         keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(labelText: 'Width'),
+                        decoration: InputDecoration(
+                          labelText: context.tr("Width"),
+                        ),
                         validator: (value) => _dimension(value, 320, 7680),
                       ),
                     ),
@@ -174,7 +185,9 @@ class _NativeToolsDialogState extends State<NativeToolsDialog> {
                       child: TextFormField(
                         controller: _height,
                         keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(labelText: 'Height'),
+                        decoration: InputDecoration(
+                          labelText: context.tr("Height"),
+                        ),
                         validator: (value) => _dimension(value, 200, 4320),
                       ),
                     ),
@@ -184,19 +197,21 @@ class _NativeToolsDialogState extends State<NativeToolsDialog> {
               const SizedBox(height: 16),
               DropdownButtonFormField<DisplayPreference>(
                 initialValue: _display,
-                decoration: const InputDecoration(labelText: 'Display backend'),
-                items: const [
+                decoration: InputDecoration(
+                  labelText: context.tr("Display backend"),
+                ),
+                items: [
                   DropdownMenuItem(
                     value: DisplayPreference.auto,
-                    child: Text('Auto · prefer Wayland'),
+                    child: Text(context.tr("Auto · prefer Wayland")),
                   ),
                   DropdownMenuItem(
                     value: DisplayPreference.wayland,
-                    child: Text('Native Wayland'),
+                    child: Text(context.tr("Native Wayland")),
                   ),
                   DropdownMenuItem(
                     value: DisplayPreference.x11,
-                    child: Text('X11 compatibility'),
+                    child: Text(context.tr("X11 compatibility")),
                   ),
                 ],
                 onChanged: (value) {
@@ -206,8 +221,8 @@ class _NativeToolsDialogState extends State<NativeToolsDialog> {
               const SizedBox(height: 16),
               TextFormField(
                 controller: _debug,
-                decoration: const InputDecoration(
-                  labelText: 'WINEDEBUG (optional)',
+                decoration: InputDecoration(
+                  labelText: context.tr("WINEDEBUG (optional)"),
                 ),
               ),
             ],
@@ -218,9 +233,9 @@ class _NativeToolsDialogState extends State<NativeToolsDialog> {
     actions: [
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: const Text('Cancel'),
+        child: Text(context.tr("Cancel")),
       ),
-      FilledButton(onPressed: _launch, child: const Text('Open tool')),
+      FilledButton(onPressed: _launch, child: Text(context.tr("Open tool"))),
     ],
   );
 }

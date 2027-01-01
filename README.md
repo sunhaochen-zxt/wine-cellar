@@ -92,6 +92,11 @@ to the list even when the detail page is scrolled. Narrow windows stack the
 management groups. "Bottle" is the UI name for an existing environment; the
 stored identifiers, prefix layout, CLI and IPC are unchanged.
 
+The interface supports English and Simplified Chinese, follows the system
+language by default, and allows a persistent override in Settings. Language
+resources are extensible JSON catalogs in app/assets/l10n/; program names,
+paths, provider metadata and original Wine logs remain literal.
+
 The **Wine tools** entry on the Bottle detail page opens Wine's own configuration
 (winecfg includes Windows version, library overrides, drive mappings and virtual
 desktop settings), Registry Editor, graphical Command Prompt, MSI installer,

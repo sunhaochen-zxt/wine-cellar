@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'cellar_localizations.dart';
+
 import 'core/client.dart';
 import 'core/models.dart';
 
@@ -67,7 +69,7 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
     final name = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Add ${candidate.name}?'),
+        title: Text(context.tr("Add {0}?", [candidate.name])),
         content: SizedBox(
           width: 500,
           child: Column(
@@ -76,13 +78,15 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
               TextFormField(
                 initialValue: candidate.name,
                 onChanged: (value) => enteredName = value,
-                decoration: const InputDecoration(
-                  labelText: 'Saved shortcut name',
+                decoration: InputDecoration(
+                  labelText: context.tr("Saved shortcut name"),
                 ),
               ),
               const SizedBox(height: 12),
-              const Text(
-                'This saves a shortcut only. Review the executable and arguments before launching it.',
+              Text(
+                context.tr(
+                  "This saves a shortcut only. Review the executable and arguments before launching it.",
+                ),
               ),
               SelectableText(candidate.executable),
               if (candidate.arguments.isNotEmpty)
@@ -93,11 +97,11 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
+            child: Text(context.tr("Cancel")),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, enteredName.trim()),
-            child: const Text('Save discovered shortcut'),
+            child: Text(context.tr("Save discovered shortcut")),
           ),
         ],
       ),
@@ -117,7 +121,7 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
   Widget build(BuildContext context) {
     final report = _report;
     return AlertDialog(
-      title: const Text('Discover installed programs'),
+      title: Text(context.tr("Discover installed programs")),
       content: SizedBox(
         width: 680,
         height: 570,
@@ -127,7 +131,7 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
             DropdownButtonFormField<String>(
               initialValue: _environmentId,
               isExpanded: true,
-              decoration: const InputDecoration(labelText: 'Bottle'),
+              decoration: InputDecoration(labelText: context.tr("Bottle")),
               items: widget.environments
                   .map(
                     (e) => DropdownMenuItem(value: e.id, child: Text(e.name)),
@@ -151,8 +155,8 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
               key: ValueKey(_environmentId),
               initialValue: _runtime,
               isExpanded: true,
-              decoration: const InputDecoration(
-                labelText: 'Wine runner for new shortcuts',
+              decoration: InputDecoration(
+                labelText: context.tr("Wine runner for new shortcuts"),
               ),
               items: _runtimes
                   .map(
@@ -164,21 +168,23 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
                   : (value) => setState(() => _runtimeId = value),
             ),
             const SizedBox(height: 8),
-            const Text(
-              'Refresh scans local Start Menu .lnk files in a stopped prefix. Nothing runs or is added automatically; missing programs never remove saved shortcuts.',
+            Text(
+              context.tr(
+                "Refresh scans local Start Menu .lnk files in a stopped prefix. Nothing runs or is added automatically; missing programs never remove saved shortcuts.",
+              ),
             ),
             Row(
               children: [
                 OutlinedButton.icon(
                   onPressed: _busy ? null : () => _operation(() async {}),
                   icon: const Icon(Icons.refresh),
-                  label: const Text('Refresh Start Menu'),
+                  label: Text(context.tr("Refresh Start Menu")),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('Show ignored'),
+                    title: Text(context.tr("Show ignored")),
                     value: _showIgnored,
                     onChanged: (value) =>
                         setState(() => _showIgnored = value ?? false),
@@ -194,19 +200,30 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
               ),
             if (report != null)
               Text(
-                '${report.scannedLinks} links scanned · ${report.skippedLinks} unsupported or missing${report.truncated ? ' · scan limit reached' : ''}',
+                context.tr(
+                  "{0} links scanned · {1} unsupported or missing{2}",
+                  [
+                    report.scannedLinks,
+                    report.skippedLinks,
+                    report.truncated ? ' · scan limit reached' : '',
+                  ],
+                ),
               ),
             const Divider(),
             Expanded(
               child: report == null
-                  ? const Center(
-                      child: Text('Choose Refresh Start Menu to scan.'),
+                  ? Center(
+                      child: Text(
+                        context.tr("Choose Refresh Start Menu to scan."),
+                      ),
                     )
                   : report.candidates
                         .where((p) => _showIgnored || !p.ignored)
                         .isEmpty
-                  ? const Center(
-                      child: Text('No visible installed programs found.'),
+                  ? Center(
+                      child: Text(
+                        context.tr("No visible installed programs found."),
+                      ),
                     )
                   : ListView(
                       children: [
@@ -217,22 +234,32 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
                             leading: const Icon(Icons.apps_outlined),
                             title: Text(candidate.name),
                             subtitle: SelectableText(
-                              '${candidate.source}\n${candidate.executable}\nArgs: ${candidate.arguments.isEmpty ? "(none)" : jsonEncode(candidate.arguments)}'
-                              '${candidate.workingDirectory == null ? "" : "\nDirectory: ${candidate.workingDirectory}"}'
-                              '${candidate.iconPath == null ? "" : "\nIcon: ${candidate.iconPath} (#${candidate.iconIndex})"}'
-                              '${candidate.ignored ? "\nIgnored" : ""}',
+                              context.tr("{0}\n{1}\nArgs: {2}{3}{4}{5}", [
+                                candidate.source,
+                                candidate.executable,
+                                candidate.arguments.isEmpty
+                                    ? "(none)"
+                                    : jsonEncode(candidate.arguments),
+                                candidate.workingDirectory == null
+                                    ? ""
+                                    : "\nDirectory: ${candidate.workingDirectory}",
+                                candidate.iconPath == null
+                                    ? ""
+                                    : "\nIcon: ${candidate.iconPath} (#${candidate.iconIndex})",
+                                candidate.ignored ? "\nIgnored" : "",
+                              ]),
                             ),
                             trailing: Wrap(
                               spacing: 4,
                               children: [
                                 if (candidate.savedApplicationId != null)
-                                  const Text('Saved')
+                                  Text(context.tr("Saved"))
                                 else if (!candidate.ignored)
                                   FilledButton.tonal(
                                     onPressed: _busy || _runtime == null
                                         ? null
                                         : () => _add(candidate),
-                                    child: const Text('Add'),
+                                    child: Text(context.tr("Add")),
                                   ),
                                 TextButton(
                                   onPressed: _busy
@@ -246,7 +273,9 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
                                               ),
                                         ),
                                   child: Text(
-                                    candidate.ignored ? 'Unignore' : 'Ignore',
+                                    candidate.ignored
+                                        ? context.tr("Unignore")
+                                        : context.tr("Ignore"),
                                   ),
                                 ),
                               ],
@@ -261,7 +290,7 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
       actions: [
         TextButton(
           onPressed: _busy ? null : () => Navigator.pop(context),
-          child: const Text('Close'),
+          child: Text(context.tr("Close")),
         ),
       ],
     );

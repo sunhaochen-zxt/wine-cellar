@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'package:material_ui/material_ui.dart';
 
+import 'cellar_localizations.dart';
+
 import 'core/client.dart';
 import 'core/models.dart';
 
@@ -38,23 +40,32 @@ class _UpstreamReleaseDialogState extends State<UpstreamReleaseDialog> {
   Widget build(BuildContext context) {
     final result = _results[_provider];
     return AlertDialog(
-      title: const Text('Official upstream release metadata'),
+      title: Text(context.tr("Official upstream release metadata")),
       content: SizedBox(
         width: 540,
         height: 340,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-              'Optional GitHub metadata request to one known official provider. It does not register manifests, download assets, compare Wine editions or install anything. GitHub may deny or rate-limit requests.',
+            Text(
+              context.tr(
+                "Optional GitHub metadata request to one known official provider. It does not register manifests, download assets, compare Wine editions or install anything. GitHub may deny or rate-limit requests.",
+              ),
             ),
             const SizedBox(height: 16),
             DropdownButtonFormField<UpstreamProvider>(
               initialValue: _provider,
               isExpanded: true,
-              decoration: const InputDecoration(labelText: 'Official provider'),
+              decoration: InputDecoration(
+                labelText: context.tr("Official provider"),
+              ),
               items: UpstreamProvider.values
-                  .map((v) => DropdownMenuItem(value: v, child: Text(v.label)))
+                  .map(
+                    (v) => DropdownMenuItem(
+                      value: v,
+                      child: Text(context.tr(v.label)),
+                    ),
+                  )
                   .toList(),
               onChanged: _busy
                   ? null
@@ -71,7 +82,7 @@ class _UpstreamReleaseDialogState extends State<UpstreamReleaseDialog> {
             FilledButton.tonalIcon(
               onPressed: _busy ? null : _check,
               icon: const Icon(Icons.public),
-              label: const Text('Check official release'),
+              label: Text(context.tr("Check official release")),
             ),
             if (_busy) const LinearProgressIndicator(),
             if (_error != null)
@@ -88,11 +99,15 @@ class _UpstreamReleaseDialogState extends State<UpstreamReleaseDialog> {
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 )
               else ...[
-                Text('Published tag: ${result.tag}'),
-                Text('Published (UTC): ${result.publishedAt}'),
+                Text(context.tr("Published tag: {0}", [result.tag])),
+                Text(context.tr("Published (UTC): {0}", [result.publishedAt])),
               ],
               if (result.retryAfterSeconds != null)
-                Text('Server retry-after: ${result.retryAfterSeconds} seconds'),
+                Text(
+                  context.tr("Server retry-after: {0} seconds", [
+                    result.retryAfterSeconds,
+                  ]),
+                ),
               SelectableText(result.releasesUrl),
             ],
           ],
@@ -101,7 +116,7 @@ class _UpstreamReleaseDialogState extends State<UpstreamReleaseDialog> {
       actions: [
         TextButton(
           onPressed: _busy ? null : () => Navigator.pop(context),
-          child: const Text('Close'),
+          child: Text(context.tr("Close")),
         ),
       ],
     );
