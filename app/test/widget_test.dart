@@ -57,6 +57,7 @@ class MockCellar implements CellarClient {
       vkd3d: old.vkd3d,
       nvapi: old.nvapi,
       managedRuntimeId: old.managedRuntimeId,
+      defaultRuntimeId: old.defaultRuntimeId,
       launchSettings: old.launchSettings,
       sync: old.sync,
     );
@@ -151,8 +152,10 @@ class MockCellar implements CellarClient {
   Future<CellarEnvironment> setLaunchSettings(
     String environmentId,
     LaunchSettings settings,
-    SyncPreference sync,
-  ) async {
+    SyncPreference sync, {
+    bool updateDefaultRunner = false,
+    String? defaultRuntimeId,
+  }) async {
     final index = environments.indexWhere((env) => env.id == environmentId);
     final old = environments[index];
     final updated = CellarEnvironment(
@@ -163,6 +166,9 @@ class MockCellar implements CellarClient {
       vkd3d: old.vkd3d,
       nvapi: old.nvapi,
       managedRuntimeId: old.managedRuntimeId,
+      defaultRuntimeId: updateDefaultRunner
+          ? defaultRuntimeId
+          : old.defaultRuntimeId,
       launchSettings: settings,
       sync: sync,
     );
@@ -327,6 +333,7 @@ class MockCellar implements CellarClient {
       vkd3d: old.vkd3d,
       nvapi: old.nvapi,
       managedRuntimeId: old.managedRuntimeId,
+      defaultRuntimeId: old.defaultRuntimeId,
       launchSettings: old.launchSettings,
       sync: old.sync,
     );
@@ -353,6 +360,7 @@ class MockCellar implements CellarClient {
       old.name,
       old.template,
       managedRuntimeId: old.managedRuntimeId,
+      defaultRuntimeId: old.defaultRuntimeId,
       launchSettings: old.launchSettings,
       sync: old.sync,
       dxvk: dxvkKey == null ? null : LockedDxvk(dxvkKey, '0' * 64),
@@ -383,6 +391,7 @@ class MockCellar implements CellarClient {
       old.name,
       old.template,
       managedRuntimeId: old.managedRuntimeId,
+      defaultRuntimeId: old.defaultRuntimeId,
       launchSettings: old.launchSettings,
       sync: old.sync,
       dxvk: dxvk == null ? null : LockedDxvk(dxvk, '0' * 64),
@@ -1680,6 +1689,51 @@ void main() {
     expect(mock.snapshots, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets(
+    'unbound environment saves a default runner and preselects it on launch',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1400, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final mock = MockCellar();
+      mock.runtimes.add(
+        const RuntimeInfo(
+          'managed-default',
+          'Preferred Wine',
+          '/runner/bin/wine',
+        ),
+      );
+      await mock.createEnvironment('Fresh Wine', EnvironmentTemplate.custom);
+      await tester.pumpWidget(CellarApp(client: mock));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Launch defaults'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Default Wine runner'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Preferred Wine').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save settings'));
+      await tester.pumpAndSettle();
+      expect(mock.environments.single.defaultRuntimeId, 'managed-default');
+      expect(mock.environments.single.managedRuntimeId, isNull);
+      expect(find.textContaining('Default: Preferred Wine'), findsOneWidget);
+      await tester.tap(find.text('Run EXE'));
+      await tester.pumpAndSettle();
+      expect(find.text('Preferred Wine'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Launch defaults'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Default Wine runner'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Choose on launch').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save settings'));
+      await tester.pumpAndSettle();
+      expect(mock.environments.single.defaultRuntimeId, isNull);
+      expect(mock.snapshots, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
   testWidgets(
     'direct runner switch does not create snapshot or migration task',
     (tester) async {

@@ -27,8 +27,10 @@ abstract interface class CellarClient {
   Future<CellarEnvironment> setLaunchSettings(
     String environmentId,
     LaunchSettings settings,
-    SyncPreference sync,
-  );
+    SyncPreference sync, {
+    bool updateDefaultRunner = false,
+    String? defaultRuntimeId,
+  });
   Future<CellarApplication> updateApplicationSettings(
     String applicationId,
     LaunchSettings settings,

@@ -229,6 +229,7 @@ pub trait StorageService: Send + Sync {
         _environment_id: &str,
         _settings: crate::launch_settings::LaunchSettings,
         _sync: crate::launch_settings::SyncPreference,
+        _default_runner: Option<DefaultRunnerPreference>,
     ) -> Result<Environment> {
         Err(CellarError::new(
             "unsupported",

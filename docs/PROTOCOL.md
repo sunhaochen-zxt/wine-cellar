@@ -577,6 +577,13 @@ catalogs continue to launch with prior behavior.
 {"api_version":1,"id":32,"method":"update_application_settings","params":{"application_id":"app-...","settings":{"working_directory":"","environment":{"MANGOHUD":null},"dll_overrides":{"winhttp":null},"gpu":"default"}}}
 ```
 
+For an unbound environment, `set_launch_settings` also accepts an optional
+`"default_runner":{"runtime_id":"system-wine"}` (or an installed managed ID).
+Set `runtime_id` to null to clear it; omitting `default_runner` leaves the
+preference unchanged. This is a saved UI launch preference, not a binding
+or runtime initialization. A bound prefix still uses explicit runner switching.
+
+
 The same `launch_settings` object may be supplied within a `start_session`
 or `register_application.launch` request. Non-null scalar fields override
 the environment's default. Omitted or null working directory inherits;

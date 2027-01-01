@@ -32,6 +32,7 @@ impl StorageService for MockStorage {
             launch_settings: Default::default(),
             sync: Default::default(),
             managed_runtime_id: None,
+            default_runtime_id: None,
             ignored_programs: vec![],
         };
         records.push(env.clone());

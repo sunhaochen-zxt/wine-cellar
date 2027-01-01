@@ -817,6 +817,7 @@ fn import_config(
         launch_settings: config.launch_settings,
         sync: config.sync,
         managed_runtime_id: None,
+        default_runtime_id: None,
         ignored_programs: vec![],
     };
     validate_graphics(&environment)?;
@@ -999,6 +1000,7 @@ fn external_import(
         launch_settings: Default::default(),
         sync: Default::default(),
         managed_runtime_id: None,
+        default_runtime_id: None,
         ignored_programs: vec![],
     };
     let manifest = Manifest {

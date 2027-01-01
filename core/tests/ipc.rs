@@ -6,7 +6,18 @@ use std::{
 };
 
 fn exchange(root: &std::path::Path, requests: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_wine-cellar-core"))
+    exchange_with_path(root, requests, None)
+}
+fn exchange_with_path(
+    root: &std::path::Path,
+    requests: &[Value],
+    path: Option<&std::path::Path>,
+) -> Vec<Value> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_wine-cellar-core"));
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    let mut child = command
         .args(["--data-dir", root.to_str().unwrap()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -199,4 +210,62 @@ fn explicit_storage_root_prepare_keeps_existing_libraries_and_rejects_unsafe_loc
     }
     assert_eq!(fs::read(unsafe_dir.join("keep")).unwrap(), b"untouched");
     assert_eq!(fs::read(original.join("environments.json")).unwrap(), saved);
+}
+
+#[test]
+fn default_runner_selection_persists_without_initializing_prefix() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for name in ["wine", "wine64"] {
+        std::fs::write(bin.join(name), "not executed").unwrap();
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let data = dir.path().join("data");
+    let created = exchange(
+        &data,
+        &[
+            json!({"api_version":1,"id":1,"method":"create_environment","params":{"name":"Default Runner","template":"custom"}}),
+        ],
+    );
+    let id = created[0]["result"]["id"].as_str().unwrap();
+    let set = |runner: Value| json!({"api_version":1,"id":2,"method":"set_launch_settings","params":{"environment_id":id,"sync":"runner_default","settings":{},"default_runner":{"runtime_id":runner}}});
+    let list = json!({"api_version":1,"id":3,"method":"list_environments"});
+    let saved = exchange_with_path(&data, &[set(json!("system-wine64"))], Some(&bin));
+    assert_eq!(
+        saved[0]["result"]["default_runtime_id"], "system-wine64",
+        "{saved:?}"
+    );
+    assert!(saved[0]["result"]["managed_runtime_id"].is_null());
+    assert!(
+        !data
+            .join("environments")
+            .join(id)
+            .join(".runner-binding.json")
+            .exists()
+    );
+    let persisted = exchange(&data, std::slice::from_ref(&list));
+    assert_eq!(
+        persisted[0]["result"][0]["default_runtime_id"],
+        "system-wine64"
+    );
+    let legacy_edit = json!({"api_version":1,"id":4,"method":"set_launch_settings","params":{"environment_id":id,"sync":"runner_default","settings":{}}});
+    let unchanged = exchange_with_path(
+        &data,
+        &[legacy_edit, set(json!("missing")), list.clone()],
+        Some(&bin),
+    );
+    assert_eq!(
+        unchanged[0]["result"]["default_runtime_id"],
+        "system-wine64"
+    );
+    assert_eq!(unchanged[1]["error"]["code"], "invalid_runtime");
+    assert_eq!(
+        unchanged[2]["result"][0]["default_runtime_id"],
+        "system-wine64"
+    );
+    let cleared = exchange_with_path(&data, &[set(Value::Null), list], Some(&bin));
+    assert_eq!(cleared[0]["status"], "ok");
+    assert!(cleared[1]["result"][0]["default_runtime_id"].is_null());
 }

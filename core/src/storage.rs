@@ -739,6 +739,7 @@ impl StorageService for JsonStorage {
         environment_id: &str,
         settings: crate::launch_settings::LaunchSettings,
         sync: crate::launch_settings::SyncPreference,
+        default_runner: Option<DefaultRunnerPreference>,
     ) -> Result<Environment> {
         settings.validate()?;
         let _guard = self.lock_catalog()?;
@@ -748,6 +749,17 @@ impl StorageService for JsonStorage {
             .iter_mut()
             .find(|e| e.id == environment_id)
             .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
+        if let Some(preference) = default_runner {
+            let mut described = env.clone();
+            self.describe_binding(&mut described)?;
+            if described.managed_runtime_id.is_some() {
+                return Err(CellarError::new(
+                    "runner_locked",
+                    "Use Switch Wine runner for this bound prefix",
+                ));
+            }
+            env.default_runtime_id = preference.runtime_id;
+        }
         env.launch_settings = settings;
         env.sync = sync;
         let mut result = env.clone();
@@ -927,6 +939,7 @@ impl StorageService for JsonStorage {
             launch_settings: Default::default(),
             sync: Default::default(),
             managed_runtime_id: None,
+            default_runtime_id: None,
             ignored_programs: vec![],
         };
         catalog.environments.push(environment.clone());

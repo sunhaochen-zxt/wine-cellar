@@ -42,7 +42,9 @@ void main() {
             body: FilledButton(
               onPressed: () async {
                 final value =
-                    await showDialog<(LaunchSettings, SyncPreference?)>(
+                    await showDialog<
+                      (LaunchSettings, SyncPreference?, String?)
+                    >(
                       context: context,
                       builder: (_) => const LaunchSettingsDialog(
                         title: 'Advanced test',

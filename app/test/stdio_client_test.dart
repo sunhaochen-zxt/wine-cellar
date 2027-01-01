@@ -107,6 +107,19 @@ fi
             EnvironmentTemplate.custom,
           );
           final runner = (await client.listRuntimes()).first;
+          final preferred = await client.setLaunchSettings(
+            env.id,
+            const LaunchSettings(),
+            SyncPreference.runnerDefault,
+            updateDefaultRunner: true,
+            defaultRuntimeId: runner.id,
+          );
+          expect(preferred.defaultRuntimeId, runner.id);
+          expect(preferred.managedRuntimeId, isNull);
+          expect(
+            (await client.listEnvironments()).single.defaultRuntimeId,
+            runner.id,
+          );
           final saved = await client.registerApplication(
             'Fixture shortcut',
             LaunchRequest(

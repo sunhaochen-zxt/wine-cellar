@@ -317,12 +317,16 @@ class StdioCellarClient
   Future<CellarEnvironment> setLaunchSettings(
     String environmentId,
     LaunchSettings settings,
-    SyncPreference sync,
-  ) async => CellarEnvironment.fromJson(
+    SyncPreference sync, {
+    bool updateDefaultRunner = false,
+    String? defaultRuntimeId,
+  }) async => CellarEnvironment.fromJson(
     await _call('set_launch_settings', {
       'environment_id': environmentId,
       'settings': settings.toJson(),
       'sync': sync.wire,
+      if (updateDefaultRunner)
+        'default_runner': {'runtime_id': defaultRuntimeId},
     }) as Map<String, dynamic>,
   );
   @override

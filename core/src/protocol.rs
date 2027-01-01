@@ -165,6 +165,8 @@ pub enum Action {
         environment_id: String,
         settings: crate::launch_settings::LaunchSettings,
         sync: crate::launch_settings::SyncPreference,
+        #[serde(default)]
+        default_runner: Option<DefaultRunnerPreference>,
     },
     UpdateApplicationSettings {
         application_id: String,
@@ -835,11 +837,28 @@ impl Core {
                 environment_id,
                 settings,
                 sync,
-            } => json!(self.services.storage.set_launch_settings(
-                &environment_id,
-                settings,
-                sync
-            )?),
+                default_runner,
+            } => {
+                if let Some(id) = default_runner.as_ref().and_then(|p| p.runtime_id.as_ref())
+                    && !self
+                        .services
+                        .runtime
+                        .discover()?
+                        .iter()
+                        .any(|r| &r.id == id)
+                {
+                    return Err(CellarError::new(
+                        "invalid_runtime",
+                        "Selected Wine runner is unavailable",
+                    ));
+                }
+                json!(self.services.storage.set_launch_settings(
+                    &environment_id,
+                    settings,
+                    sync,
+                    default_runner
+                )?)
+            }
             Action::UpdateApplicationSettings {
                 application_id,
                 settings,

@@ -84,9 +84,18 @@ pub struct Environment {
     pub sync: crate::launch_settings::SyncPreference,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored_programs: Vec<String>,
+    /// User-selected default for an unbound environment; independent of prefix binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_runtime_id: Option<String>,
     /// Read-only binding derived from the prefix metadata, never trusted from catalog JSON.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub managed_runtime_id: Option<String>,
+}
+
+/// A present setting with null runtime_id explicitly clears the saved preference.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefaultRunnerPreference {
+    pub runtime_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -37,7 +37,11 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
       .toList();
   String? get _runtime => _runtimes.any((r) => r.id == _runtimeId)
       ? _runtimeId
-      : _runtimes.firstOrNull?.id;
+      : (_runtimes
+                    .where((r) => r.id == _environment.preferredRuntimeId)
+                    .firstOrNull ??
+                _runtimes.firstOrNull)
+            ?.id;
 
   Future<void> _operation(Future<void> Function() fn) async {
     if (_busy) return;

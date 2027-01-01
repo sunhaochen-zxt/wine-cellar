@@ -171,12 +171,12 @@ pub(crate) fn verify_unused(
                 env.name
             )));
         }
-        if runtime_id
-            .as_ref()
-            .is_some_and(|id| env.managed_runtime_id.as_ref() == Some(id))
-        {
+        if runtime_id.as_ref().is_some_and(|id| {
+            env.managed_runtime_id.as_ref() == Some(id)
+                || (env.managed_runtime_id.is_none() && env.default_runtime_id.as_ref() == Some(id))
+        }) {
             return Err(referenced(format!(
-                "{} is bound to this Wine runner",
+                "{} selects or is bound to this Wine runner",
                 env.name
             )));
         }

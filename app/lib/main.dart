@@ -802,17 +802,33 @@ class _CellarHomeState extends State<CellarHome> {
   }
 
   String? _sessionError;
-  List<RuntimeInfo> _availableRuntimes(CellarEnvironment environment) =>
-      _runtimes
-          .where(
-            (runtime) =>
-                environment.managedRuntimeId == null ||
-                runtime.id == environment.managedRuntimeId,
-          )
-          .toList();
+  List<RuntimeInfo> _availableRuntimes(CellarEnvironment environment) {
+    final runtimes = _runtimes
+        .where(
+          (runtime) =>
+              environment.managedRuntimeId == null ||
+              runtime.id == environment.managedRuntimeId,
+        )
+        .toList();
+    final preferred = runtimes.indexWhere(
+      (runtime) => runtime.id == environment.preferredRuntimeId,
+    );
+    if (preferred > 0) runtimes.insert(0, runtimes.removeAt(preferred));
+    return runtimes;
+  }
 
   String _runnerLabel(CellarEnvironment environment) {
-    if (environment.managedRuntimeId == null) return 'Choose runtime on launch';
+    if (environment.managedRuntimeId == null) {
+      if (environment.defaultRuntimeId == null) {
+        return 'Choose runtime on launch';
+      }
+      final runner = _runtimes
+          .where((r) => r.id == environment.defaultRuntimeId)
+          .firstOrNull;
+      return runner == null
+          ? 'Default runner unavailable'
+          : 'Default: ${runner.name}';
+    }
     final matches = _availableRuntimes(environment);
     return matches.isEmpty
         ? 'Locked runner unavailable'
@@ -872,21 +888,28 @@ class _CellarHomeState extends State<CellarHome> {
   }
 
   Future<void> _editEnvironmentSettings(CellarEnvironment environment) async {
-    final selection = await showDialog<(LaunchSettings, SyncPreference?)>(
-      context: context,
-      builder: (_) => LaunchSettingsDialog(
-        title: 'Launch defaults · ${environment.name}',
-        settings: environment.launchSettings,
-        sync: environment.sync,
-        capabilities: _host?.capabilities ?? const [],
-      ),
-    );
+    final selection =
+        await showDialog<(LaunchSettings, SyncPreference?, String?)>(
+          context: context,
+          builder: (_) => LaunchSettingsDialog(
+            title: 'Launch defaults · ${environment.name}',
+            settings: environment.launchSettings,
+            sync: environment.sync,
+            environment: environment,
+            runtimes: _runtimes,
+            capabilities: _host?.capabilities ?? const [],
+          ),
+        );
     if (!mounted || selection == null) return;
     try {
       final updated = await widget.client.setLaunchSettings(
         environment.id,
         selection.$1,
         selection.$2!,
+        updateDefaultRunner:
+            environment.managedRuntimeId == null &&
+            selection.$3 != environment.defaultRuntimeId,
+        defaultRuntimeId: selection.$3,
       );
       if (mounted) {
         setState(
@@ -904,14 +927,15 @@ class _CellarHomeState extends State<CellarHome> {
   }
 
   Future<void> _editApplicationSettings(CellarApplication application) async {
-    final selection = await showDialog<(LaunchSettings, SyncPreference?)>(
-      context: context,
-      builder: (_) => LaunchSettingsDialog(
-        title: 'Launch overrides · ${application.name}',
-        settings: application.launch.launchSettings,
-        capabilities: _host?.capabilities ?? const [],
-      ),
-    );
+    final selection =
+        await showDialog<(LaunchSettings, SyncPreference?, String?)>(
+          context: context,
+          builder: (_) => LaunchSettingsDialog(
+            title: 'Launch overrides · ${application.name}',
+            settings: application.launch.launchSettings,
+            capabilities: _host?.capabilities ?? const [],
+          ),
+        );
     if (!mounted || selection == null) return;
     try {
       final updated = await widget.client.updateApplicationSettings(
@@ -2476,14 +2500,15 @@ class _LaunchDialogState extends State<_LaunchDialog> {
   DisplayPreference _display = DisplayPreference.auto;
   LaunchSettings _settings = const LaunchSettings();
   Future<void> _advanced() async {
-    final selection = await showDialog<(LaunchSettings, SyncPreference?)>(
-      context: context,
-      builder: (_) => LaunchSettingsDialog(
-        title: 'Launch overrides',
-        settings: _settings,
-        capabilities: widget.capabilities,
-      ),
-    );
+    final selection =
+        await showDialog<(LaunchSettings, SyncPreference?, String?)>(
+          context: context,
+          builder: (_) => LaunchSettingsDialog(
+            title: 'Launch overrides',
+            settings: _settings,
+            capabilities: widget.capabilities,
+          ),
+        );
     if (mounted && selection != null) setState(() => _settings = selection.$1);
   }
 

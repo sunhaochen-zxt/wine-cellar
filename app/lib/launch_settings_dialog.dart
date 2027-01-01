@@ -11,11 +11,15 @@ class LaunchSettingsDialog extends StatefulWidget {
     required this.settings,
     this.sync,
     this.capabilities = const [],
+    this.environment,
+    this.runtimes = const [],
     super.key,
   });
   final String title;
   final LaunchSettings settings;
   final List<Capability> capabilities;
+  final CellarEnvironment? environment;
+  final List<RuntimeInfo> runtimes;
   // Synchronization is a prefix setting, never a per-program setting.
   final SyncPreference? sync;
 
@@ -74,6 +78,7 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
   late bool _exeDirectory = widget.settings.workingDirectory == '';
   late GpuPreference? _gpu = widget.settings.gpu;
   late SyncPreference? _sync = widget.sync;
+  late String _runner = widget.environment?.preferredRuntimeId ?? "";
   late bool? _mangohud = widget.settings.mangohud;
   late bool? _gamemode = widget.settings.gamemode;
   late bool? _gamescope = widget.settings.gamescope;
@@ -173,7 +178,11 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
         preLaunch: _preLaunch.value(),
         postLaunch: _postLaunch.value(),
       );
-      Navigator.pop(context, (settings, _sync));
+      Navigator.pop(context, (
+        settings,
+        _sync,
+        _runner.isEmpty ? null : _runner,
+      ));
     } on FormatException catch (error) {
       setState(() => _error = error.message);
     }
@@ -358,6 +367,41 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
                   : 'These defaults apply to future launches. Synchronization belongs to the whole prefix; stop running programs before changing its active mode.',
             ),
             const SizedBox(height: 12),
+            if (widget.environment != null) ...[
+              if (widget.environment!.managedRuntimeId != null)
+                Text(
+                  'Bound runner: ${widget.runtimes.where((r) => r.id == _runner).firstOrNull?.name ?? "Unavailable"}. Use Switch Wine runner to change it.',
+                )
+              else
+                DropdownButtonFormField<String>(
+                  initialValue: _runner,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Default Wine runner',
+                    helperText:
+                        'Preselected for new launches. Change it anytime.',
+                  ),
+                  items: [
+                    const DropdownMenuItem(
+                      value: '',
+                      child: Text('Choose on launch'),
+                    ),
+                    if (_runner.isNotEmpty &&
+                        !widget.runtimes.any((r) => r.id == _runner))
+                      DropdownMenuItem(
+                        value: _runner,
+                        child: const Text('Saved runner unavailable'),
+                      ),
+                    for (final runner in widget.runtimes)
+                      DropdownMenuItem(
+                        value: runner.id,
+                        child: Text(runner.name),
+                      ),
+                  ],
+                  onChanged: (value) => setState(() => _runner = value ?? ''),
+                ),
+              const SizedBox(height: 12),
+            ],
             TextField(
               controller: _cwd,
               enabled: !_exeDirectory,

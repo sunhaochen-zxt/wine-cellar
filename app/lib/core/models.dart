@@ -20,6 +20,7 @@ class CellarEnvironment {
     this.vkd3d,
     this.nvapi,
     this.managedRuntimeId,
+    this.defaultRuntimeId,
     this.launchSettings = const LaunchSettings(),
     this.sync = SyncPreference.runnerDefault,
   });
@@ -30,6 +31,10 @@ class CellarEnvironment {
   final LockedDxvk? vkd3d;
   final LockedDxvk? nvapi;
   final String? managedRuntimeId;
+  final String? defaultRuntimeId;
+
+  /// A bound runner takes precedence over the stored launch preference.
+  String? get preferredRuntimeId => managedRuntimeId ?? defaultRuntimeId;
   final LaunchSettings launchSettings;
   final SyncPreference sync;
 
@@ -39,6 +44,7 @@ class CellarEnvironment {
         json['name'] as String,
         EnvironmentTemplate.values.byName(json['template'] as String),
         managedRuntimeId: json['managed_runtime_id'] as String?,
+        defaultRuntimeId: json['default_runtime_id'] as String?,
         launchSettings: LaunchSettings.fromJson(
           (json['launch_settings'] as Map<String, dynamic>?) ?? {},
         ),
