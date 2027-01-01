@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-3.0-only
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Command, Stdio},
+};
+
+fn exchange(root: &std::path::Path, requests: &[Value]) -> Vec<Value> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wine-cellar-core"))
+        .args(["--data-dir", root.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut input = child.stdin.take().unwrap();
+        for request in requests {
+            writeln!(input, "{request}").unwrap();
+        }
+    }
+    let responses = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .collect();
+    assert!(child.wait().unwrap().success());
+    responses
+}
+
+#[test]
+fn create_list_restart_and_validate() {
+    let dir = tempfile::tempdir().unwrap();
+    let response = exchange(
+        dir.path(),
+        &[
+            json!({"api_version":1,"id":1,"method":"hello"}),
+            json!({"api_version":1,"id":2,"method":"list_environments"}),
+            json!({"api_version":1,"id":3,"method":"create_environment","params":{"name":"测试 Wine","template":"application"}}),
+            json!({"api_version":1,"id":4,"method":"create_environment","params":{"name":"测试 Wine","template":"custom"}}),
+            json!({"api_version":1,"id":5,"method":"create_environment","params":{"name":" ","template":"gaming"}}),
+            json!({"api_version":2,"id":6,"method":"hello"}),
+            json!({"api_version":1,"id":7,"method":"bad_method"}),
+            json!({"api_version":1,"id":8,"method":"list_runtimes"}),
+        ],
+    );
+    assert_eq!(response[0]["result"]["platform"], "linux");
+    assert_eq!(response[1]["result"], json!([]));
+    assert_eq!(response[2]["result"]["name"], "测试 Wine");
+    assert_eq!(response[3]["error"]["code"], "duplicate_name");
+    assert_eq!(response[4]["error"]["code"], "invalid_name");
+    assert_eq!(response[5]["error"]["code"], "unsupported_api");
+    assert_eq!(response[6]["error"]["code"], "invalid_request");
+    assert!(response[7]["result"].is_array());
+    assert_eq!(
+        response
+            .iter()
+            .map(|x| x["id"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        (1..=8).collect::<Vec<_>>()
+    );
+    let restarted = exchange(
+        dir.path(),
+        &[json!({"api_version":1,"id":1,"method":"list_environments"})],
+    );
+    assert_eq!(
+        restarted[0]["result"],
+        json!([response[2]["result"].clone()])
+    );
+}
+
+#[test]
+fn unknown_schema_is_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("environments.json");
+    let original = r#"{"schema_version":999,"environments":[]}"#;
+    std::fs::write(&path, original).unwrap();
+    let response = exchange(
+        dir.path(),
+        &[
+            json!({"api_version":1,"id":1,"method":"create_environment","params":{"name":"Test","template":"custom"}}),
+        ],
+    );
+    assert_eq!(response[0]["error"]["code"], "unsupported_schema");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+}
+
+#[test]
+fn concurrent_creates_do_not_lose_records() {
+    let dir = tempfile::tempdir().unwrap();
+    std::thread::scope(|scope| {
+        for i in 0..12 {
+            let root = dir.path();
+            scope.spawn(move || {
+                let response = exchange(root, &[json!({"api_version":1,"id":1,"method":"create_environment","params":{"name":format!("Cellar {i}"),"template":"custom"}})]);
+                assert_eq!(response[0]["status"], "ok");
+            });
+        }
+    });
+    let response = exchange(
+        dir.path(),
+        &[json!({"api_version":1,"id":1,"method":"list_environments"})],
+    );
+    assert_eq!(response[0]["result"].as_array().unwrap().len(), 12);
+}
+
+#[test]
+fn linux_runtime_discovery_does_not_execute_candidates() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let executable = dir.path().join("wine");
+    // Deliberately not an executable format: only discover the path.
+    std::fs::write(&executable, b"not an executable binary").unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wine-cellar-core"))
+        .args(["--data-dir", dir.path().to_str().unwrap()])
+        .env("PATH", dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        r#"{{"api_version":1,"id":1,"method":"list_runtimes"}}"#
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        response["result"][0]["executable"],
+        executable.to_str().unwrap()
+    );
+}

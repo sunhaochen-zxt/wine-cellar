@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-3.0-only
+use crate::{contracts::StorageService, domain::*};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Serialize, Deserialize)]
+struct Catalog {
+    schema_version: u32,
+    environments: Vec<Environment>,
+}
+
+pub struct JsonStorage {
+    root: PathBuf,
+}
+
+impl JsonStorage {
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    // OS advisory lock serializes writers across separate manager processes.
+    fn lock_catalog(&self) -> Result<File> {
+        fs::create_dir_all(&self.root)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.root.join(".catalog.lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    fn path(&self) -> PathBuf {
+        self.root.join("environments.json")
+    }
+
+    fn load(&self) -> Result<Catalog> {
+        let content = match fs::read(self.path()) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Catalog {
+                    schema_version: SCHEMA_VERSION,
+                    environments: vec![],
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let catalog: Catalog = serde_json::from_slice(&content)?;
+        if catalog.schema_version != SCHEMA_VERSION {
+            return Err(CellarError::new(
+                "unsupported_schema",
+                "Environment catalog has an unsupported schema version",
+            ));
+        }
+        Ok(catalog)
+    }
+
+    fn save(&self, catalog: &Catalog) -> Result<()> {
+        fs::create_dir_all(&self.root)?;
+        let nonce = timestamp()?;
+        let tmp = self
+            .root
+            .join(format!(".environments-{}-{nonce}.tmp", std::process::id()));
+        let result = (|| -> Result<()> {
+            let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+            file.write_all(&serde_json::to_vec_pretty(catalog)?)?;
+            file.sync_all()?;
+            fs::rename(&tmp, self.path())?;
+            // Persist the rename on Linux; no externally supplied paths are used here.
+            #[cfg(unix)]
+            fs::File::open(&self.root)?.sync_all()?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
+    }
+}
+
+fn timestamp() -> Result<u128> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .map_err(|_| CellarError::new("clock_error", "System clock is before Unix epoch"))
+}
+
+pub fn validate_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+        return Err(CellarError::new(
+            "invalid_name",
+            "Enter a name of 1–80 characters without control characters",
+        ));
+    }
+    Ok(name)
+}
+
+impl StorageService for JsonStorage {
+    fn list(&self) -> Result<Vec<Environment>> {
+        let _guard = self.lock_catalog()?;
+        Ok(self.load()?.environments)
+    }
+
+    fn create(&self, name: &str, template: Template) -> Result<Environment> {
+        let name = validate_name(name)?;
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        if catalog
+            .environments
+            .iter()
+            .any(|e| e.name.eq_ignore_ascii_case(name))
+        {
+            return Err(CellarError::new(
+                "duplicate_name",
+                "An environment already has this name",
+            ));
+        }
+        let id = format!("env-{}-{}", std::process::id(), timestamp()?);
+        if catalog.environments.iter().any(|e| e.id == id) {
+            return Err(CellarError::new(
+                "id_conflict",
+                "Retry creating the environment",
+            ));
+        }
+        let environment = Environment {
+            id,
+            name: name.into(),
+            template,
+        };
+        catalog.environments.push(environment.clone());
+        self.save(&catalog)?;
+        Ok(environment)
+    }
+}
+
+pub fn default_root() -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        return Ok(path.join("wine-cellar"));
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join(Path::new(".local/share/wine-cellar")))
+        .ok_or_else(|| CellarError::new("storage_unavailable", "No absolute HOME or XDG_DATA_HOME"))
+}

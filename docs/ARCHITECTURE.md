@@ -1,6 +1,6 @@
 # Wine Cellar — architecture
 
-**Status:** agreed design direction; implementation and platform compatibility are not yet validated.
+**Status:** M0 Linux scaffold implemented. See [local protocol](PROTOCOL.md). The remaining architecture describes the intended design; actual Wine execution and other platform compatibility are not yet validated.
 
 ## 1. Principles
 
@@ -40,7 +40,7 @@ Logical modules (not necessarily separate processes or repositories):
 | platform_android / platform_linux | Host-specific implementations and adapters |
 | app | Flutter responsive screens and user interaction |
 
-The shared core owns configuration and tasks. The UI should not build arbitrary shell strings or write directly to prefixes. Use typed arguments, validated paths and structured errors. Decide the precise FFI/IPC transport in the first vertical slice; do not expose an unauthenticated network control service.
+The shared core owns configuration and tasks. The UI should not build arbitrary shell strings or write directly to prefixes. Use typed arguments, validated paths and structured errors. M0 uses versioned JSON-lines over private inherited stdin/stdout pipes to a local Rust process; Flutter depends on a typed client interface. This keeps FFI or mobile-native transports replaceable without exposing a network control service.
 
 ## 3. Platform service contracts
 
@@ -122,4 +122,4 @@ Use mock adapters for deterministic UI tests and the same contract tests on both
 
 ## 9. Deferred decisions
 
-Exact Flutter–Rust bridge, database implementation, component packaging details, Android runtime provider and compositor are choices to validate through small proofs of concept. The public contracts should survive these decisions. macOS and an external plugin SDK are future extensions, not MVP blockers.
+The Linux bridge uses private process pipes and versioned JSON metadata at M0; event streams, production storage, component packaging details, Android runtime provider and compositor remain choices to validate through small proofs of concept. The public contracts should survive these decisions. macOS and an external plugin SDK are future extensions, not MVP blockers.
