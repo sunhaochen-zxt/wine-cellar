@@ -9,6 +9,7 @@ apk=$(realpath "$1"); probe=$(realpath "$2"); work=$(mktemp -d); trap 'rm -rf "$
 "$bt/zipalign" -c -P 16 4 "$apk"
 "$bt/aapt2" dump badging "$apk" > "$work/badging"
 grep -E "package: name='org.winecellar.app'" "$work/badging"
+grep -E "minSdkVersion:'31'" "$work/badging"
 grep -E "targetSdkVersion:'36'" "$work/badging"
 grep -E "native-code: 'arm64-v8a'" "$work/badging"
 "$bt/aapt2" dump permissions "$apk"
@@ -23,6 +24,9 @@ with zipfile.ZipFile(sys.argv[1]) as z, zipfile.ZipFile(sys.argv[2]) as probe:
  assert not any(n.startswith('lib/') and not n.startswith(prefix) for n in names),'unexpected ABI'
  for name in ['assets/flutter_assets/AssetManifest.bin','assets/flutter_assets/assets/l10n/zh_CN.json','assets/box64/BOX64-LICENSE.txt','assets/box64/BOX64-SOURCE.txt','classes.dex']:
   assert name in names,name
- print('APK archive preflight PASS')
+ dex=z.read('classes.dex')
+ for marker in [b'Lorg/winecellar/app/NativeCore;',b'nativeOpenWithRuntime',b'nativeCall']:
+  assert marker in dex,marker
+ print('APK archive preflight PASS; JNI entry names retained')
 PY
 sha256sum "$apk"

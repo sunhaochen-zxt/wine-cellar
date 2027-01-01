@@ -10,7 +10,7 @@ selectable download/cache entries only; they are not yet executable through Cell
 ## Build locally
 
 Use Flutter 3.50.4 / Dart 3.14.4, JDK 21, Android SDK 36, Build Tools 36.0.0,
-NDK 28.2.13676358, Rust with `aarch64-linux-android`, and Gradle 9.5.0.
+NDK 28.2.13676358, CMake 3.22.1, Rust with `aarch64-linux-android`, and Gradle 9.5.0.
 Point `CELLAR_ANDROID_BOX64_APK` at a trusted source-built diagnostic APK and
 `CELLAR_ANDROID_BOX64_SHA256` at its exact SHA-256. The staging script verifies
 this digest and the two source patches; it accepts both current and legacy
@@ -57,3 +57,16 @@ host JVM/Rust/Flutter tests do not substitute for a real device run.
 
 No automatic snapshots or runner switching, no hosted CI. Do not use this
 alpha for work-critical applications or expect production game compatibility.
+
+## Alpha 1 local build result
+
+The complete Gradle release assembly succeeded with minSdk 31 and targetSdk 36;
+version `0.1.0-alpha.1`, code 1, arm64-v8a only. It is debug-signed for
+physical testing, with Android native extraction enabled. The APK SHA-256 was
+`775878e351b63647c3e1760116a424039700d3fd5826634212985759aaacfa1d`.
+Signature, alignment, packaged JNI names, AArch64 ELF headers, Flutter assets,
+and exact Box64 bytes passed local preflight. Rust: 30 tests passed. Flutter:
+48 tests passed, 2 desktop IPC tests skipped because the fixture binary was
+not configured. The three actual Android download artifacts passed the JVM
+cache/hash tests. No phone or emulator execution of the formal APK has yet
+been verified; the supplied PE32/PE64 tests are the next physical smoke gate.
