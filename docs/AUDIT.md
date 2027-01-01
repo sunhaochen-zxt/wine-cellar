@@ -40,6 +40,7 @@ background component update was introduced by these fixes.
   and keeping environment-variable names literal even in Chinese.
 - Rust fmt, all-target Clippy with warnings denied, Dart analyzer and
   native Linux release build passed.
+- Native Debian 13 QEMU/Xvfb rendered the 1280x900 Chinese Bottle list, details and launch settings using the bundled CJK fallback; the current CLI shared the same private library.
 - The bundled core passed isolated Ubuntu 24.04 and Debian 12
   hello/create/list/restart. Ubuntu GUI/engine loader closure remained
   complete; these are linkage and IPC checks rather than physical desktop

@@ -857,3 +857,12 @@ These are separate from historical release artifacts documented above.
 
 Isolated Ubuntu Noble loader closure and Debian Bookworm core IPC smoke
 again passed on the new bundled binary. No Actions workflow was dispatched.
+
+The audited native Linux release also opened a real Debian 13 QEMU/Xvfb
+window with its bundled core and successful CLI enumeration of the
+disposable Bottle library. At 1280x900 the Simplified Chinese list,
+individual Bottle page and launch settings dialog rendered successfully
+using the bundled CJK fallback; the previous test-only external CJK
+fonts were removed before this run. The screenshots are actual release
+window captures, not designs; see the two-language project README.
+No physical GPU was used.
