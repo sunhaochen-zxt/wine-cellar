@@ -88,7 +88,7 @@ public final class WineActivity extends Activity {
     private Result guest(String label,String binary,int timeout,String...args) throws Exception {
         List<String> command=new ArrayList<>();
         command.add(new File(getApplicationInfo().nativeLibraryDir,"libcellar_box64.so").getAbsolutePath());
-        command.add(runner.resolve("bin").resolve(binary).toString());Collections.addAll(command,args);
+        command.add(Path.of(binary).isAbsolute()?binary:runner.resolve("bin").resolve(binary).toString());Collections.addAll(command,args);
         ProcessBuilder pb=new ProcessBuilder(command);pb.directory(base.toFile());pb.redirectErrorStream(true);
         Map<String,String> env=pb.environment();env.remove("LD_PRELOAD");env.remove("LD_LIBRARY_PATH");env.remove("DISPLAY");env.remove("WAYLAND_DISPLAY");
         env.put("HOME",base.resolve("h").toString());env.put("TMPDIR",base.resolve("t").toString());
@@ -100,6 +100,7 @@ public final class WineActivity extends Activity {
         env.put("WINESERVER",runner.resolve("bin/wineserver").toString());
         env.put("WINEDLLOVERRIDES","mscoree,mshtml=");env.put("WINEESYNC","0");env.put("WINEFSYNC","0");
         env.put("WINEDEBUG","fixme-all,warn-all,err+all");
+        env.put("LC_ALL","C");
         append("\n== "+label+" ==\n");Process p=pb.start();p.getOutputStream().close();
         LimitedLog log=new LimitedLog();Thread drain=new Thread(()->{
             try(InputStream in=p.getInputStream()){byte[] b=new byte[4096];for(int n;(n=in.read(b))!=-1;)log.add(b,n);}catch(IOException ignored){}
@@ -124,6 +125,8 @@ public final class WineActivity extends Activity {
         Files.createDirectories(base.resolve("h"));Files.createDirectories(base.resolve("t"));Files.createDirectories(base.resolve("l"));
         asset("libgcc_s.so.1",base.resolve("l/libgcc_s.so.1"),false);
         asset("pe64.exe",base.resolve("pe64.exe"),false);asset("pe32.exe",base.resolve("pe32.exe"),false);
+        asset("guest_glibc_abi",base.resolve("guest_glibc_abi"),true);
+        report("glibc_abi",guest("Android glibc ABI",base.resolve("guest_glibc_abi").toString(),30),"CELLAR_GLIBC_ABI=PASS");
         // Explicitly verify actual ELF programs, then run the console-only Windows workload.
         boolean wine=report("wine_version",guest("Wine version","wine",30,"--version"),"wine-10.0");
         boolean server=report("wineserver_version",guest("Wineserver version","wineserver",30,"--version"),"Wine 10.0");

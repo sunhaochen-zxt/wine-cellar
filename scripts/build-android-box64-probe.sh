@@ -34,6 +34,10 @@ git -C "$upstream" worktree add --detach "$work/box64-src" "$expected"
 box="$work/box64-src"
 git -C "$box" apply --check "$src/patches/0001-android-keep-glibc-start-main.patch"
 git -C "$box" apply "$src/patches/0001-android-keep-glibc-start-main.patch"
+git -C "$box" apply --check "$src/patches/0002-android-glibc-basic-compat.patch"
+git -C "$box" apply "$src/patches/0002-android-glibc-basic-compat.patch"
+cc -Wall -Wextra -Werror -I "$box/src/include" "$src/host_ctype.c" -o "$work/host_ctype"
+"$work/host_ctype"
 export PATH="$java/bin:$PATH"
 build=${BOX64_BUILD_DIR:-"$work/box64-build"}
 [[ ! -f "$build/CMakeCache.txt" ]] || { echo "Choose a fresh build directory for the isolated source worktree" >&2; exit 1; }
@@ -53,6 +57,9 @@ cp "$build/box64" "$work/lib/arm64-v8a/libcellar_box64.so"
 "$bin/llvm-nm" -D --defined-only "$work/lib/arm64-v8a/libcellar_box64.so" > "$work/box64-symbols"
 grep -E ' T my___libc_init$' "$work/box64-symbols"
 grep -E ' T my___libc_start_main$' "$work/box64-symbols"
+for symbol in my___errno_location my___assert_fail my___assert_perror_fail my___ctype_b_loc my___ctype_tolower_loc my___ctype_toupper_loc; do
+    grep -E " T ${symbol}\$" "$work/box64-symbols"
+done
 # Linux x86-64 build host: create actual x86-64 guest binaries (not ARM64).
 cc -std=c17 -Wall -Wextra -Werror -O2 -fPIE -pie -march=x86-64 -pthread \
     "$src/guest.c" -o "$work/assets/guest_glibc"
@@ -62,9 +69,9 @@ CELLAR_TRANSLATOR_VALUE='x86 guest' "$work/assets/guest_glibc" 'with spaces' 'æµ
 # A Bionic x86-64 guest exercises the independent Android entry point.
 "$bin/x86_64-linux-android31-clang" -std=c17 -Wall -Wextra -Werror -O2 \
     -fPIE -pie -march=x86-64 -pthread "$src/guest.c" -o "$work/assets/guest_bionic"
-cp "$src/patches/0001-android-keep-glibc-start-main.patch" "$work/assets/"
+cp "$src/patches/"*.patch "$work/assets/"
 cp "$box/LICENSE" "$work/assets/BOX64-LICENSE.txt"
-printf 'Box64 v0.4.6, commit %s; local experimental guest glibc entry-point patch\nhttps://github.com/ptitSeb/box64/tree/%s\n' "$expected" "$expected" > "$work/assets/BOX64-SOURCE.txt"
+printf 'Box64 v0.4.6, commit %s; local experimental guest glibc entry-point and basic Bionic compatibility patches\nhttps://github.com/ptitSeb/box64/tree/%s\n' "$expected" "$expected" > "$work/assets/BOX64-SOURCE.txt"
 javac --release 17 -encoding UTF-8 -cp "$jar" -d "$work/classes" \
     "$src/org/winecellar/translatorprobe/TranslatorActivity.java"
 "$bt/d8" --release --min-api 31 --lib "$jar" --output "$work/dex" \

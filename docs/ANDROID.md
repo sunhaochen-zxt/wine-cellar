@@ -330,3 +330,45 @@ Direct JVM networking in the cloud is restricted; live in-app download
 and subsequent Wine execution still require the physical-device check.
 The rebuilt APK signature, ARM64 type, alignment and INTERNET-only
 permission were verified.
+
+### Wine Probe 2 physical-device result (2027-01-01)
+
+The user reported successful in-app HTTPS download, exact SHA-256
+verification, and private Wine archive import on ARM64 Android API 37.
+The patched `wineserver --version` returned Wine 10.0 and exit 0. This
+verifies the executable starts, not a running server connection.
+`wine --version` loaded the emulated x86-64 Unix ntdll and libgcc_s,
+then failed its ntdll PLT relocation for `__errno_location` and
+`__assert_fail`. The server also warned about missing
+`__ctype_b_loc` and `__ctype_tolower_loc`; wineboot was skipped.
+
+The next diagnostic adds a tightly scoped experimental Box64 patch for
+Android's Bionic host. It uses the host's actual thread-local errno,
+forwards the glibc assertion failure ABI to Bionic's non-returning
+assertion handler with the correct argument order, and adds immutable
+glibc-layout C-locale ctype/classification and case-conversion tables.
+It pins the diagnostic guest to LC_ALL=C; full glibc locale support is
+not implemented. The host test compares all 384 entries of all three
+tables with actual glibc and passes. A separate x86-64 ABI guest on the
+host tests ctype values, real failed open/errno, thread-local errno and
+assert symbol lookup; it passes, and the Android rerun will execute
+that guest before Wine. The Box64 wrapper generator passed, and
+static preflight of the four x86-64 ELF inputs (wine, wineserver,
+ntdll.so and libgcc_s) found no remaining unwrapped GLIBC imports
+absent from the API 31 NDK stubs. This is a name-level check, not
+proof of ABI equivalence or Wine functionality.
+
+The new package is `org.winecellar.wineprobe.v3` with version 3.
+The build can use a private local development keystore via
+`WINE_PROBE_KEYSTORE` to allow later in-place upgrades while that key
+is retained; the key must never be included in source or delivered
+archives. Previously delivered probe APKs used ephemeral independent
+keys, so the new package must be installed separately. Its runner
+data is cached inside the app for future runs.
+
+Build verification: both startup symbols and all six new ABI shim
+functions were present in the stripped ARM64 Bionic Box64 ELF dynamic
+symbol table. The new Wine diagnostic APK signed and aligned successfully,
+includes the new exact translator and glibc ABI guest, and requests
+only INTERNET. No hosted CI was used. Actual translated ABI and Wine
+execution remain pending on the physical device.

@@ -1,8 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.winecellar.wineprobe.v2" android:versionCode="2" android:versionName="0.2">
+    package="org.winecellar.wineprobe.v3" android:versionCode="3" android:versionName="0.3">
     <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="36"/>
     <uses-permission android:name="android.permission.INTERNET"/>
-    <application android:label="Wine Cellar Wine Probe 2" android:allowBackup="false" android:usesCleartextTraffic="false"
+    <application android:label="Wine Cellar Wine Probe 3" android:allowBackup="false" android:usesCleartextTraffic="false"
         android:extractNativeLibs="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name="org.winecellar.wineprobe.WineActivity" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN"/>

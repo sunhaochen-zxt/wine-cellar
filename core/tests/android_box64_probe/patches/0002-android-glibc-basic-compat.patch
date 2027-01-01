@@ -1,0 +1,170 @@
+diff --git a/src/include/android_glibc_ctype.h b/src/include/android_glibc_ctype.h
+new file mode 100644
+index 0000000..81e07b8
+--- /dev/null
++++ b/src/include/android_glibc_ctype.h
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: MIT
++#ifndef BOX64_ANDROID_GLIBC_CTYPE_H
++#define BOX64_ANDROID_GLIBC_CTYPE_H
++#include <stdint.h>
++
++/* glibc x86-64 C-locale tables are indexed from -128 through 255.
++ * The classification bits are stored in network byte order. */
++static inline uint16_t guest_ctype_bit(unsigned n)
++{
++    return (uint16_t)(1u << (n < 8 ? n + 8 : n - 8));
++}
++static inline void init_guest_ctype_c(uint16_t classes[384], int32_t lower[384], int32_t upper[384])
++{
++    for(int i = -128; i <= 255; ++i) {
++        unsigned at = (unsigned)(i + 128);
++        int c = i == -1 ? -1 : (unsigned char)i;
++        lower[at] = c;
++        upper[at] = c;
++        classes[at] = 0;
++        if(i < 0 || i > 127) continue;
++        int up = i >= 'A' && i <= 'Z';
++        int low = i >= 'a' && i <= 'z';
++        int digit = i >= '0' && i <= '9';
++        int alpha = up || low;
++        int alnum = alpha || digit;
++        int xdigit = digit || (i >= 'A' && i <= 'F') || (i >= 'a' && i <= 'f');
++        int space = i == ' ' || (i >= '\t' && i <= '\r');
++        int print = i >= 32 && i <= 126;
++        int graph = i >= 33 && i <= 126;
++        int blank = i == ' ' || i == '\t';
++        int cntrl = i < 32 || i == 127;
++        int punct = graph && !alnum;
++        int flags[12] = {up, low, alpha, digit, xdigit, space, print, graph, blank, cntrl, punct, alnum};
++        for(unsigned n = 0; n < 12; ++n) if(flags[n]) classes[at] |= guest_ctype_bit(n);
++        if(up) lower[at] = i + ('a' - 'A');
++        if(low) upper[at] = i - ('a' - 'A');
++    }
++}
++#endif
+diff --git a/src/wrapped/wrappedlibc.c b/src/wrapped/wrappedlibc.c
+index 9729be3..2e28685 100644
+--- a/src/wrapped/wrappedlibc.c
++++ b/src/wrapped/wrappedlibc.c
+@@ -4146,8 +4146,61 @@ void InitCpuModel()
+ #endif
+ 
+ #ifdef ANDROID
++#include <assert.h>
++#include <pthread.h>
++#include "android_glibc_ctype.h"
++
++EXPORT int* my___errno_location(x64emu_t* emu)
++{
++    (void)emu;
++    return &errno;
++}
++
++EXPORT void my___assert_fail(x64emu_t* emu, const char* expression, const char* file, unsigned line, const char* function)
++{
++    (void)emu;
++    __assert2(file, (int)line, function ? function : "", expression);
++}
++
++EXPORT void my___assert_perror_fail(x64emu_t* emu, int errnum, const char* file, unsigned line, const char* function)
++{
++    (void)emu;
++    __assert2(file, (int)line, function ? function : "", strerror(errnum));
++}
++
++/* Use an immutable glibc-layout C-locale table for the Android diagnostic.
++ * This doesn't implement arbitrary glibc locale data on Bionic. */
++static uint16_t guest_ctype_classes[384];
++static int32_t guest_ctype_lower[384], guest_ctype_upper[384];
++static pthread_once_t guest_ctype_once = PTHREAD_ONCE_INIT;
++EXPORT const unsigned short int *my___ctype_b = guest_ctype_classes + 128;
++EXPORT const int32_t *my___ctype_tolower = guest_ctype_lower + 128;
++EXPORT const int32_t *my___ctype_toupper = guest_ctype_upper + 128;
++static void init_guest_ctype_tables(void)
++{
++    init_guest_ctype_c(guest_ctype_classes, guest_ctype_lower, guest_ctype_upper);
++}
+ void ctSetup()
+ {
++    pthread_once(&guest_ctype_once, init_guest_ctype_tables);
++}
++EXPORT const unsigned short int **my___ctype_b_loc(x64emu_t* emu)
++{
++    (void)emu;
++    ctSetup();
++    return &my___ctype_b;
++}
++EXPORT const int32_t **my___ctype_tolower_loc(x64emu_t* emu)
++{
++    (void)emu;
++    ctSetup();
++    return &my___ctype_tolower;
++}
++EXPORT const int32_t **my___ctype_toupper_loc(x64emu_t* emu)
++{
++    (void)emu;
++    ctSetup();
++    return &my___ctype_toupper;
+ }
+ #else
+ EXPORT const unsigned short int *my___ctype_b;
+diff --git a/src/wrapped/wrappedlibc_private.h b/src/wrapped/wrappedlibc_private.h
+index 99a4fdc..c8aaf49 100644
+--- a/src/wrapped/wrappedlibc_private.h
++++ b/src/wrapped/wrappedlibc_private.h
+@@ -54,8 +54,13 @@ GOM(__asprintf, iFEppV)
+ GOWM(asprintf, iFEppV)
+ GOM(__asprintf_chk, iFEpipV)
+ GO(__assert, vFppi)
++#ifdef ANDROID
++GOM(__assert_fail, vFEppup)
++GOM(__assert_perror_fail, vFEipup)
++#else
+ GO(__assert_fail, vFppup)
+ GO(__assert_perror_fail, vFipup)
++#endif
+ GOM(atexit, iFEp)
+ GOM(at_quick_exit, iFEp)
+ GO(atof, dFp)
+@@ -213,18 +218,20 @@ DATA(_ctype_, 8)
+ //DATA(__ctype32_b, 
+ //DATA(__ctype32_tolower, 
+ //DATA(__ctype32_toupper, 
+-#ifdef STATICBUILD
+-//DATA(__ctype_b, 8)
++DATAM(__ctype_b, 8)
++DATAM(__ctype_tolower, 8)
++DATAM(__ctype_toupper, 8)
++#ifdef ANDROID
++GOM(__ctype_b_loc, pFEv)
++GOM(__ctype_tolower_loc, pFEv)
++GOM(__ctype_toupper_loc, pFEv)
+ #else
+-DATA(__ctype_b, 8)
+-#endif
+ GO(__ctype_b_loc, pFv)
+-GO(__ctype_get_mb_cur_max, LFv)
+-//GO(__ctype_init, 
+-DATAM(__ctype_tolower, 8)
+ GO(__ctype_tolower_loc, pFv)
+-DATAM(__ctype_toupper, 8)
+ GO(__ctype_toupper_loc, pFv)
++#endif
++GO(__ctype_get_mb_cur_max, LFv)
++//GO(__ctype_init,
+ //DATAB(__curbrk, 
+ GO(cuserid, pFp)
+ GOM(__cxa_atexit, iFEppp)
+@@ -337,7 +344,11 @@ GO(erand48, dFp)
+ GOW(erand48_r, iFppp)
+ GOM(err, vFEipV)
+ //DATAB(errno, 
++#ifdef ANDROID
++GOM(__errno_location, pFEv)
++#else
+ GO(__errno_location, pFv)
++#endif
+ GOWM(error, vFEiipV)
+ GOWM(error_at_line, vFEiipupV)
+ //DATAB(error_message_count, 4)

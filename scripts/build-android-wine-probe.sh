@@ -7,7 +7,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 src="$root/core/tests/android_wine_probe"
 box=$(realpath "$1"); wine=$(realpath "$2"); xz=$(realpath "$3"); xzlicense=$(realpath "$4"); gcc=$(realpath "$5"); gcccopyright=$(realpath "$6"); out=$(realpath -m "$7")
 [[ ! -e "$out" ]] || { echo "Refusing to overwrite output" >&2;exit 1; }
-echo "a87dfced6af00d8e1d9f8bdc1cc9963329a3eb276c88bb5cf616819372d9b461  $box" | sha256sum -c
+echo "${BOX64_PROBE_SHA256:?Set tested or locally built compatibility CPU probe APK SHA-256}  $box" | sha256sum -c
 echo "95c63c1a55b22dd6453890a419cc1a640f790bbf7d8ae82db1e30aefefb08888  $xz" | sha256sum -c
 echo "30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af  $gcc" | sha256sum -c
 (cd "$wine";sha256sum -c SHA256SUMS)
@@ -20,8 +20,15 @@ unzip -p "$box" lib/arm64-v8a/libcellar_box64.so > "$work/lib/arm64-v8a/libcella
 unzip -p "$box" assets/BOX64-LICENSE.txt > "$work/assets/BOX64-LICENSE.txt"
 unzip -p "$box" assets/BOX64-SOURCE.txt > "$work/assets/BOX64-SOURCE.txt"
 unzip -p "$box" assets/0001-android-keep-glibc-start-main.patch > "$work/assets/BOX64-PATCH.diff"
+unzip -p "$box" assets/0002-android-glibc-basic-compat.patch > "$work/assets/BOX64-GLIBC-PATCH.diff"
+cmp "$work/assets/BOX64-PATCH.diff" "$root/core/tests/android_box64_probe/patches/0001-android-keep-glibc-start-main.patch"
+cmp "$work/assets/BOX64-GLIBC-PATCH.diff" "$root/core/tests/android_box64_probe/patches/0002-android-glibc-basic-compat.patch"
 "$bin/llvm-nm" --defined-only -D "$work/lib/arm64-v8a/libcellar_box64.so" > "$work/symbols"
-grep -E ' T my___libc_(init|start_main)$' "$work/symbols"
+for symbol in my___libc_init my___libc_start_main my___errno_location my___assert_fail my___assert_perror_fail my___ctype_b_loc my___ctype_tolower_loc my___ctype_toupper_loc; do
+    grep -E " T ${symbol}\$" "$work/symbols"
+done
+cc -O2 -Wall -Wextra -Werror -pthread "$src/guest_glibc_abi.c" -o "$work/assets/guest_glibc_abi"
+LC_ALL=C "$work/assets/guest_glibc_abi"
 cp "$wine"/{wineserver,ntdll.so,WINE-COPYING.LIB,WINE-SOURCE.txt,SHA256SUMS} "$work/assets/"
 cp "$src/patches/wine-prefix-socket.patch" "$work/assets/"
 cp "$gcc" "$work/assets/libgcc_s.so.1";cp "$gcccopyright" "$work/assets/GCC-COPYRIGHT.txt"
@@ -56,8 +63,14 @@ with zipfile.ZipFile(p/'unsigned.apk','a',compression=zipfile.ZIP_DEFLATED,compr
     z.write(p/'lib/arm64-v8a/libcellar_box64.so','lib/arm64-v8a/libcellar_box64.so')
 PY
 "$bt/zipalign" -P 16 -f 4 "$work/unsigned.apk" "$work/aligned.apk"
-keytool -genkeypair -keystore "$work/probe.jks" -storepass android -keypass android -alias probe -dname "CN=Wine Cellar Wine Development Probe" -keyalg RSA -keysize 2048 -validity 3650 -noprompt
-"$bt/apksigner" sign --ks "$work/probe.jks" --ks-pass pass:android --key-pass pass:android --out "$out" "$work/aligned.apk"
+# An optional private local development key supports in-place probe updates.
+# Never publish or include it in the delivered ZIP.
+key=${WINE_PROBE_KEYSTORE:-"$work/probe.jks"}
+if [[ ! -f "$key" ]]; then
+    mkdir -p "$(dirname "$key")"
+    (umask 077;keytool -genkeypair -keystore "$key" -storepass android -keypass android -alias probe -dname "CN=Wine Cellar Wine Development Probe" -keyalg RSA -keysize 2048 -validity 3650 -noprompt)
+fi
+"$bt/apksigner" sign --ks "$key" --ks-pass pass:android --key-pass pass:android --out "$out" "$work/aligned.apk"
 "$bt/apksigner" verify --verbose "$out"
 "$bt/zipalign" -c -P 16 4 "$out"
 "$bt/aapt2" dump badging "$out" | head -16
