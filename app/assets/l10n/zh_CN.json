@@ -482,5 +482,7 @@
   "{0} · {1}/{2}/{3}\n{4} allocated · {5} logical": "{0} · {1}/{2}/{3}\n已分配 {4} · 逻辑大小 {5}",
   "✓ Disabled": "✓ 已禁用",
   "✓ Wine D3D12 builtin": "✓ Wine 内置 D3D12",
-  "✓ Wine builtin": "✓ Wine 内置"
+  "✓ Wine builtin": "✓ Wine 内置",
+  "Android development preview": "Android 开发预览",
+  "Bottle metadata is available. Wine execution, graphics components and runtime sessions are not implemented yet.": "目前可管理 Bottle 的配置，尚未实现 Wine 运行、图形组件与运行会话。"
 }

@@ -484,11 +484,7 @@ impl Core {
             Action::Hello => {
                 let (platform, architecture) = self.services.host.platform();
                 let mut capabilities = vec![
-                    Capability::new(
-                        Feature::RuntimeDiscovery,
-                        true,
-                        "Discover host Wine and verified installed runner versions (not yet launched)",
-                    ),
+                    self.services.runtime.discovery_capability(),
                     self.services.storage.prefix_capability(),
                     self.services.process.diagnostics_capability(),
                     Capability::new(

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -10,6 +11,7 @@ import 'bottle_widgets.dart';
 import 'component_storage_dialog.dart';
 import 'component_updates_dialog.dart';
 import 'core/client.dart';
+import 'core/android_client.dart';
 import 'core/desktop_client.dart';
 import 'core/models.dart';
 import 'launch_settings_dialog.dart';
@@ -55,13 +57,29 @@ Future<void> main(List<String> args) async {
       }
     }
   }
-  final languageStore = UiLanguageStore.standard();
+  final CellarClient client;
+  UiLanguageStore languageStore;
+  if (Platform.isAndroid) {
+    final android = AndroidCellarClient();
+    client = android;
+    try {
+      final directory = await android.configDirectory();
+      languageStore = UiLanguageStore(
+        directory == null ? null : File('$directory/ui-language'),
+      );
+    } catch (_) {
+      languageStore = const UiLanguageStore(null);
+    }
+  } else {
+    client = StdioCellarClient(dataDirectory: dataDirectory);
+    languageStore = UiLanguageStore.standard();
+  }
   final language = await languageStore.read();
   runApp(
     CellarApp(
       languageStore: languageStore,
       initialLanguage: language,
-      client: StdioCellarClient(dataDirectory: dataDirectory),
+      client: client,
       openedFile: openedFile,
     ),
   );
@@ -1469,6 +1487,13 @@ class _CellarHomeState extends State<CellarHome> {
           ),
           padding: EdgeInsets.fromLTRB(padding, 22, padding, 24),
           children: [
+            if (_androidMetadataOnly)
+              _Notice(
+                context.tr("Android development preview"),
+                context.tr(
+                  "Bottle metadata is available. Wine execution, graphics components and runtime sessions are not implemented yet.",
+                ),
+              ),
             if (bottle != null) ...[
               if (_loading) const LinearProgressIndicator(),
               _bottleDetail(bottle),
@@ -1489,14 +1514,15 @@ class _CellarHomeState extends State<CellarHome> {
               ),
               const SizedBox(height: 18),
               if (_loading) const LinearProgressIndicator(),
-              ...switch (_selected) {
-                0 => _applicationPanel(),
-                1 => _environmentPanel(),
-                2 => _componentPanel(),
-                3 => _sessionPanel(),
-                4 => _hostPanel(),
-                _ => <Widget>[],
-              },
+              if (!_androidMetadataOnly || _selected == 1 || _selected == 4)
+                ...switch (_selected) {
+                  0 => _applicationPanel(),
+                  1 => _environmentPanel(),
+                  2 => _componentPanel(),
+                  3 => _sessionPanel(),
+                  4 => _hostPanel(),
+                  _ => <Widget>[],
+                },
             ],
           ],
         );
@@ -1696,6 +1722,9 @@ class _CellarHomeState extends State<CellarHome> {
       ),
   ];
 
+  bool get _androidMetadataOnly =>
+      _host?.platform == 'android' && !_supports('runtime_discovery');
+
   bool _supports(String feature) =>
       _host?.capabilities.any((c) => c.feature == feature && c.available) ==
       true;
@@ -1739,7 +1768,7 @@ class _CellarHomeState extends State<CellarHome> {
           bottle.nvapi?.key.version ?? context.tr('disabled'),
         ]),
         Icons.tune,
-        _loading ? null : () => _selectGraphics(bottle),
+        _loading || _androidMetadataOnly ? null : () => _selectGraphics(bottle),
       ),
       BottleAction(
         context.tr("DirectX 12"),
@@ -1747,7 +1776,7 @@ class _CellarHomeState extends State<CellarHome> {
           bottle.vkd3d?.key.version ?? context.tr('builtin'),
         ]),
         Icons.sports_esports_outlined,
-        _loading ? null : () => _selectD3d12(bottle),
+        _loading || _androidMetadataOnly ? null : () => _selectD3d12(bottle),
       ),
       BottleAction(
         context.tr("Prefix drives and fonts"),

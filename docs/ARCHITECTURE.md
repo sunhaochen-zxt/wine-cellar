@@ -2,6 +2,8 @@
 
 **Status:** Linux x86-64 development preview. Implemented: Bottle management pages with English/Simplified Chinese localization; concurrent per-prefix Wine launch supervision; private daemon/reconnect and bounded persistent history with explicit idle recovery; environment and shortcut edits; typed native Wine tools; generic glibc WoW64/multilib runner profiles and local-only archives; transactional DXVK, VKD3D-Proton and DXVK-NVAPI selection; optional game-tool wrappers; stopped-prefix snapshots, portable backup/import, explicit deletion and reference-aware component removal; direct runner switch and optional isolated migration. See [protocol](PROTOCOL.md), [validation](DEVELOPMENT.md) and [Linux compatibility](LINUX_COMPATIBILITY.md). Linux is the first supported platform; Android native runtime/display/input/audio and macOS remain planned. Native NVIDIA GPU functionality and broad Windows application compatibility remain unverified.
 
+Android branch: see [Android development foundation and runtime gates](ANDROID.md). This is metadata management only; no Windows execution is claimed.
+
 ## 1. Principles
 
 Wine Cellar is a general-purpose manager for Windows application environments, not just a game launcher. Initial targets are Android (ARM64) and desktop Linux (x86-64/ARM64); keep the design open to macOS without claiming untested support.

@@ -63,3 +63,8 @@ mod desktop_linux;
 pub mod prefix_config;
 #[cfg(target_os = "linux")]
 mod prefix_config_linux;
+
+#[cfg(any(target_os = "android", feature = "android-jni-smoke"))]
+mod android_jni;
+#[cfg(any(target_os = "android", test, feature = "android-jni-smoke"))]
+mod platform_android;

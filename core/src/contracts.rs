@@ -44,6 +44,13 @@ pub trait RuntimeService: Send + Sync {
             "Isolated runtime migration is unsupported",
         ))
     }
+    fn discovery_capability(&self) -> Capability {
+        Capability::new(
+            Feature::RuntimeDiscovery,
+            true,
+            "Discover host Wine and verified installed runner versions (not yet launched)",
+        )
+    }
     fn discover(&self) -> Result<Vec<Runtime>>;
     fn game_tool_capabilities(&self) -> Vec<Capability> {
         vec![

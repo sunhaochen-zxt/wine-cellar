@@ -1,0 +1,72 @@
+plugins {
+    id("com.android.application")
+    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    id("dev.flutter.flutter-gradle-plugin")
+}
+
+android {
+    namespace = "org.winecellar.app"
+    compileSdk = 36
+    ndkVersion = "28.2.13676358"
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    defaultConfig {
+        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
+        applicationId = "org.winecellar.app"
+        // You can update the following values to match your application needs.
+        // For more information, see: https://flutter.dev/to/review-gradle-config.
+        minSdk = 28
+        targetSdk = 36
+        ndk { abiFilters += "arm64-v8a" }
+        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
+        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
+        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
+        // flag during build.
+        versionCode = flutter.versionCode
+        versionName = flutter.versionName
+    }
+
+    buildTypes {
+        release {
+            // TODO: Add your own signing config for the release build.
+            // Signing with the debug keys for now, so `flutter run --release` works.
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+flutter {
+    source = "../.."
+}
+
+// Build the native core from this checkout, never reuse an untracked binary.
+val repository = rootProject.projectDir.resolve("../..").canonicalFile
+val nativeOutput = layout.buildDirectory.dir("generated/cellarJniLibs")
+val localProperties = java.util.Properties().apply {
+    rootProject.file("local.properties").inputStream().use { load(it) }
+}
+val sdkDirectory = file(requireNotNull(localProperties.getProperty("sdk.dir")) {
+    "Android SDK path is missing"
+})
+val buildCellarCore by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Compile Rust core for Android ARM64"
+    inputs.files(fileTree(repository.resolve("core/src")), repository.resolve("core/Cargo.toml"),
+        repository.resolve("core/Cargo.lock"), repository.resolve("scripts/build-android-core.sh"))
+    outputs.dir(nativeOutput)
+    commandLine("bash", repository.resolve("scripts/build-android-core.sh").absolutePath,
+        nativeOutput.get().asFile.absolutePath,
+        sdkDirectory.resolve("ndk/28.2.13676358").absolutePath)
+}
+android.sourceSets.getByName("main").jniLibs.srcDir(nativeOutput)
+tasks.named("preBuild").configure { dependsOn(buildCellarCore) }

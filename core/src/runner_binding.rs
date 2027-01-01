@@ -51,6 +51,7 @@ pub fn pending_update(parent: &Path) -> Result<bool> {
 }
 /// Explicit lightweight switch: only change the runner binding, never copy
 /// or migrate registry data here. The next launch performs Wine's update.
+#[cfg(target_os = "linux")]
 pub(crate) fn switch_direct(parent: &Path, current: &str, target: &str) -> Result<()> {
     if !valid(target) || read(parent)?.as_deref() != Some(current) {
         return Err(CellarError::new(
@@ -70,6 +71,7 @@ pub(crate) fn switch_direct(parent: &Path, current: &str, target: &str) -> Resul
         },
     )
 }
+#[cfg(target_os = "linux")]
 pub(crate) fn mark_updated(parent: &Path) -> Result<()> {
     if let Some(mut b) = binding(parent)?
         && b.pending_update
@@ -123,6 +125,7 @@ pub fn bind(prefix: &Path, requested: &str) -> Result<()> {
 
 /// Replace a binding only in an isolated verified migration staging tree.
 /// The caller still holds the live prefix lock and has not published the copy.
+#[cfg(target_os = "linux")]
 pub(crate) fn rebind_staged(parent: &Path, expected: &str, target: &str) -> Result<()> {
     if !valid(target) || read(parent)?.as_deref() != Some(expected) || target == expected {
         return Err(CellarError::new(
