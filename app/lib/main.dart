@@ -258,18 +258,6 @@ class _CellarHomeState extends State<CellarHome> {
     }
   }
 
-  Future<void> _installAndroidRunner() async {
-    final client = widget.client;
-    if (client is! AndroidCellarClient) return;
-    setState(() { _loading = true; _error = null; });
-    try {
-      await client.installBionicRunner();
-      if (mounted) await _refresh();
-    } catch (error) {
-      if (mounted) setState(() { _error = error.toString(); _loading = false; });
-    }
-  }
-
   Future<void> _refreshComponents() async {
     if (_componentPolling) return;
     _componentPolling = true;
@@ -1509,12 +1497,6 @@ class _CellarHomeState extends State<CellarHome> {
                   "Bottle metadata is available. Wine execution, graphics components and runtime sessions are not implemented yet.",
                 ),
               ),
-            if (_host?.platform == 'android' && widget.client is AndroidCellarClient && _runtimes.isEmpty && _supports('runtime_discovery'))
-              FilledButton.icon(
-                onPressed: _loading ? null : _installAndroidRunner,
-                icon: const Icon(Icons.download),
-                label: Text(context.tr('Install Android Bionic Proton runner')),
-              ),
             if (_host?.platform == 'android' && _supports('runtime_discovery'))
               _Notice(context.tr('Android development preview'), context.tr('Console sessions only. Graphical Windows applications, graphics and audio are not supported yet.')),
             if (bottle != null) ...[
@@ -1537,7 +1519,7 @@ class _CellarHomeState extends State<CellarHome> {
               ),
               const SizedBox(height: 18),
               if (_loading) const LinearProgressIndicator(),
-              if (!_androidMetadataOnly || _selected == 1 || _selected == 4)
+              if (!_androidMetadataOnly || _selected == 1 || _selected == 2 || _selected == 4)
                 ...switch (_selected) {
                   0 => _applicationPanel(),
                   1 => _environmentPanel(),
@@ -2002,7 +1984,10 @@ class _CellarHomeState extends State<CellarHome> {
   }
 
   List<Widget> _androidComponents() => [
-    _Notice(context.tr('Android development preview'), context.tr('Console sessions only. Graphical Windows applications, graphics and audio are not supported yet.')),
+    if (widget.client is AndroidCellarClient)
+      _AndroidRunnerCatalog(client: widget.client as AndroidCellarClient,
+        installedIds: _runtimes.map((r) => r.id).toSet(),
+        onChanged: _refreshComponents),
     for (final runner in _runtimes)
       Card(child: ListTile(
         leading: const Icon(Icons.check_circle_outline),
@@ -3735,4 +3720,79 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
       ],
     );
   }
+}
+
+
+class _AndroidRunnerCatalog extends StatefulWidget {
+  const _AndroidRunnerCatalog({required this.client, required this.installedIds,
+    required this.onChanged});
+  final AndroidCellarClient client;
+  final Set<String> installedIds;
+  final Future<void> Function() onChanged;
+
+  @override
+  State<_AndroidRunnerCatalog> createState() => _AndroidRunnerCatalogState();
+}
+
+class _AndroidRunnerCatalogState extends State<_AndroidRunnerCatalog> {
+  List<AndroidRunnerDownload>? _entries;
+  String? _active, _failure;
+  bool _reading = false;
+
+  @override
+  void initState() { super.initState(); unawaited(_load()); }
+
+  Future<void> _load() async {
+    if (_reading) return;
+    setState(() { _reading = true; _failure = null; });
+    try {
+      final rows = await widget.client.runnerCatalog();
+      if (mounted) setState(() => _entries = rows);
+    } catch (e) {
+      if (mounted) setState(() => _failure = e.toString());
+    } finally {
+      if (mounted) setState(() => _reading = false);
+    }
+  }
+
+  Future<void> _download(AndroidRunnerDownload entry) async {
+    if (_active != null) return;
+    setState(() { _active = entry.id; _failure = null; });
+    try {
+      await widget.client.downloadRunner(entry);
+      await widget.onChanged();
+      if (mounted) await _load();
+    } catch (e) {
+      if (mounted) setState(() => _failure = e.toString());
+    } finally {
+      if (mounted) setState(() => _active = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      _Notice(context.tr('Android runner downloads'), context.tr(
+        'Choose any runner. Downloaded ARM64EC packages are cached and cannot launch until their native runtime and display providers are ready.')),
+      if (_reading || _active != null) const LinearProgressIndicator(),
+      if (_failure != null) Text(_failure!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+      if (_failure != null && !_reading && _active == null)
+        TextButton(onPressed: _load, child: Text(context.tr('Retry'))),
+      for (final row in _entries ?? const <AndroidRunnerDownload>[])
+        Card(child: ListTile(
+          key: ValueKey('android-runner-${row.id}'),
+          title: Text(row.name),
+          subtitle: Text('${row.abi} · ${row.display} · ${(row.size / 1000000).round()} MB\n'
+            '${context.tr(widget.installedIds.contains(row.runtimeId) ? 'Installed Android runtime' : row.downloaded ? 'Verified download cached' : 'Available to download')}\n'
+            '${row.canInstall ? context.tr('Console runtime') : context.tr('Runtime integration pending')}'),
+          trailing: FilledButton.tonal(
+            onPressed: _active != null || _reading || widget.installedIds.contains(row.runtimeId) || (row.downloaded && !row.canInstall)
+              ? null : () => _download(row),
+            child: Text(context.tr(_active == row.id ? 'Downloading' : row.canInstall ? 'Install' : 'Download')),
+          ),
+          isThreeLine: true,
+        )),
+    ],
+  );
 }

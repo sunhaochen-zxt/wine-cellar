@@ -90,10 +90,43 @@ void main() {
       );
     },
   );
+  test('Android runner catalog downloads independently of install readiness', () async {
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method == 'androidRunnerCatalog') return [
+        {'id': 'x86', 'name': 'GameNative', 'abi': 'x86-64', 'display': 'X11',
+          'size': 1, 'downloaded': false, 'canInstall': true, 'runtimeId': 'managed-x86'},
+        {'id': 'arm', 'name': 'DroidDeck', 'abi': 'ARM64EC', 'display': 'Wayland',
+          'size': 2, 'downloaded': false, 'canInstall': false, 'runtimeId': null},
+        {'id': 'hangover', 'name': 'Hangover', 'abi': 'AArch64', 'display': 'Wayland',
+          'size': 3, 'downloaded': true, 'canInstall': false, 'runtimeId': null},
+      ];
+      if (call.method == 'downloadAndroidRunner') return '/private/${call.arguments}';
+      final req = jsonDecode(call.arguments as String) as Map;
+      expect(req['method'], 'install_runtime_archive');
+      expect(req['params']['archive_path'], '/private/x86');
+      return jsonEncode({'api_version': 1, 'id': req['id'], 'status': 'ok', 'result': {}});
+    });
+    final client = AndroidCellarClient(channel: channel);
+    final rows = await client.runnerCatalog();
+    expect(rows.map((e) => e.id), ['x86', 'arm', 'hangover']);
+    expect(rows.last.downloaded, true);
+    await client.downloadRunner(rows[1]);
+    await client.downloadRunner(rows.last);
+    expect(calls.map((e) => e.method), ['androidRunnerCatalog', 'downloadAndroidRunner', 'downloadAndroidRunner']);
+    await client.downloadRunner(rows.first);
+    expect(calls.last.method, 'call');
+  });
+
   testWidgets(
     'Android preview uses shared Bottle UI and hides unsupported component operations',
     (tester) async {
       messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'androidRunnerCatalog') return [
+          {'id': 'arm', 'name': 'DroidDeck', 'abi': 'ARM64EC', 'display': 'Wayland', 'size': 101697470, 'downloaded': false, 'canInstall': false, 'runtimeId': null},
+          {'id': 'hangover', 'name': 'Hangover', 'abi': 'AArch64', 'display': 'Wayland', 'size': 339589120, 'downloaded': true, 'canInstall': false, 'runtimeId': null},
+        ];
         final req = jsonDecode(call.arguments as String) as Map;
         final dynamic result;
         switch (req['method']) {
@@ -144,6 +177,9 @@ void main() {
         2,
       );
       expect(find.text('Import manifest'), findsNothing);
+      expect(find.text('DroidDeck'), findsOneWidget);
+      expect(find.text('Hangover'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Download'), findsNWidgets(2));
     },
   );
 }

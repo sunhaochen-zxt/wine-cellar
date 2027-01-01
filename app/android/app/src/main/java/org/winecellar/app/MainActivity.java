@@ -79,14 +79,22 @@ public final class MainActivity extends FlutterActivity {
                     try { startActivityForResult(picker,PICK_EXE); }
                     catch(Exception e){pendingExe=null;result.error("file_picker",e.getMessage(),null);}
                     break;
-                case "downloadBionicRunner":
-                    if (!new File(nativeDir,"libcellar_box64.so").isFile()) {
-                        result.error("android_translator_unavailable","Box64 is not packaged",null);
-                        break;
-                    }
+                case "androidRunnerCatalog":
                     downloads.execute(() -> {
                         try {
-                            String path=PinnedRuntimeDownload.download(root.toPath()).toString();
+                            var entries=PinnedRuntimeDownload.catalog(root.toPath(),new File(nativeDir,"libcellar_box64.so").isFile());
+                            new Handler(Looper.getMainLooper()).post(()->result.success(entries));
+                        } catch(Exception e) {
+                            new Handler(Looper.getMainLooper()).post(()->result.error("runner_catalog",e.getMessage(),null));
+                        }
+                    });
+                    break;
+                case "downloadAndroidRunner":
+                    if (!(call.arguments instanceof String)) {result.error("invalid_request","Expected a catalog runner ID",null);break;}
+                    final String runnerId=(String)call.arguments;
+                    downloads.execute(() -> {
+                        try {
+                            String path=PinnedRuntimeDownload.download(root.toPath(),runnerId).toString();
                             new Handler(Looper.getMainLooper()).post(()->result.success(path));
                         } catch(Exception e) {
                             new Handler(Looper.getMainLooper()).post(()->result.error("runner_download",e.getMessage(),null));

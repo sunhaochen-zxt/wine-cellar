@@ -109,10 +109,7 @@ For a Wayland-native path, [WinNative's display notes](https://github.com/WinNat
 describe using a matched ARM64EC Wine Wayland Unix/PE driver together
 with a Wayland-capable Vulkan driver and FEX. They also explain why
 copying a Unix driver from a different Proton fails ABI compatibility
-and why an x86-64 Winewayland build alone is insufficient. Bannerlator's
-Wayland layers are a candidate; the current publisher APIs did not
-return usable release metadata in this check, so no unverified archive
-is pinned or installed. The source-level presence of a driver is not
+and why an x86-64 Winewayland build alone is insufficient. Bannerlator’s Wayland layers are available as pinned official archives (see catalog below). The source-level presence of a driver is not
 a successful launch.
 
 We inspected the GPL-3.0 [Piperella Wayland compositor](https://github.com/Piperella/Piperella-Wayland-Compositor)
@@ -123,8 +120,7 @@ prebuilts and protocol glue exist; its current build requires NDK r29.
 The engine currently has a process-global native handle and one socket,
 so multiple independently isolated compositor instances are **not**
 assumed. The upstream examples document a bionic Hangover/FEX Wayland
-route; the latest artifact could not be verified via the publisher API,
-and the example notes a previous missing FEX-backend failure.
+route; the example notes a previous missing FEX-backend failure. Build 19 was downloaded and inspected, as detailed below.
 Do not rely on those artifacts before checking the exact Wine driver
 pair, ARM64EC/FEX PE backends, dependencies and Android native process
 launch with an app-package-installed executable (no root/SELinux
@@ -155,3 +151,29 @@ session fixture pass. The optional compositor AAR and matching
 ARM64EC Wayland runner have not been built or installed into the formal
 APK; physical SurfaceView, input, window lifecycle, Wine and GPU rendering
 remain separate gates. No hosted build was launched.
+
+
+## Android download catalog
+
+Components now lists three independently selectable, version-pinned packages.
+Only GameNative can currently install into the existing x86-64 Box64
+runtime. The two ARM64EC/AArch64 candidates are download-and-cache entries,
+not launchable runners yet. No automatic downloads, installation, migration
+or substitution. SHA-256 and exact size are checked before publishing the
+private cache entry, and again when checking cached status. Unknown IDs,
+redirects outside the allowlist and symlink cache entries are rejected.
+
+| Package | Exact asset size | SHA-256 |
+| --- | ---: | --- |
+| [DroidDeck Proton 11.0-19.1 ARM64EC v21](https://github.com/The412Banner/winlator-contents/releases/tag/bionic-layers-20261222-v21) | 101697470 | `a49551e04207c15f3df789e9620e9e2528f57223ddab78b6e237f5c7ca0378e6` |
+| [Piperella Hangover 11.9 build19](https://github.com/piperella/Piperella-Hangover-Bionic/releases/tag/hangover-bionic-11.9-build19) | 339589120 | `09cc7c2f43a1607d64b5f79e916939d0fefc8e1d094d09aee923abc4b8608793` |
+
+DroidDeck's WCP is Zstandard-compressed and contains matching aarch64
+Unix/PE winewayland drivers, i386 PE driver and the Wayland Turnip ICD.
+It needs an external matching FEX backend. Hangover's TAR contains a
+Debian-format Wine package and Bionic dependency packages; the Wine
+package contains aarch64 Unix/PE and i386 PE Wayland drivers plus
+libarm64ecfex.dll, libwow64fex.dll and wowbox64.dll. Neither archive
+is passed to the x86 XZ importer. Their distinct native executable and
+library installation, FEX, graphics and compositor connection are still
+pending. No Wine/graphics execution was performed as part of download testing.

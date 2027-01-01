@@ -28,13 +28,23 @@ class AndroidCellarClient extends ProtocolCellarClient {
   Future<String?> selectWindowsExecutable() =>
       channel.invokeMethod<String>('selectWindowsExecutable');
 
-  /// Explicit, pinned publisher download. Core re-verifies before installing.
-  Future<void> installBionicRunner() async {
-    final path = await channel.invokeMethod<String>('downloadBionicRunner');
+  Future<List<AndroidRunnerDownload>> runnerCatalog() async {
+    final rows = await channel.invokeListMethod<dynamic>('androidRunnerCatalog');
+    return (rows ?? []).map((row) => AndroidRunnerDownload.fromMap(
+      Map<String, dynamic>.from(row as Map),
+    )).toList(growable: false);
+  }
+
+  /// Explicit download. Only the current Box64 provider can be installed;
+  /// the ARM64EC archives remain cached until their native provider is ready.
+  Future<void> downloadRunner(AndroidRunnerDownload runner) async {
+    final path = await channel.invokeMethod<String>('downloadAndroidRunner', runner.id);
     if (path == null) {
       throw const CellarException('runner_download', 'Runner download failed');
     }
-    await call('install_runtime_archive', {'archive_path': path});
+    if (runner.canInstall) {
+      await call('install_runtime_archive', {'archive_path': path});
+    }
   }
 
   @override
@@ -90,4 +100,21 @@ class AndroidCellarClient extends ProtocolCellarClient {
     // An Activity or Flutter engine closing does not destroy a native session.
     _closed = true;
   }
+}
+
+/// Download availability and runtime readiness are deliberately distinct.
+class AndroidRunnerDownload {
+  const AndroidRunnerDownload({required this.id, required this.name,
+    required this.abi, required this.display, required this.size,
+    required this.downloaded, required this.canInstall, this.runtimeId});
+  final String id, name, abi, display;
+  final int size;
+  final bool downloaded, canInstall;
+  final String? runtimeId;
+
+  factory AndroidRunnerDownload.fromMap(Map<String, dynamic> row) =>
+      AndroidRunnerDownload(id: row['id'] as String, name: row['name'] as String,
+        abi: row['abi'] as String, display: row['display'] as String,
+        size: row['size'] as int, downloaded: row['downloaded'] == true,
+        canInstall: row['canInstall'] == true, runtimeId: row['runtimeId'] as String?);
 }

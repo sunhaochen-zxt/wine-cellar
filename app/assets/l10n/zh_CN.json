@@ -489,5 +489,13 @@
   "{0} · {1}/{2}/{3}\n{4} allocated · {5} logical": "{0} · {1}/{2}/{3}\n已分配 {4} · 逻辑大小 {5}",
   "✓ Disabled": "✓ 已禁用",
   "✓ Wine D3D12 builtin": "✓ Wine 内置 D3D12",
-  "✓ Wine builtin": "✓ Wine 内置"
+  "✓ Wine builtin": "✓ Wine 内置",
+  "Android runner downloads": "Android 运行器下载",
+  "Choose any runner. Downloaded ARM64EC packages are cached and cannot launch until their native runtime and display providers are ready.": "可自由选择运行器。ARM64EC 包会先缓存，原生运行和显示后端完成前不能启动。",
+  "Verified download cached": "已校验并缓存",
+  "Available to download": "可下载",
+  "Console runtime": "控制台运行器",
+  "Runtime integration pending": "运行后端待接入",
+  "Downloading": "下载中",
+  "Install": "安装"
 }
