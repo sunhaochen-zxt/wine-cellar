@@ -400,3 +400,22 @@ See [Android runner providers](ANDROID_RUNNERS.md) for the verified
 GameNative Bionic Proton WCP, separate ARM64EC route, and combined
 component-profile design. The existing test app now has an alternate
 Bionic diagnostic without changing the original Linux test data.
+
+### Bionic Proton device result (2027-01-01)
+
+The user reported the Bionic Proton console diagnostic completed
+successfully on the physical Android device. Their screenshot shows
+the Bionic libdl/libc/libpthread/libm/libbsd wrappers, wineserver
+cleanup, and exit 0 / wineserver_cleanup=PASS. The full per-stage PE
+and prefix markers were not included in the screenshot; the overall
+pass is a user-reported result rather than an independently captured
+per-check transcript. This supports continuing with the Bionic provider
+instead of the desktop glibc path.
+
+The next diagnostic shows a short PASS/FAIL/exit-code summary and one
+overall result, separately from bounded detailed logs. Failure output
+includes up to three relevant error lines. "Copy short results" and
+"Copy full log" are separate buttons. A JVM transcript fixture passed
+(including missing success marker, timeout, truncation, reset and
+separator checks), and the Java application sources compiled against
+SDK 36. No new APK was issued solely for the log presentation change.

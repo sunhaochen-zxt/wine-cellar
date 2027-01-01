@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 /** Fixed diagnostic; never accepts executable paths or unverified Wine archives. */
 public final class BionicWineActivity extends Activity {
     private TextView output; private Button download, pick, run;
+    private final ProbeTranscript transcript = new ProbeTranscript();
     private static final int IMPORT=1, MAX_LOG=64*1024;
     private Path base, runner, prefix;
     @Override public void onCreate(Bundle state) {
@@ -34,22 +35,27 @@ public final class BionicWineActivity extends Activity {
             startActivityForResult(i,IMPORT);
         });layout.addView(pick);
         run=new Button(this);run.setText("运行 Wine 测试");run.setEnabled(Files.isRegularFile(runner.resolve(".cellar-ready")));run.setOnClickListener(v->start(null,false));layout.addView(run);
-        Button copy=new Button(this);copy.setText("复制结果");copy.setOnClickListener(v->getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Wine probe",output.getText())));layout.addView(copy);
+        LinearLayout copies=new LinearLayout(this);copies.setOrientation(LinearLayout.HORIZONTAL);
+        Button copy=new Button(this);copy.setText("复制简短结果");copy.setOnClickListener(v->getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Wine probe summary",transcript.summaryText())));copies.addView(copy,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f));
+        Button full=new Button(this);full.setText("复制完整日志");full.setOnClickListener(v->getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Wine probe full log",transcript.detailText())));copies.addView(full,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f));layout.addView(copies);
         output=new TextView(this);output.setTextIsSelectable(true);output.setTypeface(Typeface.MONOSPACE);
         ScrollView scroll=new ScrollView(this);scroll.addView(output);layout.addView(scroll,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1f));setContentView(layout);
     }
     @Override public void onActivityResult(int req,int result,Intent data) {
         super.onActivityResult(req,result,data);if(req==IMPORT&&result==RESULT_OK&&data!=null&&data.getData()!=null) start(data.getData(),false);
     }
-    private void append(String text) {runOnUiThread(()->{if(!isDestroyed())output.append(text);});}
+    private void append(String text) {transcript.append(text);runOnUiThread(()->{if(!isDestroyed())output.append(text);});}
     private void start(Uri uri,boolean online) {
-        download.setEnabled(false);pick.setEnabled(false);run.setEnabled(false);output.setText("android_api="+Build.VERSION.SDK_INT+"\npackage_target="+getApplicationInfo().targetSdkVersion+"\n");
+        download.setEnabled(false);pick.setEnabled(false);run.setEnabled(false);
+        String head="android_api="+Build.VERSION.SDK_INT+"\npackage_target="+getApplicationInfo().targetSdkVersion+"\n";
+        transcript.reset(head);output.setText(head);
         new Thread(()->{
             try {
                 if((online||uri!=null)&&!Files.isRegularFile(runner.resolve(".cellar-ready"))) importWine(uri,online);
                 if(!Files.isRegularFile(runner.resolve(".cellar-ready"))) throw new IOException("Import Wine archive first");
+                append("runner_ready=PASS\n");
                 tests();
-            }catch(Exception e){append("\nprobe_error="+e.getClass().getSimpleName()+": "+e.getMessage()+"\n");}
+            }catch(Exception e){append("\nprobe_error="+e.getClass().getSimpleName()+": "+e.getMessage()+"\noverall=FAIL\n");}
             finally{runOnUiThread(()->{if(!isDestroyed()){download.setEnabled(true);pick.setEnabled(true);run.setEnabled(Files.isRegularFile(runner.resolve(".cellar-ready")));}});}
         },"wine-probe").start();
     }
@@ -100,7 +106,7 @@ public final class BionicWineActivity extends Activity {
         env.put("LC_ALL","C.UTF-8");
         env.put("PROTON_NO_NTSYNC","1");
         env.put("PREFIX",runner.toString());
-        append("\n== "+label+" ==\n");Process p=pb.start();p.getOutputStream().close();
+        transcript.detail("\n== "+label+" ==\n");append("running="+label+"\n");Process p=pb.start();p.getOutputStream().close();
         LimitedLog log=new LimitedLog();Thread drain=new Thread(()->{
             try(InputStream in=p.getInputStream()){byte[] b=new byte[4096];for(int n;(n=in.read(b))!=-1;)log.add(b,n);}catch(IOException ignored){}
         },"wine-log");drain.start();
@@ -108,7 +114,7 @@ public final class BionicWineActivity extends Activity {
         try{exited=p.waitFor(timeout,TimeUnit.SECONDS);if(!exited){p.destroyForcibly();p.waitFor(3,TimeUnit.SECONDS);}}
         finally{if(p.isAlive())p.destroyForcibly();}
         drain.join(2000);if(drain.isAlive()){p.getInputStream().close();drain.join(1000);}
-        String captured=log.text();int code=exited?p.exitValue():-1;append(captured+"\nexit_code="+code+(exited?"":" (timeout)")+"\n");
+        String captured=log.text();int code=exited?p.exitValue():-1;transcript.detail(captured+"\nexit_code="+code+(exited?"":" (timeout)")+"\n");
         return new Result(exited,code,captured);
     }
     private static final class LimitedLog {
@@ -118,7 +124,8 @@ public final class BionicWineActivity extends Activity {
             return (total>used?"[tail of truncated log]\n":"")+new String(out,StandardCharsets.UTF_8);}
     }
     private boolean report(String name,Result r,String marker) {
-        boolean ok=r.exited&&r.code==0&&(marker==null||r.log.contains(marker));append(name+"="+(ok?"PASS":"FAIL")+"\n");return ok;
+        boolean ok=ProbeTranscript.passed(r.exited,r.code,r.log,marker);
+        append(ProbeTranscript.result(name,r.exited,r.code,r.log,marker));return ok;
     }
     private void tests() throws Exception {
         Files.createDirectories(base.resolve("h"));Files.createDirectories(base.resolve("t"));Files.createDirectories(base.resolve("l"));
@@ -129,17 +136,21 @@ public final class BionicWineActivity extends Activity {
         // Explicitly verify actual ELF programs, then run the console-only Windows workload.
         boolean wine=report("wine_version",guest("Bionic Wine version","wine",30,"--version"),"wine-11.0");
         boolean server=report("wineserver_version",guest("Bionic Wineserver version","wineserver",30,"--version"),"Wine 11.0");
-        if(!wine||!server){append("wineboot=SKIPPED\n");return;}
+        if(!wine||!server){append("wineboot=SKIPPED\nwine_pe64=SKIPPED\nwine_pe32=SKIPPED\noverall=FAIL\n");return;}
+        boolean all=false;
         try{
             Result boot=guest("wineboot init","wine",120,"wineboot","-i");
-            boolean booted=report("wineboot",boot,null)&&Files.isRegularFile(prefix.resolve("system.reg"));
-            append("prefix_registry="+(Files.isRegularFile(prefix.resolve("system.reg"))?"PRESENT":"ABSENT")+"\n");
-            if(!booted){append("PE tests skipped; prefix did not initialize.\n");return;}
-            report("wine_pe64",guest("PE32+ x86-64 console","wine",45,base.resolve("pe64.exe").toString()),"CELLAR_WINE_PE64=PASS");
-            report("wine_pe32",guest("PE32 i386 console","wine",45,base.resolve("pe32.exe").toString()),"CELLAR_WINE_PE32=PASS");
+            boolean bootExit=report("wineboot",boot,null);
+            boolean registry=Files.isRegularFile(prefix.resolve("system.reg"));
+            append("prefix_registry="+(registry?"PRESENT":"ABSENT")+"\n");
+            if(!bootExit||!registry){append("wine_pe64=SKIPPED\nwine_pe32=SKIPPED\n");return;}
+            boolean pe64=report("wine_pe64",guest("PE32+ x86-64 console","wine",45,base.resolve("pe64.exe").toString()),"CELLAR_WINE_PE64=PASS");
+            boolean pe32=report("wine_pe32",guest("PE32 i386 console","wine",45,base.resolve("pe32.exe").toString()),"CELLAR_WINE_PE32=PASS");
+            all=pe64&&pe32;
         }finally{
             // The only server addressed is the probe's own exact private prefix.
-            report("wineserver_cleanup",guest("Stop private wineserver","wineserver",10,"-k"),null);
+            boolean cleanup=report("wineserver_cleanup",guest("Stop private wineserver","wineserver",10,"-k"),null);
+            append("overall="+(all&&cleanup?"PASS":"FAIL")+"\n");
         }
     }
 }
