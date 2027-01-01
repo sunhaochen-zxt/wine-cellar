@@ -156,3 +156,47 @@ creation, 16 KiB-device execution, graphics acceleration or general runner
 compatibility. Select an appropriate runner-provided synchronization fallback
 when the NTSYNC node is absent; no permission or kernel changes are needed
 for this diagnostic.
+
+## CPU translator diagnostic
+
+The original native child gate passed on API 37. This second, independent APK
+runs real source-built [Box64 v0.4.6](https://github.com/ptitSeb/box64/tree/585183f5d39a8d19a62ca65f8f7ac8d5acda6703)
+(MIT license, upstream commit 585183f5d39a8d19a62ca65f8f7ac8d5acda6703). It
+uses the upstream Android/Bionic ARM64 dynarec build configuration, NDK r28c
+and API 31 rather than Winlator's writable glibc rootfs. The native translator
+is installed by PackageManager; the two fixed guest ELF payloads are treated as
+read-only guest data and handed to the translator explicitly. No Android
+security setting is changed, no binfmt installation, root, or executable
+Android payload extracted to a writable directory is needed.
+
+The separate diagnostic app (`org.winecellar.translatorprobe`, targetSdk 36,
+minSdk 31, ARM64 only, no requested permissions) runs:
+1. Minimal freestanding x86-64 syscall guest, independent of libc.
+2. Dynamic x86-64 glibc guest with `BOX64_DYNAREC=0`.
+3. The same dynamic guest with `BOX64_DYNAREC=1`.
+
+The dynamic guest checks literal Unicode/space/empty arguments, environment,
+deterministic 64-bit integer arithmetic, SSE2, threads, TLS and 8,000 atomic
+increments. Both guests ran successfully on the x86-64 build host to establish
+the expected outputs; that host result is **not** translation verification.
+Logs and child return codes are retained separately for each mode. Box64's
+startup banner must also identify dynamic recompilation for the dynarec result
+to establish that the mode actually ran. The static guest is intentionally
+small because general static Linux binary support is limited.
+
+Build with a clean pinned upstream checkout, SDK 36, NDK r28c, JDK 21,
+CMake/Ninja and an x86-64 Linux C compiler:
+
+```sh
+git clone --branch v0.4.6 --depth 1 https://github.com/ptitSeb/box64.git /path/to/box64
+scripts/build-android-box64-probe.sh /path/to/box64 /path/to/cpu-probe.apk
+```
+
+Device execution remains the acceptance gate. It is not Wine/Windows
+compatibility, and FEX/ARM64EC remains an independent candidate provider.
+
+Build verification: the Box64 binary was source-built with the upstream
+Android flags and NDK r28c, ARM64 PIE with `/system/bin/linker64`, and linked
+against Android libc/libm/libdl. Its LOAD segments are 0x4000 aligned. The
+APK was built and its signature, ZIP alignment, no requested permissions,
+guest x86-64 machine headers and ARM64 translator machine header verified.
