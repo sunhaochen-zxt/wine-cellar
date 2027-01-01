@@ -104,6 +104,57 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
     }
   }
 
+  Widget _envPreset(String label, String key, Map<String, String> presets) {
+    final lines = _env.text.split('\n');
+    final matches = lines
+        .where((line) => line.split('=').first.trim() == key)
+        .toList();
+    final raw = matches.length == 1 ? matches.first : null;
+    final separator = raw?.indexOf('=') ?? -1;
+    final value = raw == null
+        ? (matches.isEmpty ? 'inherit' : 'custom')
+        : separator < 0
+        ? 'unset'
+        : raw.substring(separator + 1);
+    final selected =
+        presets.containsKey(value) || value == 'inherit' || value == 'unset'
+        ? value
+        : 'custom';
+    return DropdownButtonFormField<String>(
+      isExpanded: true,
+      key: ValueKey('$key:$selected'),
+      initialValue: selected,
+      decoration: InputDecoration(labelText: label),
+      items: [
+        const DropdownMenuItem(
+          value: 'inherit',
+          child: Text('Inherit / host default'),
+        ),
+        const DropdownMenuItem(value: 'unset', child: Text('Unset variable')),
+        for (final p in presets.entries)
+          DropdownMenuItem(value: p.key, child: Text(p.value)),
+        const DropdownMenuItem(
+          value: 'custom',
+          child: Text('Custom (advanced environment variables)'),
+        ),
+      ],
+      onChanged: (choice) {
+        if (choice == null || choice == 'custom') return;
+        setState(() {
+          final next = lines
+              .where((line) => line.split('=').first.trim() != key)
+              .toList();
+          if (choice == 'unset') {
+            next.add(key);
+          } else if (choice != 'inherit') {
+            next.add('$key=$choice');
+          }
+          _env.text = next.where((line) => line.trim().isNotEmpty).join('\n');
+        });
+      },
+    );
+  }
+
   Widget _gameTool(
     String name,
     String feature,
@@ -117,6 +168,7 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         DropdownButtonFormField<String>(
+          isExpanded: true,
           initialValue: value == null
               ? 'inherit'
               : value
@@ -179,6 +231,7 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
             const SizedBox(height: 12),
             TextField(
               controller: _env,
+              onChanged: (_) => setState(() {}),
               minLines: 2,
               maxLines: 5,
               decoration: const InputDecoration(
@@ -187,6 +240,26 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
                     'NAME=value per line; NAME alone removes a variable.',
               ),
             ),
+            const SizedBox(height: 16),
+            _envPreset('PulseAudio latency', 'PULSE_LATENCY_MSEC', const {
+              '20': '20 ms',
+              '40': '40 ms',
+              '60': '60 ms',
+              '80': '80 ms',
+              '120': '120 ms',
+              '200': '200 ms',
+            }),
+            const Text(
+              'Request for PulseAudio-compatible Wine audio; lower latency may stutter.',
+            ),
+            const SizedBox(height: 12),
+            _envPreset('DXVK HUD', 'DXVK_HUD', const {
+              '0': 'Off',
+              'fps': 'FPS',
+              'fps,frametimes': 'FPS + frame times',
+              'full': 'Full HUD',
+            }),
+            const Text('Only DXVK-rendered applications honor this value.'),
             const SizedBox(height: 16),
             TextField(
               controller: _dlls,
@@ -200,6 +273,7 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
             ),
             const SizedBox(height: 16),
             DropdownButtonFormField<String>(
+              isExpanded: true,
               initialValue: _gpu?.wire ?? '',
               decoration: const InputDecoration(labelText: 'GPU preference'),
               items: [

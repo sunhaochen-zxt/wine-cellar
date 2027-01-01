@@ -24,11 +24,12 @@ out="$(realpath -m -- "$out")"
 case "$out/" in
   "$bundle/"*) echo "Output must not be inside the release bundle" >&2; exit 2 ;;
 esac
-for path in wine_cellar wine-cellar-core lib/libapp.so lib/libflutter_linux_gtk.so data/icudtl.dat data/flutter_assets/NOTICES.Z; do
+for path in wine_cellar wine-cellar-core wine-cellar-cli lib/libapp.so lib/libflutter_linux_gtk.so data/icudtl.dat data/flutter_assets/NOTICES.Z; do
   test -s "$bundle/$path" || { echo "Missing release file: $path" >&2; exit 2; }
 done
 test -x "$bundle/wine_cellar"
 test -x "$bundle/wine-cellar-core"
+test -x "$bundle/wine-cellar-cli"
 cmp "$core" "$bundle/wine-cellar-core" || { echo "Bundled core differs from standalone release" >&2; exit 2; }
 # The Flutter Linux bundle is made up of regular files/directories. Avoid
 # dereferencing symlinks or including device nodes or special permission bits.

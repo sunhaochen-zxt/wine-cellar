@@ -478,7 +478,10 @@ fn saved_application_migrates_v1_and_runs_without_deleting_exe() {
     );
     let persisted: Value =
         serde_json::from_slice(&fs::read(data.join("environments.json")).unwrap()).unwrap();
-    assert_eq!(persisted["schema_version"], 6);
+    assert_eq!(
+        persisted["schema_version"],
+        wine_cellar_core::domain::SCHEMA_VERSION
+    );
     let mut reopened = Client::new(&data, &bin);
     assert_eq!(
         reopened.ok("list_applications", Value::Null)[0]["id"],

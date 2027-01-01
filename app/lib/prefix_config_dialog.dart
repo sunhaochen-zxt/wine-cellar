@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import 'package:material_ui/material_ui.dart';
+
+import 'core/client.dart';
+import 'core/models.dart';
+
+class PrefixConfigDialog extends StatefulWidget {
+  const PrefixConfigDialog(
+    this.client,
+    this.environment,
+    this.runtimes, {
+    super.key,
+  });
+  final CellarClient client;
+  final CellarEnvironment environment;
+  final List<RuntimeInfo> runtimes;
+
+  @override
+  State<PrefixConfigDialog> createState() => _PrefixConfigDialogState();
+}
+
+class _PrefixConfigDialogState extends State<PrefixConfigDialog> {
+  late String _runtime = widget.runtimes.first.id;
+  String _letter = 'D';
+  final _drive = TextEditingController(), _font = TextEditingController();
+  PrefixConfiguration? _config;
+  String? _error;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _apply(const PrefixConfigOperation.inspect());
+  }
+
+  @override
+  void dispose() {
+    _drive.dispose();
+    _font.dispose();
+    super.dispose();
+  }
+
+  Future<void> _apply(PrefixConfigOperation operation) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final result = await widget.client.configurePrefix(
+        widget.environment.id,
+        _runtime,
+        operation,
+      );
+      if (mounted) setState(() => _config = result);
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _removeFont(String name) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove imported font?'),
+        content: const Text(
+          'Only the imported prefix copy will be removed; the original font file is not touched.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await _apply(PrefixConfigOperation.removeFont(name));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text('Prefix configuration · ${widget.environment.name}'),
+    content: SizedBox(
+      width: 540,
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'Use the runner which initialized this environment. Stop Wine first. Drive mappings grant Windows programs access to the selected host folder. Only links and explicitly imported font copies are changed; no automatic backup.',
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _runtime,
+              decoration: const InputDecoration(labelText: 'Wine runner'),
+              items: [
+                for (final r in widget.runtimes)
+                  DropdownMenuItem(value: r.id, child: Text(r.name)),
+              ],
+              onChanged: _busy
+                  ? null
+                  : (v) {
+                      if (v != null) {
+                        setState(() {
+                          _runtime = v;
+                          _config = null;
+                        });
+                        _apply(const PrefixConfigOperation.inspect());
+                      }
+                    },
+            ),
+            if (_busy) const LinearProgressIndicator(),
+            if (_error != null)
+              Text(
+                _error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            if (_config != null) ...[
+              const SizedBox(height: 14),
+              Text(
+                'Drive mappings',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              for (final d in _config!.drives)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('${d.letter}:'),
+                  subtitle: Text(d.target),
+                  trailing: d.editable
+                      ? TextButton(
+                          onPressed: _busy
+                              ? null
+                              : () => _apply(
+                                  PrefixConfigOperation.removeDrive(d.letter),
+                                ),
+                          child: const Text('Unmap'),
+                        )
+                      : const Text('Read only'),
+                ),
+              Row(
+                children: [
+                  SizedBox(
+                    width: 78,
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _letter,
+                      items: [
+                        for (int i = 68; i <= 89; i++)
+                          DropdownMenuItem(
+                            value: String.fromCharCode(i),
+                            child: Text('${String.fromCharCode(i)}:'),
+                          ),
+                      ],
+                      onChanged: _busy
+                          ? null
+                          : (v) {
+                              if (v != null) setState(() => _letter = v);
+                            },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _drive,
+                      decoration: const InputDecoration(
+                        labelText: 'Absolute host directory',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              FilledButton.tonal(
+                onPressed: _busy
+                    ? null
+                    : () => _apply(
+                        PrefixConfigOperation.addDrive(
+                          _letter,
+                          _drive.text.trim(),
+                        ),
+                      ),
+                child: const Text('Map drive'),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Local fonts',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const Text(
+                'Import trusted .ttf, .otf or .ttc files into this prefix. Wine may enumerate them at the next start; individual application support is not guaranteed.',
+              ),
+              for (final name in _config!.fonts)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    name.replaceFirst(
+                      RegExp(r'^cellar-font-[0-9a-f]{64}-'),
+                      '',
+                    ),
+                  ),
+                  trailing: TextButton(
+                    onPressed: _busy ? null : () => _removeFont(name),
+                    child: const Text('Remove font'),
+                  ),
+                ),
+              TextField(
+                controller: _font,
+                decoration: const InputDecoration(
+                  labelText: 'Absolute local font file',
+                ),
+              ),
+              const SizedBox(height: 8),
+              FilledButton.tonal(
+                onPressed: _busy
+                    ? null
+                    : () => _apply(
+                        PrefixConfigOperation.installFont(_font.text.trim()),
+                      ),
+                child: const Text('Install font'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: _busy
+            ? null
+            : () => _apply(const PrefixConfigOperation.inspect()),
+        child: const Text('Refresh'),
+      ),
+      TextButton(
+        onPressed: _busy ? null : () => Navigator.pop(context),
+        child: const Text('Close'),
+      ),
+    ],
+  );
+}

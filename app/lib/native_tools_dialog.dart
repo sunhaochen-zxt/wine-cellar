@@ -6,7 +6,13 @@ import 'core/models.dart';
 /// Explicit entry points to Wine's tools; settings remain native Wine UI and
 /// the tool executes in the selected environment through the session manager.
 class NativeToolsDialog extends StatefulWidget {
-  const NativeToolsDialog(this.environment, this.runtimes, {super.key});
+  const NativeToolsDialog(
+    this.environment,
+    this.runtimes, {
+    super.key,
+    this.initialMsiPath,
+  });
+  final String? initialMsiPath;
   final CellarEnvironment environment;
   final List<RuntimeInfo> runtimes;
 
@@ -16,12 +22,15 @@ class NativeToolsDialog extends StatefulWidget {
 
 class _NativeToolsDialogState extends State<NativeToolsDialog> {
   final _form = GlobalKey<FormState>();
-  final _msi = TextEditingController();
+  late final _msi = TextEditingController(text: widget.initialMsiPath);
   final _width = TextEditingController(text: '1280');
   final _height = TextEditingController(text: '720');
   final _debug = TextEditingController();
   late String _runtime = widget.runtimes.first.id;
-  NativeToolKind _tool = NativeToolKind.winecfg;
+  late NativeToolKind _tool = widget.initialMsiPath == null
+      ? NativeToolKind.winecfg
+      : NativeToolKind.msiInstall;
+  String _version = "win10";
   DisplayPreference _display = DisplayPreference.auto;
 
   @override
@@ -51,6 +60,9 @@ class _NativeToolsDialogState extends State<NativeToolsDialog> {
         wineDebug: _debug.text.isEmpty ? null : _debug.text,
         kind: _tool,
         msiPath: _tool == NativeToolKind.msiInstall ? _msi.text : null,
+        windowsVersion: _tool == NativeToolKind.windowsVersion
+            ? _version
+            : null,
         width: _tool == NativeToolKind.virtualDesktop
             ? int.parse(_width.text)
             : null,
@@ -103,6 +115,33 @@ class _NativeToolsDialogState extends State<NativeToolsDialog> {
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(_tool.description),
               ),
+              if (_tool == NativeToolKind.windowsVersion) ...[
+                const SizedBox(height: 16),
+                DropdownButtonFormField<String>(
+                  initialValue: _version,
+                  decoration: const InputDecoration(
+                    labelText: 'Windows version',
+                  ),
+                  items: [
+                    for (final item in const {
+                      'win11': 'Windows 11',
+                      'win10': 'Windows 10',
+                      'win81': 'Windows 8.1',
+                      'win8': 'Windows 8',
+                      'win7': 'Windows 7',
+                      'vista': 'Windows Vista',
+                      'winxp': 'Windows XP',
+                    }.entries)
+                      DropdownMenuItem(
+                        value: item.key,
+                        child: Text(item.value),
+                      ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _version = v);
+                  },
+                ),
+              ],
               if (_tool == NativeToolKind.msiInstall) ...[
                 const SizedBox(height: 16),
                 TextFormField(

@@ -277,6 +277,11 @@ class LaunchRequest {
 }
 
 enum NativeToolKind {
+  windowsVersion(
+    'Windows version',
+    'Set the global Windows version using Wine’s own configuration tool. Stop other programs first; verify completion in Sessions.',
+    'windows_version',
+  ),
   winecfg(
     'Wine configuration',
     'Change Windows version, libraries, graphics, virtual desktop and drive mappings in Wine’s configuration tabs.',
@@ -325,6 +330,7 @@ class NativeToolRequest {
     this.display = DisplayPreference.auto,
     this.wineDebug,
     this.msiPath,
+    this.windowsVersion,
     this.width,
     this.height,
   });
@@ -332,6 +338,7 @@ class NativeToolRequest {
   final NativeToolKind kind;
   final DisplayPreference display;
   final String? wineDebug, msiPath;
+  final String? windowsVersion;
   final int? width, height;
 
   Map<String, dynamic> toJson() => {
@@ -342,6 +349,7 @@ class NativeToolRequest {
     'tool': {
       'kind': kind.wireName,
       if (kind == NativeToolKind.msiInstall) 'path': msiPath,
+      if (kind == NativeToolKind.windowsVersion) 'version': windowsVersion,
       if (kind == NativeToolKind.virtualDesktop) ...{
         'width': width,
         'height': height,
@@ -772,4 +780,107 @@ class BackupTask {
     error: (json['error'] as Map?)?['message'] as String?,
     warnings: (json['warnings'] as List? ?? []).cast<String>(),
   );
+}
+
+class DriveMapping {
+  const DriveMapping(this.letter, this.target, this.editable);
+  final String letter, target;
+  final bool editable;
+  factory DriveMapping.fromJson(Map<String, dynamic> json) => DriveMapping(
+    json['letter'] as String,
+    json['target'] as String,
+    json['editable'] as bool,
+  );
+}
+
+class PrefixConfiguration {
+  const PrefixConfiguration(this.drives, this.fonts);
+  final List<DriveMapping> drives;
+  final List<String> fonts;
+  factory PrefixConfiguration.fromJson(Map<String, dynamic> json) =>
+      PrefixConfiguration(
+        (json['drives'] as List)
+            .map((d) => DriveMapping.fromJson(d as Map<String, dynamic>))
+            .toList(),
+        (json['fonts'] as List).cast<String>(),
+      );
+}
+
+class PrefixConfigOperation {
+  const PrefixConfigOperation._(this.kind, {this.letter, this.path, this.name});
+  const PrefixConfigOperation.inspect() : this._('inspect');
+  const PrefixConfigOperation.addDrive(String letter, String path)
+    : this._('add_drive', letter: letter, path: path);
+  const PrefixConfigOperation.removeDrive(String letter)
+    : this._('remove_drive', letter: letter);
+  const PrefixConfigOperation.installFont(String path)
+    : this._('install_font', path: path);
+  const PrefixConfigOperation.removeFont(String name)
+    : this._('remove_font', name: name);
+  final String kind;
+  final String? letter, path, name;
+  Map<String, dynamic> toJson() => {
+    'kind': kind,
+    'letter': ?letter,
+    'path': ?path,
+    'name': ?name,
+  };
+}
+
+class ProgramCandidate {
+  const ProgramCandidate({
+    required this.id,
+    required this.revision,
+    required this.name,
+    required this.source,
+    required this.executable,
+    required this.arguments,
+    this.workingDirectory,
+    this.description,
+    this.iconPath,
+    this.iconIndex,
+    this.ignored = false,
+    this.savedApplicationId,
+  });
+  final String id, revision, name, source, executable;
+  final List<String> arguments;
+  final String? workingDirectory, description, iconPath, savedApplicationId;
+  final int? iconIndex;
+  final bool ignored;
+  factory ProgramCandidate.fromJson(Map<String, dynamic> json) =>
+      ProgramCandidate(
+        id: json['id'] as String,
+        revision: json['revision'] as String,
+        name: json['name'] as String,
+        source: json['source'] as String,
+        executable: json['executable'] as String,
+        arguments: (json['arguments'] as List).cast<String>(),
+        workingDirectory: json['working_directory'] as String?,
+        description: json['description'] as String?,
+        iconPath: json['icon_path'] as String?,
+        iconIndex: json['icon_index'] as int?,
+        ignored: json['ignored'] == true,
+        savedApplicationId: json['saved_application_id'] as String?,
+      );
+}
+
+class ProgramDiscovery {
+  const ProgramDiscovery(
+    this.candidates,
+    this.scannedLinks,
+    this.skippedLinks,
+    this.truncated,
+  );
+  final List<ProgramCandidate> candidates;
+  final int scannedLinks, skippedLinks;
+  final bool truncated;
+  factory ProgramDiscovery.fromJson(Map<String, dynamic> json) =>
+      ProgramDiscovery(
+        (json['candidates'] as List)
+            .map((v) => ProgramCandidate.fromJson(v as Map<String, dynamic>))
+            .toList(),
+        json['scanned_links'] as int,
+        json['skipped_links'] as int,
+        json['truncated'] == true,
+      );
 }

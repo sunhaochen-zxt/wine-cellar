@@ -84,6 +84,9 @@ impl JsonStorage {
                 "Environment catalog has an unsupported schema version",
             ));
         }
+        for environment in &catalog.environments {
+            crate::programs::validate_ignored(&environment.ignored_programs)?;
+        }
         Ok(catalog)
     }
 
@@ -170,6 +173,60 @@ pub(crate) fn validate_saved_launch(launch: &LaunchRequest) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 impl JsonStorage {
+    /// Discovery never creates an empty Wine prefix. The original lease
+    /// prevents manager sessions, migrations and snapshot exchange during
+    /// a scan/add; external applications remain outside manager control.
+    fn discovery_prefix(&self, id: &str) -> Result<Option<(PathBuf, File)>> {
+        if !id.starts_with("env-")
+            || id.len() > 120
+            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(CellarError::new(
+                "invalid_environment",
+                "Invalid environment ID",
+            ));
+        }
+        let mut prefix = self.root.canonicalize()?;
+        crate::deletion_linux::ensure_clear(&prefix, id)?;
+        for part in ["environments", id, "prefix"] {
+            prefix.push(part);
+            if crate::deletion_linux::metadata(&prefix)?.is_none() {
+                return Ok(None);
+            }
+            crate::snapshot_linux::plain_dir(&prefix, false)?;
+        }
+        let lease = crate::prefix_lock::acquire(&prefix)?;
+        Ok(Some((prefix, lease)))
+    }
+    fn discovery_report(
+        &self,
+        catalog: &Catalog,
+        id: &str,
+        prefix: &Path,
+    ) -> Result<crate::programs::ProgramDiscovery> {
+        let environment = catalog
+            .environments
+            .iter()
+            .find(|e| e.id == id)
+            .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
+        let mut report = crate::programs_linux::scan(prefix)?;
+        for candidate in &mut report.candidates {
+            candidate.ignored = environment.ignored_programs.contains(&candidate.id);
+            candidate.saved_application_id = catalog
+                .applications
+                .iter()
+                .find(|app| {
+                    app.launch.environment_id == id
+                        && app.launch.executable == candidate.executable
+                        && app.launch.arguments == candidate.arguments
+                        && app.launch.launch_settings.working_directory
+                            == candidate.working_directory
+                })
+                .map(|app| app.id.clone());
+        }
+        Ok(report)
+    }
+
     pub(crate) fn portable_metadata(&self, id: &str) -> Result<(Environment, Vec<Application>)> {
         let _guard = self.lock_catalog()?;
         let mut catalog = self.load()?;
@@ -312,6 +369,131 @@ impl JsonStorage {
 }
 
 impl StorageService for JsonStorage {
+    #[cfg(target_os = "linux")]
+    fn program_discovery_available(&self) -> bool {
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    fn discover_programs(&self, id: &str) -> Result<crate::programs::ProgramDiscovery> {
+        let _guard = self.lock_catalog()?;
+        let catalog = self.load()?;
+        if !catalog.environments.iter().any(|e| e.id == id) {
+            return Err(CellarError::new(
+                "environment_not_found",
+                "Unknown environment",
+            ));
+        }
+        let Some((prefix, _lease)) = self.discovery_prefix(id)? else {
+            return Ok(crate::programs::ProgramDiscovery::default());
+        };
+        self.discovery_report(&catalog, id, &prefix)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn add_discovered_program(
+        &self,
+        id: &str,
+        program_id: &str,
+        revision: &str,
+        name: &str,
+        runtime_id: &str,
+    ) -> Result<Application> {
+        crate::programs::validate_id(program_id)?;
+        crate::programs::validate_id(revision)?;
+        let name = validate_name(name)?;
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        let mut environment = catalog
+            .environments
+            .iter()
+            .find(|e| e.id == id)
+            .cloned()
+            .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
+        let (prefix, _lease) = self.discovery_prefix(id)?.ok_or_else(|| {
+            CellarError::new(
+                "program_not_found",
+                "Initialize this Wine prefix and refresh installed programs",
+            )
+        })?;
+        self.describe_binding(&mut environment)?;
+        if environment
+            .managed_runtime_id
+            .as_deref()
+            .is_some_and(|bound| bound != runtime_id)
+        {
+            return Err(CellarError::new(
+                "runner_locked",
+                "Select the bound managed Wine runner",
+            ));
+        }
+        let candidate=self.discovery_report(&catalog,id,&prefix)?.candidates.into_iter()
+            .find(|candidate|candidate.id==program_id && candidate.revision==revision)
+            .ok_or_else(||CellarError::new("program_changed","The Start Menu link changed, is missing or is no longer supported; refresh before adding"))?;
+        if candidate.ignored {
+            return Err(CellarError::new(
+                "program_ignored",
+                "Show and unignore this program before adding",
+            ));
+        }
+        if candidate.saved_application_id.is_some() {
+            return Err(CellarError::new(
+                "program_already_saved",
+                "An equivalent shortcut already exists; it was not changed",
+            ));
+        }
+        if catalog
+            .applications
+            .iter()
+            .any(|app| app.launch.environment_id == id && app.name.eq_ignore_ascii_case(name))
+        {
+            return Err(CellarError::new(
+                "duplicate_name",
+                "Choose a different shortcut name; the existing shortcut was not changed",
+            ));
+        }
+        let launch = LaunchRequest {
+            environment_id: id.into(),
+            runtime_id: runtime_id.into(),
+            executable: candidate.executable,
+            arguments: candidate.arguments,
+            wine_debug: None,
+            display: Default::default(),
+            launch_settings: crate::launch_settings::LaunchSettings {
+                working_directory: candidate.working_directory,
+                ..Default::default()
+            },
+        };
+        validate_saved_launch(&launch)?;
+        let app = Application {
+            id: format!("app-{}-{}", std::process::id(), timestamp()?),
+            name: name.into(),
+            launch,
+        };
+        catalog.applications.push(app.clone());
+        self.save(&catalog)?;
+        Ok(app)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ignore_discovered_program(&self, id: &str, program_id: &str, ignored: bool) -> Result<()> {
+        crate::programs::validate_id(program_id)?;
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        let environment = catalog
+            .environments
+            .iter_mut()
+            .find(|e| e.id == id)
+            .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
+        if ignored && !environment.ignored_programs.iter().any(|v| v == program_id) {
+            environment.ignored_programs.push(program_id.into());
+        } else if !ignored {
+            environment.ignored_programs.retain(|v| v != program_id);
+        }
+        crate::programs::validate_ignored(&environment.ignored_programs)?;
+        self.save(&catalog)
+    }
+
     fn list(&self) -> Result<Vec<Environment>> {
         let _guard = self.lock_catalog()?;
         let mut environments = self.load()?.environments;
@@ -745,6 +927,7 @@ impl StorageService for JsonStorage {
             launch_settings: Default::default(),
             sync: Default::default(),
             managed_runtime_id: None,
+            ignored_programs: vec![],
         };
         catalog.environments.push(environment.clone());
         self.save(&catalog)?;

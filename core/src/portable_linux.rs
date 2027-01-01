@@ -9,7 +9,7 @@ use crate::{
     snapshot_linux::{plain_dir, quiescent, sync_dir},
     snapshot_tree::{
         MAX_BYTES, MAX_DEPTH, MAX_OBJECTS, PortableEntry, PortableKind, TreeDigest, TreeSink,
-        portable_tree,
+        portable_tree, walk_external_prefix, walk_tree,
     },
     storage::{JsonStorage, validate_name},
 };
@@ -474,6 +474,51 @@ fn executable_relative<'a>(path: &'a Path, old: &Path) -> Option<&'a Path> {
                 .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
     })
 }
+fn validate_graphics(environment: &Environment) -> Result<()> {
+    // Verify component keys and checksums are bounded and structurally safe.
+    for lock in [&environment.dxvk, &environment.vkd3d, &environment.nvapi]
+        .into_iter()
+        .flatten()
+    {
+        let key = &lock.key;
+        if lock.artifact_sha256.len() != 64
+            || !lock
+                .artifact_sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            || [&key.id, &key.version, &key.os, &key.arch, &key.abi]
+                .into_iter()
+                .any(|v| {
+                    v.is_empty()
+                        || v.len() > 128
+                        || !v
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-.+".contains(&b))
+                })
+        {
+            return Err(invalid("Invalid component selection in backup"));
+        }
+    }
+    if environment.vkd3d.is_some()
+        && !environment
+            .dxvk
+            .as_ref()
+            .is_some_and(crate::components::dxvk_supports_vkd3d)
+    {
+        return Err(invalid("VKD3D backup has no compatible DXVK selection"));
+    }
+    if environment.nvapi.is_some()
+        && !environment
+            .dxvk
+            .as_ref()
+            .is_some_and(crate::components::dxvk_supports_nvapi)
+    {
+        return Err(invalid(
+            "DXVK-NVAPI backup has no compatible DXVK selection",
+        ));
+    }
+    Ok(())
+}
 fn rebase_manifest(
     mut manifest: Manifest,
     stage: &Path,
@@ -481,11 +526,13 @@ fn rebase_manifest(
     new_id: String,
     name: &str,
     extracted: Extracted,
+    external: bool,
 ) -> Result<(Environment, Vec<Application>, Vec<String>)> {
+    crate::programs::validate_ignored(&manifest.environment.ignored_programs)?;
     let old = PathBuf::from(&manifest.source_prefix);
     if !(1..=2).contains(&manifest.schema_version)
         || !valid_absolute(&old)
-        || old.file_name().is_none_or(|n| n != "prefix")
+        || (!external && old.file_name().is_none_or(|n| n != "prefix"))
         || manifest.applications.len() > 4096
     {
         return Err(invalid("Invalid portable environment metadata"));
@@ -507,54 +554,7 @@ fn rebase_manifest(
     )? {
         omitted_dirs += 1;
     }
-    // Verify component keys and checksums are bounded and structurally safe.
-    for lock in [
-        &manifest.environment.dxvk,
-        &manifest.environment.vkd3d,
-        &manifest.environment.nvapi,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let key = &lock.key;
-        if lock.artifact_sha256.len() != 64
-            || !lock
-                .artifact_sha256
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            || [&key.id, &key.version, &key.os, &key.arch, &key.abi]
-                .into_iter()
-                .any(|v| {
-                    v.is_empty()
-                        || v.len() > 128
-                        || !v
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"_-.+".contains(&b))
-                })
-        {
-            return Err(invalid("Invalid component selection in backup"));
-        }
-    }
-    if manifest.environment.vkd3d.is_some()
-        && !manifest
-            .environment
-            .dxvk
-            .as_ref()
-            .is_some_and(crate::components::dxvk_supports_vkd3d)
-    {
-        return Err(invalid("VKD3D backup has no compatible DXVK selection"));
-    }
-    if manifest.environment.nvapi.is_some()
-        && !manifest
-            .environment
-            .dxvk
-            .as_ref()
-            .is_some_and(crate::components::dxvk_supports_nvapi)
-    {
-        return Err(invalid(
-            "DXVK-NVAPI backup has no compatible DXVK selection",
-        ));
-    }
+    validate_graphics(&manifest.environment)?;
     let old_id = manifest.environment.id.clone();
     manifest.environment.id = new_id.clone();
     manifest.environment.name = validate_name(name)?.to_owned();
@@ -696,6 +696,23 @@ impl Work {
     }
 }
 enum Request {
+    Duplicate {
+        environment_id: String,
+        name: String,
+    },
+    ExportConfig {
+        environment_id: String,
+        path: PathBuf,
+    },
+    ImportConfig {
+        path: PathBuf,
+        name: String,
+    },
+    ImportExternal {
+        path: PathBuf,
+        name: String,
+        confirmed_stopped: bool,
+    },
     Export {
         environment_id: String,
         path: PathBuf,
@@ -706,20 +723,297 @@ enum Request {
     },
 }
 
-fn export(
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    schema_version: u32,
+    name: String,
+    template: crate::domain::Template,
+    dxvk: Option<crate::components::LockedDxvk>,
+    vkd3d: Option<crate::components::LockedVkd3d>,
+    nvapi: Option<crate::components::LockedNvapi>,
+    launch_settings: crate::launch_settings::LaunchSettings,
+    sync: crate::launch_settings::SyncPreference,
+}
+fn export_config(
     root: &Path,
-    runtime: &dyn RuntimeService,
-    environment_id: &str,
+    id: &str,
     path: &Path,
     work: &Work,
 ) -> Result<(Option<Environment>, Vec<String>)> {
+    let (environment, _) = JsonStorage::new(root.to_path_buf()).portable_metadata(id)?;
+    let (parent, destination) = export_destination(root, path)?;
+    let mut settings = environment.launch_settings;
+    settings.working_directory = None;
+    let config = Config {
+        schema_version: 1,
+        name: environment.name,
+        template: environment.template,
+        dxvk: environment.dxvk,
+        vkd3d: environment.vkd3d,
+        nvapi: environment.nvapi,
+        launch_settings: settings,
+        sync: environment.sync,
+    };
+    let bytes = frame_bytes(&config)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(&parent)?;
+    tmp.write_all(&bytes)?;
+    tmp.as_file().sync_all()?;
+    let _publish = work.state.lock().unwrap();
+    work.check()?;
+    tmp.persist_noclobber(destination)
+        .map_err(|e| error("backup_publish_failed", e.error.to_string()))?;
+    sync_dir(&parent)?;
+    Ok((None, vec!["Configuration only: no prefix files, shortcuts, runner binding or working directory. Review opaque environment variables on import.".into()]))
+}
+fn import_config(
+    root: &Path,
+    path: &Path,
+    name: &str,
+    work: &Work,
+) -> Result<(Option<Environment>, Vec<String>)> {
+    let mut file = open_regular(path)?;
+    let before = file.metadata()?;
+    let mut bytes = vec![];
+    (&mut file)
+        .take(MAX_FRAME as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    let after = file.metadata()?;
+    if before.len() != after.len()
+        || before.mtime() != after.mtime()
+        || before.mtime_nsec() != after.mtime_nsec()
+        || before.ctime() != after.ctime()
+        || before.ctime_nsec() != after.ctime_nsec()
+    {
+        return Err(invalid("Configuration file changed while reading"));
+    }
+    if bytes.len() > MAX_FRAME {
+        return Err(invalid("Configuration file exceeds 8 MiB"));
+    }
+    let mut config: Config = serde_json::from_slice(&bytes)
+        .map_err(|e| invalid(format!("Invalid environment configuration: {e}")))?;
+    if config.schema_version != 1 {
+        return Err(invalid("Unsupported environment configuration schema"));
+    }
+    validate_name(&config.name)?;
+    config.launch_settings.working_directory = None;
+    config.launch_settings.validate()?;
+    let id = unique("env")?;
+    let environment = Environment {
+        id: id.clone(),
+        name: validate_name(name)?.to_owned(),
+        template: config.template,
+        dxvk: config.dxvk,
+        vkd3d: config.vkd3d,
+        nvapi: config.nvapi,
+        launch_settings: config.launch_settings,
+        sync: config.sync,
+        managed_runtime_id: None,
+        ignored_programs: vec![],
+    };
+    validate_graphics(&environment)?;
+    let (env_root, _stage, data) = new_stage(root)?;
+    plain_dir(&data.join("prefix"), true)?;
+    publish(root, environment, vec![], &data, &env_root.join(id), work,
+        vec!["Fresh environment; runner binding and applications are not imported. Install required components manually and review settings before launching.".into()])
+}
+struct MetadataCollector(Extracted);
+impl TreeSink for MetadataCollector {
+    fn entry(&mut self, entry: &PortableEntry) -> Result<()> {
+        let path = rel_path(&entry.path)?;
+        if entry.kind == PortableKind::Symlink {
+            self.0.symlinks.push((
+                path.clone(),
+                path_bytes(
+                    entry
+                        .target
+                        .as_ref()
+                        .ok_or_else(|| invalid("Missing symlink target"))?,
+                )?,
+            ));
+        }
+        self.0.app_files.insert(path, entry.kind.clone());
+        Ok(())
+    }
+    fn bytes(&mut self, _: &[u8]) -> Result<()> {
+        Ok(())
+    }
+}
+fn collected(stage: &Path, work: &Work) -> Result<Extracted> {
+    let mut collector = MetadataCollector(Extracted {
+        symlinks: vec![],
+        app_files: HashMap::new(),
+    });
+    portable_tree(stage, Some(&mut collector), &mut |b| work.progress(b))?;
+    Ok(collector.0)
+}
+fn publish(
+    root: &Path,
+    environment: Environment,
+    applications: Vec<Application>,
+    data: &Path,
+    destination: &Path,
+    work: &Work,
+    warnings: Vec<String>,
+) -> Result<(Option<Environment>, Vec<String>)> {
+    sync_dir(data)?;
+    work.phase("publishing_environment");
+    let _publish = work.state.lock().unwrap();
+    work.check()?;
+    JsonStorage::new(root.to_path_buf()).publish_portable(
+        environment.clone(),
+        applications,
+        data,
+        destination,
+    )?;
+    Ok((Some(environment), warnings))
+}
+fn duplicate(
+    root: &Path,
+    runtime: &dyn RuntimeService,
+    id: &str,
+    name: &str,
+    work: &Work,
+) -> Result<(Option<Environment>, Vec<String>)> {
     let storage = JsonStorage::new(root.to_path_buf());
-    let prefix = storage.prefix(environment_id)?;
+    let prefix = storage.prefix(id)?;
     let live = prefix.parent().unwrap();
     let _lease = crate::prefix_lock::acquire(&prefix)?;
     quiescent(&prefix)?;
-    let (environment, applications) = storage.portable_metadata(environment_id)?;
+    let (environment, applications) = storage.portable_metadata(id)?;
     runtime.check_stopped(&prefix, environment.managed_runtime_id.as_deref())?;
+    let (env_root, _stage, data) = new_stage(root)?;
+    work.phase("copying_prefix");
+    let digest = walk_tree(live, Some(&data), false, &mut |b| work.progress(b))?;
+    work.phase("checking_source");
+    if walk_tree(live, None, false, &mut |b| work.progress(b))? != digest
+        || walk_tree(&data, None, false, &mut |b| work.progress(b))? != digest
+    {
+        return Err(error("prefix_changed", "Prefix changed during duplication"));
+    }
+    quiescent(&prefix)?;
+    runtime.check_stopped(&prefix, environment.managed_runtime_id.as_deref())?;
+    if storage.portable_metadata(id)? != (environment.clone(), applications.clone()) {
+        return Err(error(
+            "environment_changed",
+            "Environment settings changed during duplication",
+        ));
+    }
+    let manifest = Manifest {
+        schema_version: 2,
+        managed_runtime_id: environment.managed_runtime_id.clone(),
+        source_prefix: prefix
+            .to_str()
+            .ok_or_else(|| invalid("Prefix path not UTF-8"))?
+            .into(),
+        environment,
+        applications,
+    };
+    let new_id = unique("env")?;
+    let destination = env_root.join(&new_id);
+    let extracted = collected(&data, work)?;
+    let (environment, applications, warnings) = rebase_manifest(
+        manifest,
+        &data,
+        &destination,
+        new_id,
+        name,
+        extracted,
+        false,
+    )?;
+    publish(
+        root,
+        environment,
+        applications,
+        &data,
+        &destination,
+        work,
+        warnings,
+    )
+}
+fn external_import(
+    root: &Path,
+    path: &Path,
+    name: &str,
+    confirmed_stopped: bool,
+    work: &Work,
+) -> Result<(Option<Environment>, Vec<String>)> {
+    if !confirmed_stopped {
+        return Err(error(
+            "external_prefix_active",
+            "Confirm that all external Wine programs and its wineserver are stopped before importing",
+        ));
+    }
+    let source = path.canonicalize()?;
+    if source != path || !fs::symlink_metadata(path)?.is_dir() {
+        return Err(invalid(
+            "Select a real absolute prefix directory without symlink ancestors",
+        ));
+    }
+    fs::create_dir_all(root)?;
+    let managed_root = root.canonicalize()?;
+    if source.starts_with(&managed_root) || managed_root.starts_with(&source) {
+        return Err(invalid(
+            "Use Duplicate for Cellar environments; external source may not overlap managed data",
+        ));
+    }
+    for registry in ["system.reg", "user.reg"] {
+        if !fs::symlink_metadata(source.join(registry)).is_ok_and(|m| m.is_file()) {
+            return Err(error(
+                "prefix_not_initialized",
+                "Select the actual Wine prefix directory containing regular system.reg and user.reg files",
+            ));
+        }
+    }
+    let (env_root, _stage, data) = new_stage(root)?;
+    let prefix = data.join("prefix");
+    plain_dir(&prefix, true)?;
+    work.phase("copying_external_prefix");
+    let digest = walk_external_prefix(&source, Some(&prefix), &mut |b| work.progress(b))?;
+    work.phase("checking_source");
+    if walk_external_prefix(&source, None, &mut |b| work.progress(b))? != digest
+        || walk_external_prefix(&prefix, None, &mut |b| work.progress(b))? != digest
+    {
+        return Err(error(
+            "prefix_changed",
+            "External Wine prefix changed while copying; close external Wine first",
+        ));
+    }
+    let new_id = unique("env")?;
+    let destination = env_root.join(&new_id);
+    let environment = Environment {
+        id: new_id.clone(),
+        name: name.into(),
+        template: crate::domain::Template::Custom,
+        dxvk: None,
+        vkd3d: None,
+        nvapi: None,
+        launch_settings: Default::default(),
+        sync: Default::default(),
+        managed_runtime_id: None,
+        ignored_programs: vec![],
+    };
+    let manifest = Manifest {
+        schema_version: 2,
+        environment,
+        managed_runtime_id: None,
+        source_prefix: source
+            .to_str()
+            .ok_or_else(|| invalid("Prefix path not UTF-8"))?
+            .into(),
+        applications: vec![],
+    };
+    let extracted = collected(&data, work)?;
+    let (environment, apps, mut warnings) =
+        rebase_manifest(manifest, &data, &destination, new_id, name, extracted, true)?;
+    if fs::symlink_metadata(prefix.join("bottle.yml")).is_ok_and(|m| m.is_file()) {
+        warnings.push("Bottles metadata detected and copied as inert data; Bottles runner and settings are not translated.".into());
+    }
+    warnings.push("Imported external prefix files only. No foreign scripts or Wine were executed. Use compatible system Wine; existing external prefixes remain unbound and cannot be adopted by a managed runner automatically. Foreign launcher metadata, runner bindings, registry references and graphics configuration are not translated. Review external mappings before launch.".into());
+    publish(root, environment, apps, &data, &destination, work, warnings)
+}
+
+fn export_destination(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf)> {
     let out_parent = path
         .parent()
         .ok_or_else(|| invalid("Backup path has no parent"))?
@@ -743,6 +1037,24 @@ fn export(
             "Choose a new backup filename; existing files are never overwritten",
         ));
     }
+    Ok((out_parent, destination))
+}
+
+fn export(
+    root: &Path,
+    runtime: &dyn RuntimeService,
+    environment_id: &str,
+    path: &Path,
+    work: &Work,
+) -> Result<(Option<Environment>, Vec<String>)> {
+    let storage = JsonStorage::new(root.to_path_buf());
+    let prefix = storage.prefix(environment_id)?;
+    let live = prefix.parent().unwrap();
+    let _lease = crate::prefix_lock::acquire(&prefix)?;
+    quiescent(&prefix)?;
+    let (environment, applications) = storage.portable_metadata(environment_id)?;
+    runtime.check_stopped(&prefix, environment.managed_runtime_id.as_deref())?;
+    let (out_parent, destination) = export_destination(root, path)?;
     let mut tmp = tempfile::NamedTempFile::new_in(&out_parent)?;
     if applications.len() > 4096 {
         return Err(invalid("Too many application shortcuts in one backup"));
@@ -800,6 +1112,28 @@ fn export(
     sync_dir(&out_parent)?;
     Ok((None,vec!["Backup contains prefix files and environment metadata only; runner packages and external drives are not included.".into()]))
 }
+fn new_stage(root: &Path) -> Result<(PathBuf, tempfile::TempDir, PathBuf)> {
+    fs::create_dir_all(root)?;
+    let env_root = root.canonicalize()?.join("environments");
+    plain_dir(&env_root, true)?;
+    // The extraction stage is private and its parent must not be replaceable
+    // by other local users while absolute staging paths are used.
+    for dir in [env_root.parent().unwrap(), env_root.as_path()] {
+        let meta = fs::symlink_metadata(dir)?;
+        if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+            return Err(invalid(
+                "Backup import requires an owned, non-shared data directory",
+            ));
+        }
+    }
+    let stage = tempfile::Builder::new()
+        .prefix(".import-stage-")
+        .tempdir_in(&env_root)?;
+    let data = stage.path().join("data");
+    plain_dir(&data, true)?;
+    Ok((env_root, stage, data))
+}
+
 fn import(
     root: &Path,
     path: &Path,
@@ -825,24 +1159,7 @@ fn import(
     if !(1..=2).contains(&manifest.schema_version) {
         return Err(invalid("Unsupported backup schema"));
     }
-    fs::create_dir_all(root)?;
-    let env_root = root.canonicalize()?.join("environments");
-    plain_dir(&env_root, true)?;
-    // The extraction stage is private and its parent must not be replaceable
-    // by other local users while absolute staging paths are used.
-    for dir in [env_root.parent().unwrap(), env_root.as_path()] {
-        let meta = fs::symlink_metadata(dir)?;
-        if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
-            return Err(invalid(
-                "Backup import requires an owned, non-shared data directory",
-            ));
-        }
-    }
-    let stage = tempfile::Builder::new()
-        .prefix(".import-stage-")
-        .tempdir_in(&env_root)?;
-    let data = stage.path().join("data");
-    plain_dir(&data, true)?;
+    let (env_root, _stage, data) = new_stage(root)?;
     work.phase("extracting_prefix");
     let extracted = extract(&mut reader, &data, &sha(&bytes), work)?;
     let after = reader.get_ref().metadata()?;
@@ -857,7 +1174,7 @@ fn import(
     let new_id = unique("env")?;
     let final_path = env_root.join(&new_id);
     let (environment, applications, warnings) =
-        rebase_manifest(manifest, &data, &final_path, new_id, name, extracted)?;
+        rebase_manifest(manifest, &data, &final_path, new_id, name, extracted, false)?;
     sync_dir(&data)?;
     work.phase("publishing_environment");
     let _publish = work.state.lock().unwrap();
@@ -900,17 +1217,42 @@ impl PortableBackups {
             Request::Export {
                 environment_id,
                 path,
-            } => (BackupOperation::Export, Some(environment_id.clone()), path),
-            Request::Import { path, .. } => (BackupOperation::Import, None, path),
+            } => (
+                BackupOperation::Export,
+                Some(environment_id.clone()),
+                Some(path),
+            ),
+            Request::Import { path, .. } => (BackupOperation::Import, None, Some(path)),
+            Request::Duplicate { environment_id, .. } => (
+                BackupOperation::Duplicate,
+                Some(environment_id.clone()),
+                None,
+            ),
+            Request::ExportConfig {
+                environment_id,
+                path,
+            } => (
+                BackupOperation::ExportConfig,
+                Some(environment_id.clone()),
+                Some(path),
+            ),
+            Request::ImportConfig { path, .. } => (BackupOperation::ImportConfig, None, Some(path)),
+            Request::ImportExternal { path, .. } => {
+                (BackupOperation::ImportExternal, None, Some(path))
+            }
         };
-        if !valid_absolute(path) || path.as_os_str().as_bytes().len() > 4096 {
+        if path
+            .is_some_and(|path| !valid_absolute(path) || path.as_os_str().as_bytes().len() > 4096)
+        {
             return Err(invalid("Choose an absolute local backup file path"));
         }
         let state = BackupTask {
             id: unique("backup-task")?,
             operation,
             environment_id: id,
-            path: path.to_string_lossy().into(),
+            path: path
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             status: TaskStatus::Running,
             phase: "preparing".into(),
             bytes_processed: 0,
@@ -934,6 +1276,22 @@ impl PortableBackups {
                         path,
                     } => export(&root, runtime.as_ref(), &environment_id, &path, &worker),
                     Request::Import { path, name } => import(&root, &path, &name, &worker),
+                    Request::Duplicate {
+                        environment_id,
+                        name,
+                    } => duplicate(&root, runtime.as_ref(), &environment_id, &name, &worker),
+                    Request::ExportConfig {
+                        environment_id,
+                        path,
+                    } => export_config(&root, &environment_id, &path, &worker),
+                    Request::ImportConfig { path, name } => {
+                        import_config(&root, &path, &name, &worker)
+                    }
+                    Request::ImportExternal {
+                        path,
+                        name,
+                        confirmed_stopped,
+                    } => external_import(&root, &path, &name, confirmed_stopped, &worker),
                 };
                 // Keep the component gate until export/import has fully
                 // published or rolled back, then report terminal status.
@@ -953,6 +1311,36 @@ impl PortableBackups {
         self.start(Request::Import {
             path: path.into(),
             name: validate_name(name)?.into(),
+        })
+    }
+    pub fn duplicate(&self, id: &str, name: &str) -> Result<BackupTask> {
+        self.start(Request::Duplicate {
+            environment_id: id.into(),
+            name: validate_name(name)?.into(),
+        })
+    }
+    pub fn export_config(&self, id: &str, path: &str) -> Result<BackupTask> {
+        self.start(Request::ExportConfig {
+            environment_id: id.into(),
+            path: path.into(),
+        })
+    }
+    pub fn import_config(&self, path: &str, name: &str) -> Result<BackupTask> {
+        self.start(Request::ImportConfig {
+            path: path.into(),
+            name: validate_name(name)?.into(),
+        })
+    }
+    pub fn import_external(
+        &self,
+        path: &str,
+        name: &str,
+        confirmed_stopped: bool,
+    ) -> Result<BackupTask> {
+        self.start(Request::ImportExternal {
+            path: path.into(),
+            name: validate_name(name)?.into(),
+            confirmed_stopped,
         })
     }
     pub fn tasks(&self) -> Result<Vec<BackupTask>> {

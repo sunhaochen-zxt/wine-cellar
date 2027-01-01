@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 pub enum BackupOperation {
     Export,
     Import,
+    Duplicate,
+    ExportConfig,
+    ImportConfig,
+    ImportExternal,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

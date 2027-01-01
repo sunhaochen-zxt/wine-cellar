@@ -230,6 +230,11 @@ fn portable_roundtrip_rebases_shortcuts_and_preserves_mapping_text() {
     )
     .unwrap();
     let backup = tmp.path().join("backup.cellar");
+    let ignored_id = "a".repeat(64);
+    c.ok(
+        "ignore_discovered_program",
+        json!({"environment_id":env,"program_id":ignored_id,"ignored":true}),
+    );
     let exported = c.ok("export_backup", json!({"environment_id":env,"path":backup}));
     let exported = wait_backup(&mut c, &exported);
     assert_eq!(exported["status"], "succeeded", "{exported}");
@@ -249,6 +254,10 @@ fn portable_roundtrip_rebases_shortcuts_and_preserves_mapping_text() {
     let imported = other.ok("import_backup", json!({"path":backup,"name":"Restored"}));
     let imported = wait_backup(&mut other, &imported);
     assert_eq!(imported["status"], "succeeded", "{imported}");
+    assert_eq!(
+        imported["environment"]["ignored_programs"],
+        json!([ignored_id])
+    );
     let new = imported["environment_id"].as_str().unwrap();
     assert_ne!(new, &env);
     let new_prefix = other_root.join("environments").join(new).join("prefix");
@@ -602,5 +611,222 @@ fn explicit_deletion_keeps_other_environments_external_targets_and_exported_back
     assert_eq!(
         c.call("prefix_diagnostics", json!({"environment_id":env}))["error"]["code"],
         "environment_not_found"
+    );
+}
+
+#[test]
+fn duplicate_config_and_external_import_preserve_source_and_never_execute_foreign_metadata() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = fixture(tmp.path());
+    let root = tmp.path().join("data");
+    let mut c = Client::new(&root, &bin);
+    let env = c.env("Original");
+    let bootstrap = tmp.path().join("bootstrap.exe");
+    fs::write(&bootstrap, b"MZ").unwrap();
+    let session = result_id(&c.start(&env, &bootstrap, &[]));
+    c.wait(&session, &["exited", "failed"]);
+    let parent = root.join("environments").join(&env);
+    let prefix = parent.join("prefix");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while parent.join(".session-active").exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    fs::create_dir(prefix.join("drive_c")).unwrap();
+    let exe = prefix.join("drive_c/app.exe");
+    fs::write(&exe, b"MZ original").unwrap();
+    fs::hard_link(&exe, prefix.join("linked.exe")).unwrap();
+    let outside = tmp.path().join("outside");
+    fs::write(&outside, b"outside only").unwrap();
+    symlink(&outside, prefix.join("outside-map")).unwrap();
+    symlink(&exe, prefix.join("internal-map")).unwrap();
+    c.ok("set_launch_settings",json!({"environment_id":env,"sync":"fsync","settings":{"working_directory":prefix.join("drive_c"),"environment":{"FIXTURE":"value"}}}));
+    let app=c.ok("register_application",json!({"name":"App","launch":{"environment_id":env,"runtime_id":"system-wine","executable":exe,"arguments":["literal arg",""]}}));
+    // Active lease must block duplicate.
+    let hold = result_id(&c.start(&env, &exe, &["hold"]));
+    c.wait(&hold, &["running"]);
+    let task = c.ok(
+        "duplicate_environment",
+        json!({"environment_id":env,"name":"Blocked"}),
+    );
+    assert_eq!(
+        wait_backup(&mut c, &task)["error"]["code"],
+        "environment_busy"
+    );
+    c.ok("stop_session", json!({"session_id":hold,"mode":"force"}));
+    c.wait(&hold, &["exited", "failed"]);
+    let task = c.ok(
+        "duplicate_environment",
+        json!({"environment_id":env,"name":"A duplicate"}),
+    );
+    let done = wait_backup(&mut c, &task);
+    assert_eq!(done["status"], "succeeded", "{done}");
+    let new = done["environment_id"].as_str().unwrap();
+    let new_prefix = root.join("environments").join(new).join("prefix");
+    let new_exe = new_prefix.join("drive_c/app.exe");
+    assert_eq!(fs::read(&new_exe).unwrap(), b"MZ original");
+    assert_eq!(
+        fs::metadata(&new_exe).unwrap().ino(),
+        fs::metadata(new_prefix.join("linked.exe")).unwrap().ino()
+    );
+    assert_ne!(
+        fs::metadata(&new_exe).unwrap().ino(),
+        fs::metadata(&exe).unwrap().ino()
+    );
+    assert_eq!(
+        fs::read_link(new_prefix.join("outside-map")).unwrap(),
+        outside
+    );
+    assert_eq!(
+        fs::read_link(new_prefix.join("internal-map")).unwrap(),
+        new_exe
+    );
+    let apps = c.ok("list_applications", Value::Null);
+    let duplicate = apps
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["launch"]["environment_id"] == new)
+        .unwrap();
+    assert_ne!(duplicate["id"], app["id"]);
+    assert_eq!(duplicate["launch"]["executable"], json!(new_exe));
+    assert_eq!(duplicate["launch"]["arguments"], json!(["literal arg", ""]));
+    assert_eq!(
+        done["environment"]["launch_settings"]["working_directory"],
+        json!(new_prefix.join("drive_c"))
+    );
+    fs::write(new_exe, b"changed duplicate").unwrap();
+    assert_eq!(fs::read(&exe).unwrap(), b"MZ original");
+    // Configuration only: no prefix bytes, programs, runner binding or host cwd.
+    let config = tmp.path().join("profile.json");
+    let task = c.ok("export_config", json!({"environment_id":env,"path":config}));
+    assert_eq!(wait_backup(&mut c, &task)["status"], "succeeded");
+    let bytes = fs::read(&config).unwrap();
+    let json_config: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(json_config.get("applications").is_none());
+    assert!(json_config.get("managed_runtime_id").is_none());
+    assert_eq!(
+        json_config["launch_settings"]["working_directory"],
+        Value::Null
+    );
+    assert_eq!(json_config["sync"], "fsync");
+    let task = c.ok("import_config", json!({"path":config,"name":"Config only"}));
+    let done = wait_backup(&mut c, &task);
+    assert_eq!(done["status"], "succeeded", "{done}");
+    let cfg_id = done["environment_id"].as_str().unwrap();
+    assert_eq!(
+        fs::read_dir(root.join("environments").join(cfg_id).join("prefix"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(
+        done["environment"]["launch_settings"]["environment"]["FIXTURE"],
+        "value"
+    );
+    assert_eq!(
+        c.ok("list_applications", Value::Null)
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let task = c.ok("export_config", json!({"environment_id":env,"path":config}));
+    assert_eq!(wait_backup(&mut c, &task)["error"]["code"], "backup_exists");
+    assert_eq!(fs::read(&config).unwrap(), bytes);
+    // Arbitrary external prefix folder. Metadata is never executed.
+    let foreign = tmp.path().join("foreign-bottle");
+    fs::create_dir_all(foreign.join("drive_c")).unwrap();
+    fs::write(foreign.join("system.reg"), b"system").unwrap();
+    fs::write(foreign.join("user.reg"), b"user").unwrap();
+    fs::write(foreign.join("drive_c/foreign.exe"), b"MZ external").unwrap();
+    fs::write(
+        foreign.join("bottle.yml"),
+        b"Runner: foreign-script\nCommand: touch SHOULD_NOT_RUN",
+    )
+    .unwrap();
+    symlink(&outside, foreign.join("outside-map")).unwrap();
+    symlink(
+        foreign.join("drive_c/foreign.exe"),
+        foreign.join("internal-map"),
+    )
+    .unwrap();
+    let task = c.ok(
+        "import_external_prefix",
+        json!({"path":foreign,"name":"Not confirmed","confirmed_stopped":false}),
+    );
+    assert_eq!(
+        wait_backup(&mut c, &task)["error"]["code"],
+        "external_prefix_active"
+    );
+    let task = c.ok(
+        "import_external_prefix",
+        json!({"path":foreign,"name":"Foreign copy","confirmed_stopped":true}),
+    );
+    let done = wait_backup(&mut c, &task);
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert!(
+        done["warnings"]
+            .to_string()
+            .contains("Bottles metadata detected")
+    );
+    let imported = root
+        .join("environments")
+        .join(done["environment_id"].as_str().unwrap())
+        .join("prefix");
+    assert_eq!(
+        fs::read(imported.join("drive_c/foreign.exe")).unwrap(),
+        b"MZ external"
+    );
+    assert_eq!(
+        fs::read_link(imported.join("internal-map")).unwrap(),
+        imported.join("drive_c/foreign.exe")
+    );
+    assert_eq!(
+        fs::read_link(imported.join("outside-map")).unwrap(),
+        outside
+    );
+    assert_eq!(
+        fs::read(foreign.join("drive_c/foreign.exe")).unwrap(),
+        b"MZ external"
+    );
+    assert_eq!(fs::read(&outside).unwrap(), b"outside only");
+    assert!(!foreign.join("SHOULD_NOT_RUN").exists());
+    let alias = tmp.path().join("alias");
+    symlink(&foreign, &alias).unwrap();
+    let task = c.ok(
+        "import_external_prefix",
+        json!({"path":alias,"name":"Alias rejected","confirmed_stopped":true}),
+    );
+    assert_eq!(wait_backup(&mut c, &task)["status"], "failed");
+    // An external source containing a special file is not a supported copy.
+    let fifo = foreign.join("unsupported-fifo");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let task = c.ok(
+        "import_external_prefix",
+        json!({"path":foreign,"name":"Special file rejected","confirmed_stopped":true}),
+    );
+    assert_eq!(
+        wait_backup(&mut c, &task)["error"]["code"],
+        "unsafe_snapshot"
+    );
+    assert!(fs::symlink_metadata(&fifo).is_ok());
+    assert_eq!(
+        c.ok("list_environments", Value::Null)
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(
+        c.ok("list_snapshots", json!({"environment_id":env})),
+        json!([])
     );
 }

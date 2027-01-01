@@ -843,6 +843,23 @@ impl SnapshotService for LinuxSnapshots {
     fn import_backup(&self, path: &str, name: &str) -> Result<crate::portable::BackupTask> {
         self.portable.import(path, name)
     }
+    fn duplicate_environment(&self, id: &str, name: &str) -> Result<crate::portable::BackupTask> {
+        self.portable.duplicate(id, name)
+    }
+    fn export_config(&self, id: &str, path: &str) -> Result<crate::portable::BackupTask> {
+        self.portable.export_config(id, path)
+    }
+    fn import_config(&self, path: &str, name: &str) -> Result<crate::portable::BackupTask> {
+        self.portable.import_config(path, name)
+    }
+    fn import_external_prefix(
+        &self,
+        path: &str,
+        name: &str,
+        confirmed_stopped: bool,
+    ) -> Result<crate::portable::BackupTask> {
+        self.portable.import_external(path, name, confirmed_stopped)
+    }
     fn backup_tasks(&self) -> Result<Vec<crate::portable::BackupTask>> {
         self.portable.tasks()
     }

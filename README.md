@@ -4,7 +4,7 @@ An open-source, cross-platform Wine environment manager for Android and Linux, b
 
 > Wine Cellar 是一个面向 Android 和 Linux 的跨平台 Wine 环境管理器。核心理念是像 Bottles 一样管理相互独立的 Windows 应用环境，而不是只做游戏启动器。
 
-**Status: Linux development preview.** Linux supports private Wine prefixes, editable saved shortcuts and literal launch arguments, concurrent per-program launches, reconnectable session management, bounded persistent logs and identity-checked Windows process control. The catalog includes verified standard glibc WoW64 and multilib Wine runners, explicit local archive import, DXVK, VKD3D-Proton and DXVK-NVAPI with independent DLL transactions, and reference-aware component removal. Environment defaults and per-program overrides, optional MangoHud/GameMode, and typed native Wine tools are available. Stopped-prefix snapshots, portable backup/import, explicit deletion, direct runner switching and optional isolated migration are implemented. Dependency installation remains manual with an extension contract; Android is deferred until Linux is stable. GPU and application compatibility depend on the selected runtime, host and display; see [validation](docs/DEVELOPMENT.md) and [Linux compatibility](docs/LINUX_COMPATIBILITY.md). No releases are available.
+**Status: Linux development preview.** Linux supports private Wine prefixes, editable saved shortcuts and literal launch arguments, concurrent per-program launches, reconnectable session management, bounded persistent logs and identity-checked Windows process control. The catalog includes verified standard glibc WoW64 and multilib Wine runners, explicit local archive import, DXVK, VKD3D-Proton and DXVK-NVAPI with independent DLL transactions, and reference-aware component removal. Desktop entries, a native CLI, explicit Start Menu discovery, and direct environment duplication/config/external import are available. Environment defaults and per-program overrides, optional MangoHud/GameMode, and typed native Wine tools are available. Stopped-prefix snapshots, portable backup/import, explicit deletion, direct runner switching and optional isolated migration are implemented. Dependency installation remains manual with an extension contract; Android is deferred until Linux is stable. GPU and application compatibility depend on the selected runtime, host and display; see [validation](docs/DEVELOPMENT.md) and [Linux compatibility](docs/LINUX_COMPATIBILITY.md). No releases are available.
 
 ## Goals
 
@@ -241,3 +241,36 @@ versions does not require editing each shortcut. Direct launch requests still
 must match the bound runner. Wine's own update and 32/64-bit console tests
 are not proof that every application works; attempting a downgrade can fail,
 in which case the original remains active. No isolated migration or full snapshot is performed automatically.
+
+## Desktop and command-line integration (Linux)
+
+The release includes `wine-cellar-cli` beside the manager. Run
+`./wine-cellar-cli --help` for explicit commands, e.g.
+`./wine-cellar-cli list applications`, `./wine-cellar-cli run APP_ID`,
+`./wine-cellar-cli list sessions` and `./wine-cellar-cli logs SESSION_ID`.
+Add `--json` before the command for machine-readable successful results.
+Direct EXE arguments after `--` are literal, not shell commands. CLI and
+Flutter use the same private per-user daemon; launching from a terminal
+or application menu does not spawn a different prefix manager.
+
+From a saved program in Library, choose **Desktop integration → Add
+desktop entry**. This creates a user-local application menu entry pointing
+to its stable application ID, so runner switching and later launch
+settings remain effective. The explicit remove operation only removes
+the matching Cellar entry, not the EXE or prefix. Existing desktop entries
+are not overwritten. Register the manager from Settings to provide an
+Open With option for local EXE/MSI files; file-open requests ask which
+environment to use and then show the normal launch/install dialog.
+No MIME default is changed. If the extracted bundle moves, remove and
+re-register its entries. No Steam library or system-wide writes are made.
+
+The Library also offers [explicit Start Menu program discovery](docs/PROGRAM_DISCOVERY.md),
+including local EXE paths and literal arguments from supported Wine
+shortcuts. The backup menu supports direct duplication, config-only
+export/import and copying in a user-selected stopped foreign Wine prefix.
+Foreign Bottles/Lutris metadata is not executed or silently translated;
+review runner and graphics settings before using an imported prefix.
+Prefix configuration and Wine tools offer explicit Windows versions,
+drive mappings, local font copies/removal, and optional PulseAudio and
+DXVK HUD settings. No operation automatically installs dependencies or
+creates a snapshot.

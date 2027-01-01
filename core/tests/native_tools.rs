@@ -129,6 +129,10 @@ fn tools_use_selected_prefix_runner_exact_arguments_and_sessions() {
     let msi_name = msi.file_name().unwrap().to_str().unwrap();
     let commands = [
         (json!({"kind":"winecfg"}), vec!["winecfg.exe"]),
+        (
+            json!({"kind":"windows_version","version":"win10"}),
+            vec!["winecfg.exe", "/v", "win10"],
+        ),
         (json!({"kind":"regedit"}), vec!["regedit.exe"]),
         (
             json!({"kind":"console"}),
@@ -204,6 +208,10 @@ fn rejects_untyped_commands_dimensions_invalid_msi_and_arbitrary_exe() {
     for (tool, expected) in [
         (json!({"kind":"powershell"}), "invalid_request"),
         (
+            json!({"kind":"windows_version","version":"--unsafe"}),
+            "invalid_request",
+        ),
+        (
             json!({"kind":"winecfg","arguments":["--anything"]}),
             "invalid_request",
         ),
@@ -233,5 +241,180 @@ fn rejects_untyped_commands_dimensions_invalid_msi_and_arbitrary_exe() {
             .join(env)
             .join("prefix/system.reg")
             .exists()
+    );
+}
+
+#[test]
+fn direct_prefix_configuration_scopes_drives_fonts_and_idle_lock() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let data = dir.path().join("data");
+    let mut core = Client::new(&data, &bin);
+    let env = core.env();
+    let prefix = data.join("environments").join(&env).join("prefix");
+    let config =
+        |op: Value| json!({"environment_id":env,"runtime_id":"system-wine","operation":op});
+    assert_eq!(
+        core.call("configure_prefix", config(json!({"kind":"inspect"})))["status"],
+        "error"
+    );
+    let session = core.ok("launch_tool", request(&env, json!({"kind":"winecfg"})));
+    assert_eq!(
+        core.wait(session["id"].as_str().unwrap())["state"],
+        "exited"
+    );
+    let drives = prefix.join("dosdevices");
+    let fonts = prefix.join("drive_c/windows/Fonts");
+    fs::create_dir_all(&drives).unwrap();
+    fs::create_dir_all(&fonts).unwrap();
+    symlink("../drive_c", drives.join("c:")).unwrap();
+    symlink("/", drives.join("z:")).unwrap();
+    let source = dir.path().join("user data");
+    fs::create_dir(&source).unwrap();
+    let source_file = source.join("file");
+    fs::write(&source_file, b"preserve").unwrap();
+    let inspect = core.ok("configure_prefix", config(json!({"kind":"inspect"})));
+    assert_eq!(inspect["drives"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        core.call(
+            "configure_prefix",
+            config(json!({"kind":"add_drive","letter":"C","path":source}))
+        )["error"]["code"],
+        "invalid_drive"
+    );
+    let mapped = core.ok(
+        "configure_prefix",
+        config(json!({"kind":"add_drive","letter":"D","path":source})),
+    );
+    assert_eq!(mapped["drives"][1]["letter"], "D");
+    assert_eq!(fs::read_link(drives.join("d:")).unwrap(), source);
+    assert_eq!(
+        core.call(
+            "configure_prefix",
+            config(json!({"kind":"add_drive","letter":"d","path":source}))
+        )["error"]["code"],
+        "drive_exists"
+    );
+    let lease = wine_cellar_core::prefix_lock::acquire(&prefix).unwrap();
+    assert_eq!(
+        core.call(
+            "configure_prefix",
+            config(json!({"kind":"remove_drive","letter":"D"}))
+        )["error"]["code"],
+        "environment_busy"
+    );
+    drop(lease);
+    core.ok(
+        "configure_prefix",
+        config(json!({"kind":"remove_drive","letter":"D"})),
+    );
+    assert_eq!(fs::read(&source_file).unwrap(), b"preserve");
+    assert!(!drives.join("d:").exists());
+    fs::write(drives.join("e:"), b"ordinary file").unwrap();
+    assert_eq!(
+        core.call(
+            "configure_prefix",
+            config(json!({"kind":"remove_drive","letter":"E"}))
+        )["error"]["code"],
+        "invalid_drive"
+    );
+    symlink("/dev/null", drives.join("f::")).unwrap();
+    assert_eq!(
+        core.call(
+            "configure_prefix",
+            config(json!({"kind":"add_drive","letter":"F","path":source}))
+        )["error"]["code"],
+        "drive_exists"
+    );
+    let local = dir.path().join("Example font.ttf");
+    let bytes = b"\x00\x01\x00\x00fixturefont";
+    fs::write(&local, bytes).unwrap();
+    let imported = core.ok(
+        "configure_prefix",
+        config(json!({"kind":"install_font","path":local})),
+    );
+    let name = imported["fonts"][0].as_str().unwrap();
+    let copied = fonts.join(name);
+    assert_eq!(fs::read(&copied).unwrap(), bytes);
+    assert_eq!(
+        core.call(
+            "configure_prefix",
+            config(json!({"kind":"install_font","path":local}))
+        )["error"]["code"],
+        "font_exists"
+    );
+    let existing = fonts.join("preexisting.ttf");
+    fs::write(&existing, bytes).unwrap();
+    assert_eq!(
+        core.call(
+            "configure_prefix",
+            config(json!({"kind":"remove_font","name":"preexisting.ttf"}))
+        )["error"]["code"],
+        "invalid_font"
+    );
+    assert!(existing.exists());
+    fs::write(&copied, b"\x00\x01\x00\x00tamperedfont").unwrap();
+    assert_eq!(
+        core.call(
+            "configure_prefix",
+            config(json!({"kind":"remove_font","name":name}))
+        )["error"]["code"],
+        "font_modified"
+    );
+    fs::write(&copied, bytes).unwrap();
+    core.ok(
+        "configure_prefix",
+        config(json!({"kind":"remove_font","name":name})),
+    );
+    assert!(!copied.exists());
+    assert_eq!(fs::read(&local).unwrap(), bytes);
+    fs::rename(&fonts, prefix.join("oldfonts")).unwrap();
+    symlink(&source, &fonts).unwrap();
+    assert_eq!(
+        core.call(
+            "configure_prefix",
+            config(json!({"kind":"install_font","path":local}))
+        )["error"]["code"],
+        "unsafe_prefix"
+    );
+    assert_eq!(fs::read(&source_file).unwrap(), b"preserve");
+}
+
+#[test]
+fn windows_version_native_tool_requires_exclusive_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let path = bin.join("wine");
+    let old = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        old.replace("printf 'prefix", "sleep 1\nprintf 'prefix"),
+    )
+    .unwrap();
+    let data = dir.path().join("data");
+    let mut core = Client::new(&data, &bin);
+    let env = core.env();
+    let session = core.ok(
+        "launch_tool",
+        request(&env, json!({"kind":"windows_version","version":"win7"})),
+    );
+    let blocked = core.call("launch_tool", request(&env, json!({"kind":"winecfg"})));
+    assert_eq!(blocked["error"]["code"], "environment_busy", "{blocked}");
+    assert_eq!(
+        core.wait(session["id"].as_str().unwrap())["state"],
+        "exited"
+    );
+    let ordinary = core.ok("launch_tool", request(&env, json!({"kind":"winecfg"})));
+    assert_eq!(
+        core.call(
+            "launch_tool",
+            request(&env, json!({"kind":"windows_version","version":"win10"}))
+        )["error"]["code"],
+        "environment_busy"
+    );
+    assert_eq!(
+        core.wait(ordinary["id"].as_str().unwrap())["state"],
+        "exited"
     );
 }

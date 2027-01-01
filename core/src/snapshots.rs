@@ -95,6 +95,23 @@ pub trait SnapshotService: Send + Sync {
     fn import_backup(&self, _path: &str, _name: &str) -> Result<crate::portable::BackupTask> {
         crate::portable::unsupported()
     }
+    fn duplicate_environment(&self, _id: &str, _name: &str) -> Result<crate::portable::BackupTask> {
+        crate::portable::unsupported()
+    }
+    fn export_config(&self, _id: &str, _path: &str) -> Result<crate::portable::BackupTask> {
+        crate::portable::unsupported()
+    }
+    fn import_config(&self, _path: &str, _name: &str) -> Result<crate::portable::BackupTask> {
+        crate::portable::unsupported()
+    }
+    fn import_external_prefix(
+        &self,
+        _path: &str,
+        _name: &str,
+        _confirmed_stopped: bool,
+    ) -> Result<crate::portable::BackupTask> {
+        crate::portable::unsupported()
+    }
     fn backup_tasks(&self) -> Result<Vec<crate::portable::BackupTask>> {
         Ok(vec![])
     }

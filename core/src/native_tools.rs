@@ -12,6 +12,7 @@ use std::{
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum NativeTool {
+    WindowsVersion { version: WindowsVersion },
     Winecfg {},
     Regedit {},
     Console {},
@@ -49,10 +50,38 @@ impl NativeToolRequest {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowsVersion {
+    Win11,
+    Win10,
+    Win81,
+    Win8,
+    Win7,
+    Vista,
+    Winxp,
+}
+impl WindowsVersion {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Win11 => "win11",
+            Self::Win10 => "win10",
+            Self::Win81 => "win81",
+            Self::Win8 => "win8",
+            Self::Win7 => "win7",
+            Self::Vista => "vista",
+            Self::Winxp => "winxp",
+        }
+    }
+}
+
+pub(crate) const VERSION_TOOL_LABEL: &str = "winecfg.exe (set Windows version)";
+
 impl NativeTool {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Winecfg {} => "winecfg.exe",
+            Self::WindowsVersion { .. } => VERSION_TOOL_LABEL,
             Self::Regedit {} => "regedit.exe",
             Self::Console {} => "wineconsole.exe",
             Self::MsiInstall { .. } => "msiexec.exe (install)",
@@ -67,6 +96,7 @@ impl NativeTool {
         let cwd = prefix.to_path_buf();
         let args = match self {
             Self::Winecfg {} => strings(&["winecfg.exe"]),
+            Self::WindowsVersion { version } => strings(&["winecfg.exe", "/v", version.wire()]),
             Self::Regedit {} => strings(&["regedit.exe"]),
             Self::Console {} => strings(&["wineconsole.exe", "cmd.exe"]),
             Self::Uninstaller {} => strings(&["uninstaller.exe"]),

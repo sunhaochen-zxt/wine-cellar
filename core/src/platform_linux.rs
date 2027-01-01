@@ -86,6 +86,35 @@ impl LinuxRuntime {
     }
 }
 impl RuntimeService for LinuxRuntime {
+    fn configure_prefix(
+        &self,
+        prefix: &Path,
+        runtime: &str,
+        operation: &crate::prefix_config::PrefixConfigOperation,
+    ) -> Result<crate::prefix_config::PrefixConfiguration> {
+        let _lock = crate::prefix_lock::acquire(prefix)?;
+        let parent = prefix
+            .parent()
+            .ok_or_else(|| CellarError::new("invalid_prefix", "Prefix has no parent"))?;
+        if fs::symlink_metadata(parent.join(".session-active")).is_ok() {
+            return Err(CellarError::new(
+                "recovery_required",
+                "Resolve the interrupted session in Prefix diagnostics before changing configuration",
+            ));
+        }
+        let binding = crate::runner_binding::read(parent)?;
+        if binding.as_ref().is_some_and(|id| id != runtime)
+            || binding.is_none() && runtime.starts_with("managed-")
+        {
+            return Err(CellarError::new(
+                "runner_locked",
+                "Choose the Wine runner already used to initialize this prefix",
+            ));
+        }
+        crate::prefix_config_linux::initialized(prefix)?;
+        self.check_stopped(prefix, Some(runtime))?;
+        crate::prefix_config_linux::apply(prefix, operation)
+    }
     fn game_tool_capabilities(&self) -> Vec<Capability> {
         crate::game_tools::HostGameTools::discover().capabilities()
     }

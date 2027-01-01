@@ -221,6 +221,7 @@ struct Walker<'a> {
     progress: &'a mut dyn FnMut(u64) -> Result<()>,
     sync_source: bool,
     portable: bool,
+    managed_top: bool,
     sink: Option<&'a mut dyn TreeSink>,
 }
 impl Walker<'_> {
@@ -282,7 +283,7 @@ impl Walker<'_> {
         let mut found_prefix = false;
         for entry in entries {
             let name = entry.file_name();
-            if depth == 0 {
+            if depth == 0 && self.managed_top {
                 if name == ".session.lock" {
                     continue;
                 }
@@ -330,6 +331,7 @@ impl Walker<'_> {
             let mode = meta.mode() & 0o7777;
             let dst = self.dest.map(|root| root.join(&child_rel));
             if depth == 0
+                && self.managed_top
                 && ((name == "prefix" || name == ".dxvk" || name == ".vkd3d" || name == ".nvapi")
                     && !meta.is_dir()
                     || name == ".runner-binding.json" && !meta.is_file())
@@ -536,7 +538,7 @@ impl Walker<'_> {
                 ));
             }
         }
-        if depth == 0 && !found_prefix {
+        if depth == 0 && self.managed_top && !found_prefix {
             return Err(err("invalid_snapshot", "Snapshot has no prefix"));
         }
         if !metadata_same(&before, &dir.metadata()?) {
@@ -571,6 +573,7 @@ pub fn walk_tree(
         progress,
         sync_source,
         portable: false,
+        managed_top: true,
         sink: None,
     };
     walker.field(b"wine-cellar-prefix-tree-v1-xattrs");
@@ -604,10 +607,52 @@ pub(crate) fn portable_tree<'a>(
         progress,
         sync_source: false,
         portable: true,
+        managed_top: true,
         sink,
     };
     walker.field(b"wine-cellar-portable-tree-v1");
     walker.walk(&dir, Path::new(OsStr::new("")), 0)?;
+    Ok(TreeDigest {
+        sha256: format!("{:x}", walker.hash.finalize()),
+        bytes: walker.bytes,
+        objects: walker.objects,
+    })
+}
+
+/// Explicit external prefix directory; do not interpret its root entries as
+/// Cellar metadata. Traversal still uses descriptors, no symlink following,
+/// same ownership, mount, object, attribute and size limits.
+pub(crate) fn walk_external_prefix(
+    root: &Path,
+    dest: Option<&Path>,
+    progress: &mut dyn FnMut(u64) -> Result<()>,
+) -> Result<TreeDigest> {
+    no_nested_mounts(root)?;
+    let dir = open_dir(root)?;
+    if dir.metadata()?.uid() != unsafe { libc::geteuid() } {
+        return Err(err(
+            "snapshot_ownership",
+            "External prefix must belong to the current user",
+        ));
+    }
+    let mut walker = Walker {
+        hash: Sha256::new(),
+        bytes: 0,
+        objects: 0,
+        dev: dir.metadata()?.dev(),
+        links: HashMap::new(),
+        dest,
+        progress,
+        sync_source: false,
+        portable: false,
+        managed_top: false,
+        sink: None,
+    };
+    walker.field(b"wine-cellar-external-prefix-v1");
+    walker.walk(&dir, Path::new(OsStr::new("")), 0)?;
+    if let Some(dest) = dest {
+        open_dir(dest)?.sync_all()?;
+    }
     Ok(TreeDigest {
         sha256: format!("{:x}", walker.hash.finalize()),
         bytes: walker.bytes,

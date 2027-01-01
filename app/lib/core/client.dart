@@ -12,6 +12,11 @@ abstract interface class CellarClient {
   Future<CellarEnvironment> renameEnvironment(String id, String name);
   Future<CellarApplication> updateApplication(String id, ApplicationEdit edit);
   Future<List<RuntimeInfo>> listRuntimes();
+  Future<PrefixConfiguration> configurePrefix(
+    String environmentId,
+    String runtimeId,
+    PrefixConfigOperation operation,
+  );
   Future<CellarSession> startSession(LaunchRequest request);
   Future<CellarSession> launchTool(NativeToolRequest request);
   Future<List<CellarSession>> listSessions();
@@ -27,6 +32,18 @@ abstract interface class CellarClient {
   Future<CellarApplication> updateApplicationSettings(
     String applicationId,
     LaunchSettings settings,
+  );
+  Future<ProgramDiscovery> discoverPrograms(String environmentId);
+  Future<CellarApplication> addDiscoveredProgram(
+    String environmentId,
+    ProgramCandidate candidate,
+    String name,
+    String runtimeId,
+  );
+  Future<void> ignoreDiscoveredProgram(
+    String environmentId,
+    String programId,
+    bool ignored,
   );
   Future<List<CellarApplication>> listApplications();
   Future<CellarApplication> registerApplication(
@@ -86,6 +103,14 @@ abstract interface class CellarClient {
   Future<SnapshotTask> cancelSnapshot(String taskId);
   Future<BackupTask> exportBackup(String environmentId, String path);
   Future<BackupTask> importBackup(String path, String newName);
+  Future<BackupTask> duplicateEnvironment(String id, String name);
+  Future<BackupTask> exportConfig(String id, String path);
+  Future<BackupTask> importConfig(String path, String name);
+  Future<BackupTask> importExternalPrefix(
+    String path,
+    String name,
+    bool confirmedStopped,
+  );
   Future<List<BackupTask>> listBackupTasks();
   Future<BackupTask> cancelBackup(String taskId);
   Future<void> close();

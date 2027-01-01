@@ -10,6 +10,9 @@ use wine_cellar_core::{
 #[cfg(target_os = "linux")]
 fn run() -> Result<()> {
     use std::{io, path::PathBuf};
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--cli")) {
+        return wine_cellar_core::cli_linux::run(std::env::args_os().skip(2));
+    }
     let mut args = std::env::args_os().skip(1);
     let mut mode = "stdio";
     let mut root = None;
@@ -33,7 +36,7 @@ fn run() -> Result<()> {
         } else {
             return Err(CellarError::new(
                 "invalid_arguments",
-                "Usage: wine-cellar-core [--manager|--serve] [--data-dir ABSOLUTE_PATH]",
+                "Usage: wine-cellar-core [--manager|--serve] [--data-dir ABSOLUTE_PATH] or --cli --help",
             ));
         }
     }

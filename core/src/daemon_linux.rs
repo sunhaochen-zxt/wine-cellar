@@ -212,9 +212,9 @@ fn connect(dir: &Path) -> Result<UnixStream> {
     Ok(stream)
 }
 
-pub fn bridge(root: &Path) -> Result<()> {
+pub(crate) fn control_stream(root: &Path) -> Result<UnixStream> {
     let (root, dir) = private_dir(root)?;
-    let mut stream = match connect(&dir) {
+    let stream = match connect(&dir) {
         Ok(stream) => stream,
         Err(error) if error.code == "io_error" => {
             let mut daemon = Command::new(std::env::current_exe()?)
@@ -249,6 +249,11 @@ pub fn bridge(root: &Path) -> Result<()> {
         }
         Err(error) => return Err(error),
     };
+    Ok(stream)
+}
+
+pub fn bridge(root: &Path) -> Result<()> {
+    let mut stream = control_stream(root)?;
     let mut response_reader = BufReader::new(stream.try_clone()?);
     let stdin = io::stdin();
     let mut reader = stdin.lock();

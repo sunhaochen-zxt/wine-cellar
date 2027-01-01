@@ -29,6 +29,9 @@ pub mod portable_linux;
 mod prefix_diagnostics;
 #[cfg(target_os = "linux")]
 pub mod process_linux;
+pub mod programs;
+#[cfg(target_os = "linux")]
+mod programs_linux;
 pub mod protocol;
 #[cfg(unix)]
 pub mod runner_binding;
@@ -49,3 +52,12 @@ pub mod snapshot_tree;
 
 #[cfg(target_os = "linux")]
 pub mod runner_migration_linux;
+
+#[cfg(target_os = "linux")]
+pub mod cli_linux;
+#[cfg(target_os = "linux")]
+mod desktop_linux;
+
+pub mod prefix_config;
+#[cfg(target_os = "linux")]
+mod prefix_config_linux;

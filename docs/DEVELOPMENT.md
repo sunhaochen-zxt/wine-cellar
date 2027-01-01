@@ -679,3 +679,57 @@ release: both the binary and companion source tar.gz SHA-256 checksums
 matched, all extracted binary-file checksums matched, and the extracted
 core was byte-identical to the standalone release core. No GitHub Actions
 or release publication was performed.
+
+## Linux management feature regression (2027-01-01)
+
+The integrated four-feature build passed 70 ordinary Rust tests,
+the separate official NVAPI archive test, and 30 Flutter tests (101 total).
+Rust Clippy with warnings denied and Dart analysis passed. During
+integration the expanded environment action toolbar and long preset
+dropdowns caused narrow-view layout failures; actions were moved into a
+wrapping row below the card header and selectors expanded. The complete
+Flutter suite then passed without layout errors.
+
+The native CLI and desktop registration were validated in an isolated
+user-data directory, including a bundle path containing spaces and a
+literal percent character. `desktop-file-validate` accepted the generated
+entry; duplicate export refused to overwrite it, and explicit removal
+deleted only that entry. Flutter tests verify that file-manager EXE/MSI
+requests ask for the environment and then require a normal launch/install
+confirmation. The real Debian 13 Wine 10.0 VM test used a CLI-launched
+saved program while another manager client observed the same session in
+the private daemon (`REAL_CLI_DAEMON_DESKTOP_PASS`).
+
+The direct prefix configuration smoke set Windows 7, observed Windows
+version 6.1 via the actual Windows `RtlGetVersion` API, then set Windows 10
+and observed 10.0. A Windows executable read the exact marker on the
+explicitly mapped D: drive, then removing the mapping preserved the source
+directory and marker. A tiny original TrueType font was copied into the
+prefix, found via actual Windows GDI enumeration, then removed; a new
+Windows process no longer enumerated it. The source font was retained.
+These results are on the tested managed Wine 10.0 runtime and do not
+guarantee support for every font or renderer. The same real Wine
+management smoke duplicated the initialized stopped prefix, verified a
+new identity, rebased the saved program into the copied prefix, and
+executed it via the CLI with exit 0. It removed the disposable duplicate
+without changing the source. Config-only export/import produced a fresh
+unbound profile without Windows files; the config-only profile was
+then removed (`REAL_DUPLICATE_CONFIG_PASS`, `MANAGEMENT_GUEST_EXIT=0`).
+Explicit foreign-prefix import was exercised separately against
+disposable fixture data, not against a running third-party manager.
+
+Repeat on a disposable Linux VM with an initialized managed Wine 10
+prefix using the fixture in `core/tests/fixtures/prefix_config_probe.c`
+and the original test font generator `generate_test_font.py` (fonttools).
+Build `core/examples/linux_management_smoke.rs` in release mode. This test
+explicitly modifies the designated disposable prefix and creates a duplicate
+and a config-only environment; it must never be run against personal data.
+
+The final program discovery run on the integrated binary also passed:
+Wine itself produced the .lnk via COM; the scanner returned the exact
+C: executable, argv, working directory and icon metadata without adding
+or launching a saved shortcut. The final native manager window and its
+CLI shared the same private daemon. The final guest returned exit 0.
+The rebuilt relocatable Linux preview and corresponding tracked source
+archive passed checksums, the CLI executable was present, and its help
+command ran directly from the extracted package. No hosted workflow ran.

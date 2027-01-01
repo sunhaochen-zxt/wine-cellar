@@ -133,3 +133,17 @@ bundle/sysroot. Bookworm core-only validation passed despite the optional
 GLIBC_2.39 weak-version diagnostic; GLIBC_2.34 remains the mandatory
 symbol-version floor. These checks do not establish native GUI rendering
 on either distro or Wine/GPU compatibility there.
+
+### Subsequent Linux management update
+
+After adding desktop/CLI integration, program discovery, prefix
+copy/config/import and direct configuration, the release core and bundled
+core again matched byte-for-byte (SHA-256
+`7a3ea9024b6a07a4ee20e6e54c95ef0770d12f6894c3ed0e2e38b849cb382534`).
+Both authenticated Noble and Bookworm loaders repeated the isolated
+hello/create/list/restart test; Noble resolved the same 73 GUI and 70
+Flutter-engine dynamic dependencies within the isolated sysroot. The
+updated Debian 13 QEMU GUI mapped a real 1280x720 window; the included
+`wine-cellar-cli` used its private daemon to get an empty environment list.
+No Ubuntu/Bookworm physical desktop rendering or hardware GPU test
+was implied.

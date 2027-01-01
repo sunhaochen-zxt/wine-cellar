@@ -789,7 +789,89 @@ guarantee that every 32-bit host library is present; install the relevant
 distribution Wine dependencies manually. No system packages are installed by
 Cellar. This is architecture-based, not a vendor adapter.
 
-Previously staged packages declared as pure WoW64 but containing i386 Unix
-libraries fail layout validation. Install the corrected manifest and explicitly
+Packages declared as pure WoW64 but containing actual native i386 Wine
+launchers fail layout validation. Older WoW64 packages may still include
+32-bit Unix libraries without those launchers. Install the corrected manifest and explicitly
 reselect its distinct runtime ID; existing environment bindings are not silently
 rewritten. The old staged component can be removed only when no references remain.
+
+### Duplicate, configuration and external prefix import
+
+The portable task queue also accepts:
+```json
+{"api_version":1,"id":60,"method":"duplicate_environment","params":{"environment_id":"env-...","name":"Office copy"}}
+{"api_version":1,"id":61,"method":"export_config","params":{"environment_id":"env-...","path":"/absolute/office.json"}}
+{"api_version":1,"id":62,"method":"import_config","params":{"path":"/absolute/office.json","name":"Office configuration"}}
+{"api_version":1,"id":63,"method":"import_external_prefix","params":{"path":"/absolute/foreign-prefix","name":"External copy","confirmed_stopped":true}}
+```
+All return a typed backup task, observed/cancelled through the existing backup
+task API. Duplicate requires a stopped initialized Cellar environment; it
+copies the prefix directly into private staging, verifies both trees, rebases
+internal shortcuts and paths, and publishes a new identity only on success.
+Snapshots are not copied or implicitly created. External shortcuts and
+nonportable working directories are omitted with warnings.
+
+Configuration files are bounded strict JSON, separate from portable backup
+archives. They contain environment template, exact desired graphics selections,
+sync and launch defaults (without a host working directory), but not prefix
+files, shortcuts, runner binding or installed package payloads. Import creates
+a new unbound profile; missing components must be installed explicitly.
+Environment values remain opaque and should be reviewed before launch.
+
+External prefix import copies only the explicitly selected real directory
+containing regular Wine registry files. It never launches an external runner,
+interprets scripts, scans other prefixes, or follows mapping symlinks. The
+operator must stop all foreign Wine processes and confirm this; unlike a
+Cellar-managed prefix, its foreign wineserver cannot be independently
+supervised. The source and copied content are rechecked before publication.
+Internal absolute symlinks are rebased; external mappings remain text for
+review. Bottles metadata, when detected inside the selected directory, is
+copied as inert data. Bottles/Lutris runner, graphics settings and application
+launchers are not translated. The imported prefix is unbound and intended for
+compatible system Wine; managed runner adoption of pre-existing prefixes is
+not implicit. Untrusted sources, symlink ancestors, overlapping Cellar data,
+special files, unsupported ownership and nested mounts are rejected.
+
+### Direct common prefix configuration
+
+`launch_tool` accepts `{"kind":"windows_version","version":"win10"}`
+with a typed version from win11, win10, win81, win8, win7, vista, winxp.
+This calls the selected Wine runner's own `winecfg.exe /v VERSION`, not a
+host shell or manually edited registry. It runs as an exclusive prefix
+session: other programs must stop, including concurrent launch attempts.
+The session exit/logs report tool completion; no claimed current Windows
+version is inferred, and older Wine versions may reject a value.
+Wine configuration remains available to inspect the actual settings.
+
+`configure_prefix` accepts environment_id, runtime_id and operation:
+
+- `{"kind":"inspect"}`
+- `{"kind":"add_drive","letter":"D","path":"/absolute/existing/directory"}`
+- `{"kind":"remove_drive","letter":"D"}`
+- `{"kind":"install_font","path":"/absolute/local/font.ttf"}`
+- `{"kind":"remove_font","name":"<exact imported filename from inspect>"}`
+
+All operations require an initialized prefix, idle matching Wine runner,
+exclusive prefix lease and no interrupted-session marker. Addition requires
+an unused D–Y drive letter, never overwrites a link/file or raw-device
+mapping. Unmap removes the symbolic link itself, not its target directory.
+A/B/C/Z and raw device links are not modified. A Windows application
+can access any host directory explicitly mapped by the user; this is not
+a security sandbox. No automatic snapshot or backup is taken.
+
+Local font import accepts bounded regular TTF/OTF/TTC files with a recognized
+container signature, copies into the existing ordinary prefix Windows Fonts
+directory without overwriting, and identifies the copy by a SHA-256-bearing
+basename. Removal requires the exact managed name and matching bytes; no
+other fonts or source files are removed. This is a local file import, not
+a full font parser or registry installer. Wine/application enumeration
+(in particular DirectWrite) may differ; use native Wine tools/manual
+installation if registration beyond the directory copy is needed. The
+fixture tests verify filesystem safety and do not prove actual font display.
+
+Launch settings include UI presets for `PULSE_LATENCY_MSEC` and
+`DXVK_HUD` over the existing per-environment/per-application environment
+override map. Inherit removes an override; Unset removes the inherited
+variable; explicit values are passed only to the launched application.
+Existing custom env values remain editable. These are optional requests,
+not guarantees of audio latency or a visible graphics HUD.

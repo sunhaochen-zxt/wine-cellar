@@ -5,6 +5,17 @@ use crate::{components::ComponentService, domain::*, launch::SessionPlan};
 use std::path::PathBuf;
 
 pub trait RuntimeService: Send + Sync {
+    fn configure_prefix(
+        &self,
+        _prefix: &std::path::Path,
+        _runtime: &str,
+        _operation: &crate::prefix_config::PrefixConfigOperation,
+    ) -> Result<crate::prefix_config::PrefixConfiguration> {
+        Err(CellarError::new(
+            "unsupported",
+            "Direct prefix configuration is unavailable on this platform",
+        ))
+    }
     fn switch_runner(&self, _prefix: &std::path::Path, _target: &str) -> Result<()> {
         Err(CellarError::new(
             "unsupported",
@@ -100,6 +111,42 @@ pub trait RuntimeService: Send + Sync {
     }
 }
 pub trait StorageService: Send + Sync {
+    fn program_discovery_available(&self) -> bool {
+        false
+    }
+    fn discover_programs(
+        &self,
+        _environment_id: &str,
+    ) -> Result<crate::programs::ProgramDiscovery> {
+        Err(CellarError::new(
+            "unsupported",
+            "Installed program discovery is unsupported",
+        ))
+    }
+    fn add_discovered_program(
+        &self,
+        _environment_id: &str,
+        _program_id: &str,
+        _revision: &str,
+        _name: &str,
+        _runtime_id: &str,
+    ) -> Result<Application> {
+        Err(CellarError::new(
+            "unsupported",
+            "Installed program discovery is unsupported",
+        ))
+    }
+    fn ignore_discovered_program(
+        &self,
+        _environment_id: &str,
+        _program_id: &str,
+        _ignored: bool,
+    ) -> Result<()> {
+        Err(CellarError::new(
+            "unsupported",
+            "Installed program discovery is unsupported",
+        ))
+    }
     fn list(&self) -> Result<Vec<Environment>>;
     fn create(&self, name: &str, template: Template) -> Result<Environment>;
     fn rename_environment(&self, _id: &str, _name: &str) -> Result<Environment> {

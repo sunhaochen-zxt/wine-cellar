@@ -4,10 +4,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'client.dart';
+import 'desktop_client.dart';
 import 'models.dart';
 
 /// Private inherited pipes only: no network listener or shell command.
-class StdioCellarClient implements CellarClient {
+class StdioCellarClient implements CellarClient, DesktopClient {
   StdioCellarClient({String? executable, this.dataDirectory, bool? persistent})
     : persistent = persistent ?? executable == null,
       executable =
@@ -26,6 +27,47 @@ class StdioCellarClient implements CellarClient {
   StreamSubscription<String>? _stdout;
   StreamSubscription<List<int>>? _stderr;
   static const apiVersion = 1;
+
+  Future<String> _desktop(List<String> arguments) async {
+    if (!Platform.isLinux || !persistent) {
+      throw const CellarException(
+        'unsupported',
+        'Desktop entries require the Linux manager',
+      );
+    }
+    final result = await Process.run(executable, [
+      '--cli',
+      if (dataDirectory != null) ...['--data-dir', dataDirectory!],
+      '--json',
+      'desktop',
+      ...arguments,
+    ], runInShell: false).timeout(const Duration(seconds: 30));
+    if (result.exitCode != 0) {
+      throw CellarException('desktop_entry', result.stderr.toString().trim());
+    }
+    final value = jsonDecode(result.stdout.toString());
+    if (value is! Map || value['path'] is! String) {
+      throw const CellarException(
+        'invalid_response',
+        'Missing desktop entry path',
+      );
+    }
+    return value['path'] as String;
+  }
+
+  @override
+  Future<String> addDesktopEntry(String applicationId) =>
+      _desktop(['add', applicationId]);
+
+  @override
+  Future<String> removeDesktopEntry(String applicationId) =>
+      _desktop(['remove', applicationId]);
+
+  @override
+  Future<String> registerDesktopManager() => _desktop(['register-manager']);
+
+  @override
+  Future<String> unregisterDesktopManager() => _desktop(['unregister-manager']);
 
   Future<Process> _start() async {
     if (_closed) throw const CellarException('closed', 'Core client is closed');
@@ -139,6 +181,9 @@ class StdioCellarClient implements CellarClient {
                 ? 120
                 : method == 'delete_environment' || method == 'delete_snapshot'
                 ? 300
+                : method == 'discover_programs' ||
+                      method == 'add_discovered_program'
+                ? 60
                 : method == 'switch_runner'
                 ? 90
                 : 10,
@@ -201,6 +246,18 @@ class StdioCellarClient implements CellarClient {
       );
 
   @override
+  Future<PrefixConfiguration> configurePrefix(
+    String environmentId,
+    String runtimeId,
+    PrefixConfigOperation operation,
+  ) async => PrefixConfiguration.fromJson(
+    await _call('configure_prefix', {
+      'environment_id': environmentId,
+      'runtime_id': runtimeId,
+      'operation': operation.toJson(),
+    }) as Map<String, dynamic>,
+  );
+  @override
   Future<CellarSession> launchTool(NativeToolRequest request) async =>
       CellarSession.fromJson(
         await _call('launch_tool', request.toJson()) as Map<String, dynamic>,
@@ -262,6 +319,40 @@ class StdioCellarClient implements CellarClient {
       'settings': settings.toJson(),
     }) as Map<String, dynamic>,
   );
+
+  @override
+  Future<ProgramDiscovery> discoverPrograms(String environmentId) async =>
+      ProgramDiscovery.fromJson(
+        await _call('discover_programs', {'environment_id': environmentId})
+            as Map<String, dynamic>,
+      );
+  @override
+  Future<CellarApplication> addDiscoveredProgram(
+    String environmentId,
+    ProgramCandidate candidate,
+    String name,
+    String runtimeId,
+  ) async => CellarApplication.fromJson(
+    await _call('add_discovered_program', {
+      'environment_id': environmentId,
+      'program_id': candidate.id,
+      'revision': candidate.revision,
+      'name': name,
+      'runtime_id': runtimeId,
+    }) as Map<String, dynamic>,
+  );
+  @override
+  Future<void> ignoreDiscoveredProgram(
+    String environmentId,
+    String programId,
+    bool ignored,
+  ) async {
+    await _call('ignore_discovered_program', {
+      'environment_id': environmentId,
+      'program_id': programId,
+      'ignored': ignored,
+    });
+  }
 
   @override
   Future<List<CellarApplication>> listApplications() async =>
@@ -451,6 +542,38 @@ class StdioCellarClient implements CellarClient {
         await _call('import_backup', {'path': path, 'name': newName})
             as Map<String, dynamic>,
       );
+  @override
+  Future<BackupTask> duplicateEnvironment(String id, String name) async =>
+      BackupTask.fromJson(
+        await _call('duplicate_environment', {
+          'environment_id': id,
+          'name': name,
+        }) as Map<String, dynamic>,
+      );
+  @override
+  Future<BackupTask> exportConfig(String id, String path) async =>
+      BackupTask.fromJson(
+        await _call('export_config', {'environment_id': id, 'path': path})
+            as Map<String, dynamic>,
+      );
+  @override
+  Future<BackupTask> importConfig(String path, String name) async =>
+      BackupTask.fromJson(
+        await _call('import_config', {'path': path, 'name': name})
+            as Map<String, dynamic>,
+      );
+  @override
+  Future<BackupTask> importExternalPrefix(
+    String path,
+    String name,
+    bool confirmedStopped,
+  ) async => BackupTask.fromJson(
+    await _call('import_external_prefix', {
+      'path': path,
+      'name': name,
+      'confirmed_stopped': confirmedStopped,
+    }) as Map<String, dynamic>,
+  );
   @override
   Future<List<BackupTask>> listBackupTasks() async =>
       (await _call('list_backup_tasks') as List)

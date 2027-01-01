@@ -36,7 +36,23 @@ pub enum Action {
         environment_id: String,
         snapshot_id: String,
     },
+    DiscoverPrograms {
+        environment_id: String,
+    },
+    AddDiscoveredProgram {
+        environment_id: String,
+        program_id: String,
+        revision: String,
+        name: String,
+        runtime_id: String,
+    },
+    IgnoreDiscoveredProgram {
+        environment_id: String,
+        program_id: String,
+        ignored: bool,
+    },
     ListRuntimes,
+    ConfigurePrefix(crate::prefix_config::PrefixConfigRequest),
     SwitchRunner {
         environment_id: String,
         runtime_id: String,
@@ -63,6 +79,23 @@ pub enum Action {
     ImportBackup {
         path: String,
         name: String,
+    },
+    DuplicateEnvironment {
+        environment_id: String,
+        name: String,
+    },
+    ExportConfig {
+        environment_id: String,
+        path: String,
+    },
+    ImportConfig {
+        path: String,
+        name: String,
+    },
+    ImportExternalPrefix {
+        path: String,
+        name: String,
+        confirmed_stopped: bool,
     },
     ListBackupTasks,
     CancelBackupTask {
@@ -239,6 +272,19 @@ impl Core {
         self.launch_internal(request, None)
     }
     fn launch_tool(&self, request: NativeToolRequest) -> Result<Value> {
+        if matches!(request.tool, NativeTool::WindowsVersion { .. })
+            && self
+                .services
+                .process
+                .list()?
+                .iter()
+                .any(|s| s.environment_id == request.environment_id && !s.state.terminal())
+        {
+            return Err(CellarError::new(
+                "environment_busy",
+                "Stop running programs before changing the prefix's Windows version",
+            ));
+        }
         self.launch_internal(request.session_request(), Some(&request.tool))
     }
     fn launch_internal(&self, request: LaunchRequest, tool: Option<&NativeTool>) -> Result<Value> {
@@ -383,7 +429,8 @@ impl Core {
         // asynchronous install/snapshot/backup publication.
         let _usage_guard = if matches!(
             &action,
-            Action::StartSession(_)
+            Action::ConfigurePrefix(_)
+                | Action::StartSession(_)
                 | Action::LaunchTool(_)
                 | Action::LaunchApplication { .. }
                 | Action::SwitchRunner { .. }
@@ -401,6 +448,9 @@ impl Core {
                 | Action::UpdateApplicationSettings { .. }
                 | Action::UpdateApplication { .. }
                 | Action::RegisterApplication { .. }
+                | Action::DiscoverPrograms { .. }
+                | Action::AddDiscoveredProgram { .. }
+                | Action::IgnoreDiscoveredProgram { .. }
                 | Action::RemoveApplication { .. }
                 | Action::CreateSnapshot { .. }
                 | Action::RestoreSnapshot { .. }
@@ -430,6 +480,11 @@ impl Core {
                         Feature::Snapshots,
                         self.services.snapshots.available(),
                         "Stopped-prefix verified snapshots and retained recovery copies",
+                    ),
+                    Capability::new(
+                        Feature::ProgramDiscovery,
+                        self.services.storage.program_discovery_available(),
+                        "Explicit Start Menu shortcut discovery; no automatic launch",
                     ),
                     Capability::new(
                         Feature::ManagedDeletion,
@@ -464,7 +519,57 @@ impl Core {
                     capabilities
                 })
             }
+            Action::DiscoverPrograms { environment_id } => {
+                json!(self.services.storage.discover_programs(&environment_id)?)
+            }
+            Action::AddDiscoveredProgram {
+                environment_id,
+                program_id,
+                revision,
+                name,
+                runtime_id,
+            } => {
+                if !self
+                    .services
+                    .runtime
+                    .discover()?
+                    .iter()
+                    .any(|runtime| runtime.id == runtime_id)
+                {
+                    return Err(CellarError::new(
+                        "runtime_not_found",
+                        "Choose an available Wine runtime",
+                    ));
+                }
+                json!(self.services.storage.add_discovered_program(
+                    &environment_id,
+                    &program_id,
+                    &revision,
+                    &name,
+                    &runtime_id
+                )?)
+            }
+            Action::IgnoreDiscoveredProgram {
+                environment_id,
+                program_id,
+                ignored,
+            } => {
+                self.services.storage.ignore_discovered_program(
+                    &environment_id,
+                    &program_id,
+                    ignored,
+                )?;
+                json!(true)
+            }
             Action::ListRuntimes => json!(self.services.runtime.discover()?),
+            Action::ConfigurePrefix(request) => {
+                let prefix = self.services.storage.prefix(&request.environment_id)?;
+                json!(self.services.runtime.configure_prefix(
+                    &prefix,
+                    &request.runtime_id,
+                    &request.operation
+                )?)
+            }
             Action::SwitchRunner {
                 environment_id,
                 runtime_id,
@@ -535,6 +640,34 @@ impl Core {
             Action::ImportBackup { path, name } => {
                 json!(self.services.snapshots.import_backup(&path, &name)?)
             }
+            Action::DuplicateEnvironment {
+                environment_id,
+                name,
+            } => json!(
+                self.services
+                    .snapshots
+                    .duplicate_environment(&environment_id, &name)?
+            ),
+            Action::ExportConfig {
+                environment_id,
+                path,
+            } => json!(
+                self.services
+                    .snapshots
+                    .export_config(&environment_id, &path)?
+            ),
+            Action::ImportConfig { path, name } => {
+                json!(self.services.snapshots.import_config(&path, &name)?)
+            }
+            Action::ImportExternalPrefix {
+                path,
+                name,
+                confirmed_stopped,
+            } => json!(self.services.snapshots.import_external_prefix(
+                &path,
+                &name,
+                confirmed_stopped
+            )?),
             Action::ListBackupTasks => json!(self.services.snapshots.backup_tasks()?),
             Action::CancelBackupTask { task_id } => {
                 json!(self.services.snapshots.cancel_backup(&task_id)?)

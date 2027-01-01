@@ -6,6 +6,13 @@ import 'package:wine_cellar/core/models.dart';
 import 'package:wine_cellar/main.dart';
 
 class MockCellar implements CellarClient {
+  @override
+  Future<PrefixConfiguration> configurePrefix(
+    String environmentId,
+    String runtimeId,
+    PrefixConfigOperation operation,
+  ) async => const PrefixConfiguration([], []);
+
   final environments = <CellarEnvironment>[];
   bool diagnosticsAvailable = false;
   @override
@@ -13,6 +20,7 @@ class MockCellar implements CellarClient {
     const Capability('runtime_discovery', true, 'Mock host capability'),
     const Capability('snapshots', true, 'Snapshot capability'),
     const Capability('managed_deletion', true, 'Managed deletion'),
+    const Capability('program_discovery', true, 'Program discovery'),
     const Capability('portable_backups', true, 'Portable backup capability'),
     const Capability('runner_migration', true, 'Migration capability'),
     const Capability('mangohud', true, 'MangoHud found'),
@@ -184,6 +192,72 @@ class MockCellar implements CellarClient {
     );
     applications[index] = updated;
     return updated;
+  }
+
+  final discovered = <ProgramCandidate>[];
+  final ignoredDiscoveries = <String>{};
+  int discoveryRefreshes = 0;
+  @override
+  Future<ProgramDiscovery> discoverPrograms(String environmentId) async {
+    discoveryRefreshes++;
+    return ProgramDiscovery(
+      discovered
+          .map(
+            (candidate) => ProgramCandidate(
+              id: candidate.id,
+              revision: candidate.revision,
+              name: candidate.name,
+              source: candidate.source,
+              executable: candidate.executable,
+              arguments: candidate.arguments,
+              workingDirectory: candidate.workingDirectory,
+              ignored: ignoredDiscoveries.contains(candidate.id),
+              savedApplicationId: applications
+                  .where(
+                    (a) =>
+                        a.launch.environmentId == environmentId &&
+                        a.launch.executable == candidate.executable,
+                  )
+                  .firstOrNull
+                  ?.id,
+            ),
+          )
+          .toList(),
+      discovered.length,
+      0,
+      false,
+    );
+  }
+
+  @override
+  Future<CellarApplication> addDiscoveredProgram(
+    String environmentId,
+    ProgramCandidate candidate,
+    String name,
+    String runtimeId,
+  ) => registerApplication(
+    name,
+    LaunchRequest(
+      environmentId: environmentId,
+      runtimeId: runtimeId,
+      executable: candidate.executable,
+      arguments: candidate.arguments,
+      launchSettings: LaunchSettings(
+        workingDirectory: candidate.workingDirectory,
+      ),
+    ),
+  );
+  @override
+  Future<void> ignoreDiscoveredProgram(
+    String environmentId,
+    String programId,
+    bool ignored,
+  ) async {
+    if (ignored) {
+      ignoredDiscoveries.add(programId);
+    } else {
+      ignoredDiscoveries.remove(programId);
+    }
   }
 
   final applications = <CellarApplication>[];
@@ -590,6 +664,48 @@ class MockCellar implements CellarClient {
     return task;
   }
 
+  Future<BackupTask> _fixtureBackup(
+    String operation,
+    String path, {
+    String? name,
+    String? environmentId,
+  }) async {
+    final env = name == null
+        ? null
+        : await createEnvironment(name, EnvironmentTemplate.custom);
+    final task = BackupTask(
+      id: 'task-${backupTasks.length}',
+      operation: operation,
+      path: path,
+      status: InstallStatus.succeeded,
+      phase: 'complete',
+      bytesProcessed: 0,
+      environment: env,
+      environmentId: environmentId,
+    );
+    backupTasks.add(task);
+    return task;
+  }
+
+  @override
+  Future<BackupTask> duplicateEnvironment(String id, String name) =>
+      _fixtureBackup('duplicate', '', name: name, environmentId: id);
+  @override
+  Future<BackupTask> exportConfig(String id, String path) =>
+      _fixtureBackup('export_config', path, environmentId: id);
+  @override
+  Future<BackupTask> importConfig(String path, String name) =>
+      _fixtureBackup('import_config', path, name: name);
+  @override
+  Future<BackupTask> importExternalPrefix(
+    String path,
+    String name,
+    bool confirmedStopped,
+  ) {
+    if (!confirmedStopped) throw StateError('Stop external Wine first');
+    return _fixtureBackup('import_external', path, name: name);
+  }
+
   @override
   Future<List<BackupTask>> listBackupTasks() async => [...backupTasks];
   @override
@@ -829,6 +945,68 @@ void main() {
     expect(find.textContaining('Fixture output'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  test('prefix configuration and Windows version request serialize only typed values', () {
+    expect(
+      const PrefixConfigOperation.addDrive('D', '/tmp/my folder').toJson(),
+      {'kind': 'add_drive', 'letter': 'D', 'path': '/tmp/my folder'},
+    );
+    expect(const PrefixConfigOperation.removeFont('font.ttf').toJson(), {
+      'kind': 'remove_font',
+      'name': 'font.ttf',
+    });
+    final req = NativeToolRequest(
+      environmentId: 'env',
+      runtimeId: 'system-wine',
+      kind: NativeToolKind.windowsVersion,
+      windowsVersion: 'win7',
+    );
+    expect(req.toJson()['tool'], {
+      'kind': 'windows_version',
+      'version': 'win7',
+    });
+  });
+
+  testWidgets(
+    'PulseAudio latency and DXVK HUD presets save explicit environment overrides',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1400, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final mock = MockCellar();
+      await mock.createEnvironment('Game presets', EnvironmentTemplate.gaming);
+      await tester.pumpWidget(CellarApp(client: mock));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Launch defaults'));
+      await tester.pumpAndSettle();
+      final pulse = find.text('PulseAudio latency');
+      await tester.ensureVisible(pulse);
+      await tester.tap(pulse);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('60 ms').last);
+      await tester.pumpAndSettle();
+      final hud = find.text('DXVK HUD');
+      await tester.ensureVisible(hud);
+      await tester.tap(hud);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('FPS + frame times').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save settings'));
+      await tester.pumpAndSettle();
+      expect(
+        mock
+            .environments
+            .single
+            .launchSettings
+            .environment['PULSE_LATENCY_MSEC'],
+        '60',
+      );
+      expect(
+        mock.environments.single.launchSettings.environment['DXVK_HUD'],
+        'fps,frametimes',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   test('native tool request serializes only the relevant typed parameters', () {
     const request = NativeToolRequest(
@@ -1077,6 +1255,57 @@ void main() {
     expect(mock.sessions.single.runtimeId, 'managed-b');
     await tester.pumpWidget(const SizedBox.shrink());
   });
+  testWidgets('explicit refresh, ignore and add installed program', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar();
+    await mock.createEnvironment('Office', EnvironmentTemplate.application);
+    mock.discovered.add(
+      const ProgramCandidate(
+        id: 'candidate',
+        revision: 'rev',
+        name: 'Installed app',
+        source: 'drive_c/ProgramData/Start Menu/Installed app.lnk',
+        executable: '/prefix/drive_c/app.exe',
+        arguments: ['literal argument', r';$(not executed)'],
+      ),
+    );
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Library').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discover installed programs'));
+    await tester.pumpAndSettle();
+    expect(mock.discoveryRefreshes, 0);
+    await tester.tap(find.text('Refresh Start Menu'));
+    await tester.pumpAndSettle();
+    expect(find.text('Installed app'), findsOneWidget);
+    expect(mock.applications, isEmpty);
+    await tester.tap(find.text('Ignore'));
+    await tester.pumpAndSettle();
+    expect(find.text('Installed app'), findsNothing);
+    await tester.tap(find.text('Show ignored'));
+    await tester.pumpAndSettle();
+    expect(find.text('Installed app'), findsOneWidget);
+    await tester.tap(find.text('Unignore'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+    expect(mock.applications, isEmpty);
+    await tester.tap(find.text('Save discovered shortcut'));
+    await tester.pumpAndSettle();
+    expect(mock.applications.single.launch.arguments, [
+      'literal argument',
+      r';$(not executed)',
+    ]);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(find.text('Installed app'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('explicitly confirms snapshot and environment deletion', (
     tester,
   ) async {
@@ -1392,6 +1621,57 @@ void main() {
       expect(find.text('Edited shortcut'), findsOneWidget);
       expect(find.text('/new.exe'), findsOneWidget);
       expect(mock.snapshotTasks, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+  testWidgets(
+    'duplicates environment directly and imports external prefix after stopped confirmation',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1450, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final mock = MockCellar();
+      await mock.createEnvironment('Daily', EnvironmentTemplate.custom);
+      await tester.pumpWidget(CellarApp(client: mock));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Duplicate environment'));
+      await tester.pumpAndSettle();
+      expect(find.text('Daily copy'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Duplicate'));
+      await tester.pumpAndSettle();
+      expect(mock.backupTasks.last.operation, 'duplicate');
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Import backup'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Import portable backup').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Import external Wine prefix').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'External prefix path'),
+        '/tmp/old-prefix',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'New environment name'),
+        'Imported',
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Import prefix'));
+      await tester.pumpAndSettle();
+      expect(mock.backupTasks.length, 1);
+      await tester.tap(
+        find.text('All external Wine programs and wineserver are stopped'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Import prefix'));
+      await tester.pumpAndSettle();
+      expect(mock.backupTasks.last.operation, 'import_external');
+      expect(mock.environments.map((e) => e.name), [
+        'Daily',
+        'Daily copy',
+        'Imported',
+      ]);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );

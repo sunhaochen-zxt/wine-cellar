@@ -5,21 +5,42 @@ import 'package:material_ui/material_ui.dart';
 
 import 'component_storage_dialog.dart';
 import 'core/client.dart';
+import 'core/desktop_client.dart';
 import 'core/models.dart';
 import 'launch_settings_dialog.dart';
 import 'local_runner_import_dialog.dart';
 import 'core/stdio_client.dart';
 import 'native_tools_dialog.dart';
+import 'prefix_config_dialog.dart';
 import 'portable_backup_dialog.dart';
 import 'prefix_diagnostics_dialog.dart';
+import 'program_discovery_dialog.dart';
 
-void main() {
-  runApp(CellarApp(client: StdioCellarClient()));
+void main(List<String> args) {
+  String? dataDirectory, openedFile;
+  for (var i = 0; i + 1 < args.length; i++) {
+    if (args[i] == '--data-dir' && args[i + 1].startsWith('/')) {
+      dataDirectory = args[++i];
+    } else if (args[i] == '--open-file' && args[i + 1].startsWith('/')) {
+      final path = args[++i];
+      if (path.toLowerCase().endsWith('.exe') ||
+          path.toLowerCase().endsWith('.msi')) {
+        openedFile = path;
+      }
+    }
+  }
+  runApp(
+    CellarApp(
+      client: StdioCellarClient(dataDirectory: dataDirectory),
+      openedFile: openedFile,
+    ),
+  );
 }
 
 class CellarApp extends StatelessWidget {
-  const CellarApp({super.key, required this.client});
+  const CellarApp({super.key, required this.client, this.openedFile});
   final CellarClient client;
+  final String? openedFile;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -36,7 +57,7 @@ class CellarApp extends StatelessWidget {
       ),
       useMaterial3: true,
     ),
-    home: CellarHome(client: client),
+    home: CellarHome(client: client, openedFile: openedFile),
   );
 }
 
@@ -49,8 +70,9 @@ const _destinations = [
 ];
 
 class CellarHome extends StatefulWidget {
-  const CellarHome({super.key, required this.client});
+  const CellarHome({super.key, required this.client, this.openedFile});
   final CellarClient client;
+  final String? openedFile;
 
   @override
   State<CellarHome> createState() => _CellarHomeState();
@@ -76,11 +98,21 @@ class _CellarHomeState extends State<CellarHome> {
   Timer? _pollTimer;
   bool _polling = false;
   bool _probing = false;
+  String? _pendingOpenFile;
 
   @override
   void initState() {
     super.initState();
-    unawaited(_refresh());
+    _pendingOpenFile = widget.openedFile;
+    unawaited(
+      _refresh().then((_) {
+        if (mounted && _pendingOpenFile != null && _environments.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) unawaited(_chooseOpenEnvironment());
+          });
+        }
+      }),
+    );
     _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!_probing &&
           (_selected == 3 || _sessions.any((s) => !s.state.terminal))) {
@@ -562,12 +594,18 @@ class _CellarHomeState extends State<CellarHome> {
     }
   }
 
-  Future<void> _portableBackup(CellarEnvironment? environment) async {
+  Future<void> _portableBackup(
+    CellarEnvironment? environment, {
+    String? initialOperation,
+  }) async {
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) =>
-          PortableBackupDialog(client: widget.client, environment: environment),
+      builder: (_) => PortableBackupDialog(
+        client: widget.client,
+        environment: environment,
+        initialOperation: initialOperation,
+      ),
     );
     if (mounted) await _refresh();
   }
@@ -840,13 +878,20 @@ class _CellarHomeState extends State<CellarHome> {
     }
   }
 
-  Future<void> _launch(CellarEnvironment environment) async {
+  Future<void> _launch(
+    CellarEnvironment environment, {
+    String? initialPath,
+  }) async {
     final runtimes = _availableRuntimes(environment);
     if (runtimes.isEmpty) return;
     final selection = await showDialog<(LaunchRequest, String?)>(
       context: context,
-      builder: (_) =>
-          _LaunchDialog(environment, runtimes, _host?.capabilities ?? const []),
+      builder: (_) => _LaunchDialog(
+        environment,
+        runtimes,
+        _host?.capabilities ?? const [],
+        initialPath: initialPath,
+      ),
     );
     if (!mounted || selection == null) return;
     setState(() => _loading = true);
@@ -874,12 +919,28 @@ class _CellarHomeState extends State<CellarHome> {
     }
   }
 
-  Future<void> _nativeTools(CellarEnvironment environment) async {
+  Future<void> _prefixConfiguration(CellarEnvironment environment) async {
+    final runtimes = _availableRuntimes(environment);
+    if (runtimes.isEmpty) return;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => PrefixConfigDialog(widget.client, environment, runtimes),
+    );
+  }
+
+  Future<void> _nativeTools(
+    CellarEnvironment environment, {
+    String? initialMsiPath,
+  }) async {
     final runtimes = _availableRuntimes(environment);
     if (runtimes.isEmpty) return;
     final request = await showDialog<NativeToolRequest>(
       context: context,
-      builder: (_) => NativeToolsDialog(environment, runtimes),
+      builder: (_) => NativeToolsDialog(
+        environment,
+        runtimes,
+        initialMsiPath: initialMsiPath,
+      ),
     );
     if (!mounted || request == null) return;
     setState(() => _loading = true);
@@ -892,6 +953,62 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _chooseOpenEnvironment() async {
+    final file = _pendingOpenFile;
+    if (file == null || _loading || _environments.isEmpty) return;
+    final environment = await showDialog<CellarEnvironment>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Choose Wine environment'),
+        children: [
+          Padding(padding: const EdgeInsets.all(16), child: Text(file)),
+          for (final env in _environments)
+            SimpleDialogOption(
+              onPressed: _availableRuntimes(env).isEmpty
+                  ? null
+                  : () => Navigator.pop(context, env),
+              child: Text(env.name),
+            ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || environment == null) return;
+    setState(() => _pendingOpenFile = null);
+    if (file.toLowerCase().endsWith('.msi')) {
+      await _nativeTools(environment, initialMsiPath: file);
+    } else {
+      await _launch(environment, initialPath: file);
+    }
+  }
+
+  Future<void> _desktopAction(String action, {String? applicationId}) async {
+    final client = widget.client;
+    if (client is! DesktopClient) return;
+    try {
+      final desktop = client as DesktopClient;
+      final path = switch (action) {
+        'add' => await desktop.addDesktopEntry(applicationId!),
+        'remove' => await desktop.removeDesktopEntry(applicationId!),
+        'register' => await desktop.registerDesktopManager(),
+        'unregister' => await desktop.unregisterDesktopManager(),
+        _ => throw ArgumentError(action),
+      };
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Desktop entry: $path')));
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
     }
   }
 
@@ -1109,11 +1226,37 @@ class _CellarHomeState extends State<CellarHome> {
     );
   }
 
+  Future<void> _discoverPrograms() async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => ProgramDiscoveryDialog(
+        client: widget.client,
+        environments: _environments,
+        runtimes: _runtimes,
+      ),
+    );
+    if (mounted) await _refresh();
+  }
+
   List<Widget> _applicationPanel() => [
     const _Notice(
       'Application shortcuts',
       'Save an EXE and launch configuration from an environment. Removing a shortcut does not delete the executable or prefix.',
     ),
+    if (_host?.capabilities.any(
+          (c) => c.feature == 'program_discovery' && c.available,
+        ) ==
+        true)
+      Align(
+        alignment: Alignment.centerLeft,
+        child: OutlinedButton.icon(
+          onPressed: _loading || _environments.isEmpty
+              ? null
+              : _discoverPrograms,
+          icon: const Icon(Icons.search),
+          label: const Text('Discover installed programs'),
+        ),
+      ),
     if (_applications.isEmpty)
       const _Notice(
         'No saved applications',
@@ -1121,50 +1264,98 @@ class _CellarHomeState extends State<CellarHome> {
       ),
     for (final app in _applications)
       Card(
-        child: ListTile(
-          leading: const Icon(Icons.apps),
-          title: Text(app.name),
-          subtitle: Text(app.launch.executable),
-          trailing: Wrap(
-            spacing: 8,
-            children: [
-              IconButton(
-                tooltip: 'Edit shortcut',
-                onPressed: _loading ? null : () => _editApplication(app),
-                icon: const Icon(Icons.edit_outlined),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.apps),
+              title: Text(app.name),
+              subtitle: Text(app.launch.executable),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  IconButton(
+                    tooltip: 'Edit shortcut',
+                    onPressed: _loading ? null : () => _editApplication(app),
+                    icon: const Icon(Icons.edit_outlined),
+                  ),
+                  IconButton(
+                    tooltip: 'Launch overrides',
+                    onPressed: _loading
+                        ? null
+                        : () => _editApplicationSettings(app),
+                    icon: const Icon(Icons.settings),
+                  ),
+                  if (widget.client is DesktopClient &&
+                      _host?.platform == 'linux')
+                    PopupMenuButton<String>(
+                      tooltip: 'Desktop integration',
+                      onSelected: (action) =>
+                          _desktopAction(action, applicationId: app.id),
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(
+                          value: 'add',
+                          child: Text('Add desktop entry'),
+                        ),
+                        PopupMenuItem(
+                          value: 'remove',
+                          child: Text('Remove desktop entry'),
+                        ),
+                      ],
+                    ),
+                  IconButton(
+                    tooltip: 'Remove shortcut',
+                    onPressed: () => _removeSaved(app),
+                    icon: const Icon(Icons.delete_outline),
+                  ),
+                  FilledButton.tonalIcon(
+                    onPressed:
+                        _loading ||
+                            _sessions.any(
+                              (s) =>
+                                  s.environmentId == app.launch.environmentId &&
+                                  !s.state.terminal,
+                            )
+                        ? null
+                        : () => _launchSaved(app),
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('Launch'),
+                  ),
+                ],
               ),
-              IconButton(
-                tooltip: 'Launch overrides',
-                onPressed: _loading
-                    ? null
-                    : () => _editApplicationSettings(app),
-                icon: const Icon(Icons.settings),
-              ),
-              IconButton(
-                tooltip: 'Remove shortcut',
-                onPressed: () => _removeSaved(app),
-                icon: const Icon(Icons.delete_outline),
-              ),
-              FilledButton.tonalIcon(
-                onPressed:
-                    _loading ||
-                        _sessions.any(
-                          (s) =>
-                              s.environmentId == app.launch.environmentId &&
-                              !s.state.terminal,
-                        )
-                    ? null
-                    : () => _launchSaved(app),
-                icon: const Icon(Icons.play_arrow),
-                label: const Text('Launch'),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
   ];
 
   List<Widget> _environmentPanel() => [
+    if (_pendingOpenFile != null)
+      Card(
+        child: ListTile(
+          title: const Text('File to open in Wine'),
+          subtitle: Text(_pendingOpenFile!),
+          trailing: Wrap(
+            children: [
+              TextButton(
+                onPressed: _loading || _environments.isEmpty
+                    ? null
+                    : _chooseOpenEnvironment,
+                child: const Text('Choose environment'),
+              ),
+              IconButton(
+                tooltip: 'Dismiss file',
+                onPressed: () => setState(() => _pendingOpenFile = null),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+        ),
+      ),
     Row(
       children: [
         Expanded(child: Text('${_environments.length} environments')),
@@ -1198,135 +1389,183 @@ class _CellarHomeState extends State<CellarHome> {
       ),
     for (final environment in _environments)
       Card(
-        child: ListTile(
-          leading: const Icon(Icons.folder_outlined),
-          title: Text(environment.name),
-          subtitle: Text(
-            '${environment.template.label} · ${environment.dxvk == null ? "Wine builtin" : "DXVK ${environment.dxvk!.key.version}"} (next launch) · ${environment.vkd3d == null ? "D3D12 builtin" : "VKD3D-Proton ${environment.vkd3d!.key.version}"} · ${environment.nvapi == null ? 'NVAPI disabled' : 'NVAPI ${environment.nvapi!.key.version}'} · ${_runnerLabel(environment)}',
-          ),
-          trailing: Wrap(
-            spacing: 8,
-            children: [
-              if (_host?.capabilities.any(
-                    (c) => c.feature == 'portable_backups' && c.available,
-                  ) ==
-                  true)
-                IconButton(
-                  tooltip: 'Export backup',
-                  onPressed:
-                      _loading ||
-                          _sessions.any(
-                            (s) =>
-                                s.environmentId == environment.id &&
-                                !s.state.terminal,
-                          )
-                      ? null
-                      : () => _portableBackup(environment),
-                  icon: const Icon(Icons.file_upload),
-                ),
-              if (_host?.capabilities.any(
-                    (c) => c.feature == 'snapshots' && c.available,
-                  ) ==
-                  true)
-                IconButton(
-                  tooltip: 'Snapshots',
-                  onPressed:
-                      _loading ||
-                          _sessions.any(
-                            (s) =>
-                                s.environmentId == environment.id &&
-                                !s.state.terminal,
-                          )
-                      ? null
-                      : () => _snapshots(environment),
-                  icon: const Icon(Icons.history),
-                ),
-              if (_host?.capabilities.any(
-                    (c) => c.feature == 'managed_deletion' && c.available,
-                  ) ==
-                  true)
-                IconButton(
-                  tooltip: 'Delete environment',
-                  onPressed:
-                      _loading ||
-                          _sessions.any(
-                            (s) =>
-                                s.environmentId == environment.id &&
-                                !s.state.terminal,
-                          )
-                      ? null
-                      : () => _deleteEnvironment(environment),
-                  icon: const Icon(Icons.delete_outline),
-                ),
-              if (environment.managedRuntimeId != null)
-                IconButton(
-                  tooltip: 'Switch Wine runner',
-                  icon: const Icon(Icons.swap_horiz),
-                  onPressed:
-                      _loading ||
-                          _sessions.any(
-                            (s) =>
-                                s.environmentId == environment.id &&
-                                !s.state.terminal,
-                          )
-                      ? null
-                      : () => _switchWine(environment),
-                ),
-              if (_diagnosticsAvailable)
-                IconButton(
-                  tooltip: 'Prefix diagnostics',
-                  onPressed: _loading
-                      ? null
-                      : () => _prefixDiagnostics(environment.id),
-                  icon: const Icon(Icons.monitor_heart_outlined),
-                ),
-              IconButton(
-                tooltip: 'Rename environment',
-                onPressed: _loading
-                    ? null
-                    : () => _renameEnvironment(environment),
-                icon: const Icon(Icons.edit_outlined),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.folder_outlined),
+              title: Text(environment.name),
+              subtitle: Text(
+                '${environment.template.label} · ${environment.dxvk == null ? "Wine builtin" : "DXVK ${environment.dxvk!.key.version}"} (next launch) · ${environment.vkd3d == null ? "D3D12 builtin" : "VKD3D-Proton ${environment.vkd3d!.key.version}"} · ${environment.nvapi == null ? 'NVAPI disabled' : 'NVAPI ${environment.nvapi!.key.version}'} · ${_runnerLabel(environment)}',
               ),
-              IconButton(
-                tooltip: 'Launch defaults',
-                onPressed: _loading
-                    ? null
-                    : () => _editEnvironmentSettings(environment),
-                icon: const Icon(Icons.settings),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  if (_host?.capabilities.any(
+                        (c) => c.feature == 'portable_backups' && c.available,
+                      ) ==
+                      true)
+                    IconButton(
+                      tooltip: 'Export backup',
+                      onPressed:
+                          _loading ||
+                              _sessions.any(
+                                (s) =>
+                                    s.environmentId == environment.id &&
+                                    !s.state.terminal,
+                              )
+                          ? null
+                          : () => _portableBackup(environment),
+                      icon: const Icon(Icons.file_upload),
+                    ),
+                  if (_host?.capabilities.any(
+                        (c) => c.feature == 'portable_backups' && c.available,
+                      ) ==
+                      true)
+                    IconButton(
+                      tooltip: 'Duplicate environment',
+                      icon: const Icon(Icons.copy_outlined),
+                      onPressed:
+                          _loading ||
+                              _sessions.any(
+                                (s) =>
+                                    s.environmentId == environment.id &&
+                                    !s.state.terminal,
+                              )
+                          ? null
+                          : () => _portableBackup(
+                              environment,
+                              initialOperation: 'duplicate',
+                            ),
+                    ),
+                  if (_host?.capabilities.any(
+                        (c) => c.feature == 'snapshots' && c.available,
+                      ) ==
+                      true)
+                    IconButton(
+                      tooltip: 'Snapshots',
+                      onPressed:
+                          _loading ||
+                              _sessions.any(
+                                (s) =>
+                                    s.environmentId == environment.id &&
+                                    !s.state.terminal,
+                              )
+                          ? null
+                          : () => _snapshots(environment),
+                      icon: const Icon(Icons.history),
+                    ),
+                  if (_host?.capabilities.any(
+                        (c) => c.feature == 'managed_deletion' && c.available,
+                      ) ==
+                      true)
+                    IconButton(
+                      tooltip: 'Delete environment',
+                      onPressed:
+                          _loading ||
+                              _sessions.any(
+                                (s) =>
+                                    s.environmentId == environment.id &&
+                                    !s.state.terminal,
+                              )
+                          ? null
+                          : () => _deleteEnvironment(environment),
+                      icon: const Icon(Icons.delete_outline),
+                    ),
+                  if (environment.managedRuntimeId != null)
+                    IconButton(
+                      tooltip: 'Switch Wine runner',
+                      icon: const Icon(Icons.swap_horiz),
+                      onPressed:
+                          _loading ||
+                              _sessions.any(
+                                (s) =>
+                                    s.environmentId == environment.id &&
+                                    !s.state.terminal,
+                              )
+                          ? null
+                          : () => _switchWine(environment),
+                    ),
+                  if (_diagnosticsAvailable)
+                    IconButton(
+                      tooltip: 'Prefix diagnostics',
+                      onPressed: _loading
+                          ? null
+                          : () => _prefixDiagnostics(environment.id),
+                      icon: const Icon(Icons.monitor_heart_outlined),
+                    ),
+                  IconButton(
+                    tooltip: 'Rename environment',
+                    onPressed: _loading
+                        ? null
+                        : () => _renameEnvironment(environment),
+                    icon: const Icon(Icons.edit_outlined),
+                  ),
+                  IconButton(
+                    tooltip: 'Launch defaults',
+                    onPressed: _loading
+                        ? null
+                        : () => _editEnvironmentSettings(environment),
+                    icon: const Icon(Icons.settings),
+                  ),
+                  IconButton(
+                    tooltip: 'DirectX 12',
+                    icon: const Icon(Icons.gamepad_outlined),
+                    onPressed: _loading
+                        ? null
+                        : () => _selectD3d12(environment),
+                  ),
+                  IconButton(
+                    tooltip: 'Graphics',
+                    onPressed: _loading
+                        ? null
+                        : () => _selectGraphics(environment),
+                    icon: const Icon(Icons.tune),
+                  ),
+                  IconButton(
+                    tooltip: 'Prefix drives and fonts',
+                    icon: const Icon(Icons.folder_open_outlined),
+                    onPressed:
+                        _loading ||
+                            _availableRuntimes(environment).isEmpty ||
+                            _sessions.any(
+                              (s) =>
+                                  s.environmentId == environment.id &&
+                                  !s.state.terminal,
+                            )
+                        ? null
+                        : () => _prefixConfiguration(environment),
+                  ),
+                  IconButton(
+                    tooltip: 'Wine tools',
+                    icon: const Icon(Icons.build_outlined),
+                    onPressed:
+                        _loading || _availableRuntimes(environment).isEmpty
+                        ? null
+                        : () => _nativeTools(environment),
+                  ),
+                  FilledButton.tonalIcon(
+                    onPressed:
+                        _loading ||
+                            _availableRuntimes(environment).isEmpty ||
+                            _sessions.any(
+                              (s) =>
+                                  s.environmentId == environment.id &&
+                                  !s.state.terminal,
+                            )
+                        ? null
+                        : () => _launch(environment),
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('Run EXE'),
+                  ),
+                ],
               ),
-              IconButton(
-                tooltip: 'DirectX 12',
-                icon: const Icon(Icons.gamepad_outlined),
-                onPressed: _loading ? null : () => _selectD3d12(environment),
-              ),
-              IconButton(
-                tooltip: 'Graphics',
-                onPressed: _loading ? null : () => _selectGraphics(environment),
-                icon: const Icon(Icons.tune),
-              ),
-              IconButton(
-                tooltip: 'Wine tools',
-                icon: const Icon(Icons.build_outlined),
-                onPressed: _loading || _availableRuntimes(environment).isEmpty
-                    ? null
-                    : () => _nativeTools(environment),
-              ),
-              FilledButton.tonalIcon(
-                onPressed:
-                    _loading ||
-                        _availableRuntimes(environment).isEmpty ||
-                        _sessions.any(
-                          (s) =>
-                              s.environmentId == environment.id &&
-                              !s.state.terminal,
-                        )
-                    ? null
-                    : () => _launch(environment),
-                icon: const Icon(Icons.play_arrow),
-                label: const Text('Run EXE'),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
   ];
@@ -1471,6 +1710,27 @@ class _CellarHomeState extends State<CellarHome> {
   ];
 
   List<Widget> _runtimePanel() => [
+    if (widget.client is DesktopClient && _host?.platform == 'linux')
+      Card(
+        child: ListTile(
+          title: const Text('File manager integration'),
+          subtitle: const Text(
+            'Register Wine Cellar in Open With for local EXE and MSI files. Does not change default associations.',
+          ),
+          trailing: Wrap(
+            children: [
+              TextButton(
+                onPressed: () => _desktopAction('register'),
+                child: const Text('Register'),
+              ),
+              TextButton(
+                onPressed: () => _desktopAction('unregister'),
+                child: const Text('Unregister'),
+              ),
+            ],
+          ),
+        ),
+      ),
     const _Notice(
       'Wine runtimes',
       'System Wine and installed managed versions. Managed runners check integrity and host loader compatibility before launch.',
@@ -1900,7 +2160,13 @@ class _EditApplicationDialogState extends State<_EditApplicationDialog> {
 }
 
 class _LaunchDialog extends StatefulWidget {
-  const _LaunchDialog(this.environment, this.runtimes, this.capabilities);
+  const _LaunchDialog(
+    this.environment,
+    this.runtimes,
+    this.capabilities, {
+    this.initialPath,
+  });
+  final String? initialPath;
   final CellarEnvironment environment;
   final List<RuntimeInfo> runtimes;
   final List<Capability> capabilities;
@@ -1910,7 +2176,7 @@ class _LaunchDialog extends StatefulWidget {
 
 class _LaunchDialogState extends State<_LaunchDialog> {
   final _form = GlobalKey<FormState>();
-  final _path = TextEditingController();
+  late final _path = TextEditingController(text: widget.initialPath);
   final _args = TextEditingController();
   final _debug = TextEditingController();
   final _shortcut = TextEditingController();
