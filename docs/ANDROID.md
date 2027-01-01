@@ -132,5 +132,27 @@ capture the output. A `CELLAR_NATIVE_CHILD=PASS` plus exit code 0 validates
 child startup and argument transport only. An NTSYNC open failure is informative,
 not a reason to alter permissions; choose the Wine runner's verified fallback.
 The probe APK's signature, target ABI, resource manifest and alignment have been
-checked. The same C test runs successfully on the Linux host. Android device
-execution is still pending; only infer capability from actual device output.
+checked. The same C test runs successfully on the Linux host. Android device execution of this diagnostic is confirmed by the following
+user-reported test; actual Wine execution is still pending.
+
+
+### Physical device result (2027-01-01)
+
+User-reported output from the target-36 probe on an ARM64 Android API 37
+device (4 KiB pages):
+
+| Check | Result |
+| --- | --- |
+| Package-installed native executable | Present; child exited 0 |
+| Literal Unicode, space and empty arguments | PASS |
+| Explicit environment | PASS |
+| Native child | PASS |
+| NTSYNC device open | Unavailable (ENOENT, errno 2); no device node visible |
+| Vulkan loader | Visible, reported API 1.4.0 |
+
+This establishes normal app-permission native process startup at targetSdk 36
+on that tested device. It does **not** establish Wine, FEX/Box64, Vulkan device
+creation, 16 KiB-device execution, graphics acceleration or general runner
+compatibility. Select an appropriate runner-provided synchronization fallback
+when the NTSYNC node is absent; no permission or kernel changes are needed
+for this diagnostic.
