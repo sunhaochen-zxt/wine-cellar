@@ -14,5 +14,18 @@ abstract interface class CellarClient {
   Future<List<CellarSession>> listSessions();
   Future<SessionLogs> sessionLogs(String id, {int after = 0});
   Future<CellarSession> stopSession(String id, StopMode mode);
+  Future<List<CellarApplication>> listApplications();
+  Future<CellarApplication> registerApplication(
+    String name,
+    LaunchRequest launch,
+  );
+  Future<void> removeApplication(String id);
+  Future<CellarSession> launchApplication(String id);
+  Future<List<WindowsProcess>> windowsProcesses(String sessionId);
+  Future<void> terminateWindowsProcess(
+    String sessionId,
+    int pid,
+    String creationTime,
+  );
   Future<void> close();
 }

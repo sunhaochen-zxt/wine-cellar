@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,6 +133,9 @@ impl SessionState {
 pub struct OwnedProcess {
     pub pid: u32,
     pub role: String,
+    pub start_ticks: Option<u64>,
+    pub cpu_millis: Option<u64>,
+    pub rss_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,4 +169,21 @@ pub struct LogEntry {
 pub struct SessionLogs {
     pub entries: Vec<LogEntry>,
     pub dropped_before: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Application {
+    pub id: String,
+    pub name: String,
+    pub launch: LaunchRequest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsProcess {
+    pub pid: u32,
+    pub name: String,
+    pub creation_time: Option<String>,
+    pub cpu_millis: Option<u64>,
+    pub rss_bytes: Option<u64>,
+    pub can_terminate: bool,
 }

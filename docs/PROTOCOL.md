@@ -1,7 +1,6 @@
 # Local core protocol (v1, experimental)
 
-The Flutter Linux manager creates a child Rust core over inherited stdin/stdout.
-No network service, shell, root or runtime downloads are involved. The client
+The Flutter Linux manager creates a short-lived Rust stdio bridge over inherited pipes. The bridge connects to a per-data-directory, same-user Unix socket daemon (see below); direct stdio remains available for tests. No network listener, shell, root or runtime downloads are involved. The client
 interface is transport-independent; mobile may later use FFI or a native service.
 
 Each request is one UTF-8 JSON line. Responses are one JSON line with the same
@@ -24,8 +23,7 @@ an advisory catalog lock. Linux defaults to `$XDG_DATA_HOME/wine-cellar` or
 `$HOME/.local/share/wine-cellar`. The core also accepts an explicit absolute
 `--data-dir` for isolated testing. Profiles do not initialize a Wine prefix until first launch. Runtime discovery
 checks executable paths without executing candidates. Linux display selection
-is an independent provider; explicit input/audio adapters and persistent
-lifecycle reattachment are not implemented. No Android/macOS adapter is claimed.
+is an independent provider; explicit input/audio adapters are not implemented. No Android/macOS adapter is claimed.
 
 
 ## M1 Linux sessions
@@ -52,10 +50,57 @@ requests Wine's end-session command, and may require another explicit force
 request if applications refuse to exit.
 
 `session_logs` returns bounded, sequenced stdout/stderr/core chunks and
-`dropped_before`; poll with the last received sequence. The process list
-tracks the host commands started by the supervisor, not all Wine/Windows
-processes. The manager does not auto-upload logs. One active session per
-prefix, at most eight concurrent sessions and 32 retained records. A normal
-UI pipe disconnect allows the core to finish existing sessions without killing
-applications. New UI reconnection, persistent log store, and crash/orphan
-reconciliation remain future work.
+`dropped_before`; poll with the last received sequence. The session process list tracks host commands started by the supervisor and includes CPU milliseconds/RSS when the captured Linux process start time still matches. It is separate from prefix-local Windows process enumeration. The manager does not auto-upload logs. One active session per
+prefix, at most eight concurrent sessions and 32 retained records. A normal UI disconnect leaves the private daemon alive while sessions run. Persistent logs/history across daemon exit and full crash/orphan reconciliation remain future work.
+
+
+## Application shortcuts (catalog schema 2)
+
+The core migrates schema 1 catalogs on read, saving schema 2 on the next
+mutation. The application list is local-only and contains the chosen absolute
+path and launch parameters; removing an entry does not touch application files.
+
+```json
+{"api_version":1,"id":9,"method":"list_applications"}
+{"api_version":1,"id":10,"method":"register_application","params":{"name":"Office","launch":{"environment_id":"env-...","runtime_id":"system-wine","executable":"/absolute/office.exe","arguments":[],"display":"auto"}}}
+{"api_version":1,"id":11,"method":"launch_application","params":{"application_id":"app-..."}}
+{"api_version":1,"id":12,"method":"remove_application","params":{"application_id":"app-..."}}
+```
+
+## Windows process probe
+
+Optional `wine-cellar-winprobe.exe` is built from the project-owned Win32 C
+source with MinGW-w64 and placed next to the Linux core. The runtime service
+prepares a fixed Wine launch plan using the same prefix and display. No caller
+can submit arbitrary native commands. Linux host metrics are separate.
+
+```json
+{"api_version":1,"id":13,"method":"windows_processes","params":{"session_id":"session-..."}}
+{"api_version":1,"id":14,"method":"terminate_windows_process","params":{"session_id":"session-...","pid":412,"creation_time":"134432543546615780"}}
+```
+
+Each Windows process includes a Windows PID, name, creation time (decimal
+FILETIME string), CPU milliseconds, RSS bytes, and `can_terminate`. Missing
+metrics are null. The process helper uses Toolhelp32, process times and memory
+queries. Explicit termination opens a Windows process handle and checks its
+creation identity on that same handle before calling TerminateProcess. Core
+system processes are protected by the helper; stale identity is rejected.
+Windows PIDs are never passed to Unix kill. Probe is on demand, bounded, and
+available only in an active session; no background global process collection.
+
+## Private Linux daemon
+
+Bundled Flutter uses `wine-cellar-core --manager [--data-dir PATH]`.
+The bridge starts/connects to `PATH/.ipc/core.sock`, scoped to the
+canonical data directory. Directory permissions 0700, socket and lock 0600,
+both peers checked using Linux SO_PEERCRED. No TCP listening socket.
+The daemon remains alive while sessions run or clients are connected, and
+exits after 30 seconds idle. Reconnect preserves the live session IDs, state,
+logs and metrics for that daemon instance. It is not a persistent system
+service and will not restart after machine reboot. Normal direct stdio
+(`wine-cellar-core --data-dir PATH`) still works for tests.
+
+An initialized prefix or leftover active marker is checked with the selected
+wineserver wait command under a prefix lock before launching. Existing
+unmanaged Wine activity is refused rather than silently adopted or stopped.
+This is not a complete daemon-crash recovery mechanism.

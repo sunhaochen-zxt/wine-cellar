@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 pub mod contracts;
+#[cfg(target_os = "linux")]
+pub mod daemon_linux;
 pub mod domain;
 pub mod launch;
 #[cfg(target_os = "linux")]

@@ -16,6 +16,21 @@ pub trait RuntimeService: Send + Sync {
 pub trait StorageService: Send + Sync {
     fn list(&self) -> Result<Vec<Environment>>;
     fn create(&self, name: &str, template: Template) -> Result<Environment>;
+    fn applications(&self) -> Result<Vec<Application>> {
+        Ok(vec![])
+    }
+    fn register_application(&self, _name: &str, _launch: LaunchRequest) -> Result<Application> {
+        Err(CellarError::new(
+            "unsupported",
+            "Application entries are not supported by this provider",
+        ))
+    }
+    fn remove_application(&self, _id: &str) -> Result<()> {
+        Err(CellarError::new(
+            "unsupported",
+            "Application entries are not supported by this provider",
+        ))
+    }
     fn prefix(&self, _environment_id: &str) -> Result<PathBuf> {
         Err(CellarError::new(
             "unsupported",
@@ -53,10 +68,26 @@ pub trait ProcessService: Send + Sync {
     fn list(&self) -> Result<Vec<Session>> {
         Ok(vec![])
     }
+    fn has_active(&self) -> bool {
+        self.list()
+            .is_ok_and(|sessions| sessions.iter().any(|s| !s.state.terminal()))
+    }
     fn logs(&self, _id: &str, _after: u64) -> Result<SessionLogs> {
         Err(CellarError::new(
             "unsupported",
             "Session logs are not supported",
+        ))
+    }
+    fn windows_processes(&self, _id: &str) -> Result<Vec<WindowsProcess>> {
+        Err(CellarError::new(
+            "unsupported",
+            "Windows process enumeration is not supported",
+        ))
+    }
+    fn terminate_windows_process(&self, _id: &str, _pid: u32, _creation: &str) -> Result<()> {
+        Err(CellarError::new(
+            "unsupported",
+            "Windows process termination is not supported",
         ))
     }
     fn stop(&self, _id: &str, _mode: StopMode) -> Result<Session> {

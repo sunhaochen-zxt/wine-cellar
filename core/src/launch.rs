@@ -19,16 +19,20 @@ pub struct SessionPlan {
     pub wait: CommandSpec,
     pub graceful_stop: CommandSpec,
     pub force_stop: CommandSpec,
+    pub windows_probe: Option<CommandSpec>,
 }
 
 impl SessionPlan {
     /// Apply a platform display environment overlay to every Wine command.
     pub fn commands_mut(&mut self) -> impl Iterator<Item = &mut CommandSpec> {
-        self.init.iter_mut().chain([
-            &mut self.launch,
-            &mut self.wait,
-            &mut self.graceful_stop,
-            &mut self.force_stop,
-        ])
+        self.init
+            .iter_mut()
+            .chain(self.windows_probe.iter_mut())
+            .chain([
+                &mut self.launch,
+                &mut self.wait,
+                &mut self.graceful_stop,
+                &mut self.force_stop,
+            ])
     }
 }

@@ -156,8 +156,26 @@ impl RuntimeService for LinuxRuntime {
         arguments.extend(request.arguments.clone());
         // Initialization is selected again by the supervisor after acquiring
         // the prefix lock, rather than trusting a stale registry check.
+        let probe = if std::env::consts::ARCH == "x86_64" {
+            std::env::var_os("WINE_CELLAR_WINPROBE")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    std::env::current_exe().ok().and_then(|path| {
+                        path.parent()
+                            .map(|dir| dir.join("wine-cellar-winprobe.exe"))
+                    })
+                })
+                .filter(|path| path.is_absolute() && path.is_file())
+                .and_then(|path| {
+                    path.to_str()
+                        .map(|p| build(wine.clone(), vec![p.to_owned()], Some(prefix.clone())))
+                })
+        } else {
+            None
+        };
         Ok(SessionPlan {
             prefix: prefix.clone(),
+            windows_probe: probe,
             init: Some(init),
             launch: build(
                 wine.clone(),

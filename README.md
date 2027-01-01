@@ -4,7 +4,7 @@ An open-source, cross-platform Wine environment manager for Android and Linux, b
 
 > Wine Cellar 是一个面向 Android 和 Linux 的跨平台 Wine 环境管理器。核心理念是像 Bottles 一样管理相互独立的 Windows 应用环境，而不是只做游戏启动器。
 
-**Status: M1 Linux development preview.** Flutter and Rust are connected through private local IPC. Linux can prepare a private Wine prefix, submit an EXE launch, monitor its owned Wine commands, capture bounded logs and send prefix-scoped stop requests. Android, managed runtimes, application shortcuts and complete Windows process enumeration are not implemented. Wine compatibility depends on the installed runtime and display; see [validation](docs/DEVELOPMENT.md). No releases are available.
+**Status: M1 Linux development preview.** Linux supports private Wine prefixes, saved application shortcuts, launching EXEs, prefix-scoped sessions, local reconnect, bounded logs, Linux host command metrics and optional Windows process enumeration and identity-checked termination. Android and managed runtimes are not implemented. Wine compatibility depends on the installed runtime and display; see [validation](docs/DEVELOPMENT.md). No releases are available.
 
 ## Goals
 
@@ -34,7 +34,8 @@ Existing open-source projects (Wine, Box64, DXVK, VKD3D-Proton and others) may b
 - [x] Discover system Wine binaries and report host capabilities
 - [ ] Environment configuration model, create/list/edit/delete containers
 - [x] Linux launch pipeline: select system Wine, initialize a prefix, launch an EXE, capture logs and request scoped stop
-- [ ] Linux runtime compatibility matrix, persistent reconnect, Windows process enumeration and per-application management
+- [x] Saved application shortcuts, prefix-local Windows process probe, owned Linux command metrics and manager reconnect
+- [ ] Broader Linux runtime compatibility matrix, persistent history across daemon crash, component installation and additional per-app settings
 - [ ] Android backend: runtime packaging, display, input and audio integration
 - [ ] Runner/component downloads with verified checksums
 - [ ] Dependency management, export/import and snapshots
@@ -44,7 +45,7 @@ Existing open-source projects (Wine, Box64, DXVK, VKD3D-Proton and others) may b
 
 Install Flutter 3.50.4 / Dart 3.14.4, Rust 1.101.0 (minimum core Rust 1.89),
 and the usual Flutter Linux build dependencies: clang, cmake, ninja-build,
-pkg-config, libgtk-3-dev and liblzma-dev. No root is needed to run the manager.
+pkg-config, libgtk-3-dev and liblzma-dev. Install MinGW-w64 (e.g. gcc-mingw-w64-x86-64-posix on Debian/Ubuntu) to build the optional Windows process probe for x86-64 Wine. No root is needed to run the manager.
 
 ```sh
 cd app
@@ -63,15 +64,11 @@ From Environments, create a profile, choose **Run EXE**, enter an absolute path
 to a trusted executable and select the runtime/display. Arguments are provided
 one per line (no shell expansion). The first launch initializes the prefix.
 Auto display prefers native Wayland when detected; explicit X11 is available
-for compatibility. The Sessions screen lists owned host commands and their
-PIDs, exit status and logs; the Windows app opens its own native window.
+for compatibility. The Sessions screen lists owned Linux command PIDs and their cumulative CPU time/working set, exit status and logs. With the optional probe it also lists Windows PIDs within the selected prefix and allows explicit identity-checked termination of non-protected processes. The Windows app opens its own native window. Use **Save shortcut** to register a reusable launch entry without running it; deleting the entry never deletes the EXE or prefix.
 
 **Isolation and lifecycle:** a Wine prefix is not a security sandbox. Run
 trusted applications only. The manager allows one active session per prefix
-and uses Wine's prefix-scoped shutdown or explicit force stop. Closing the
-management UI does not force-stop the application; reconnecting to that
-already-running core after manager restart is not implemented yet. Logs are
-bounded in memory, not persisted/exported automatically.
+and uses Wine's prefix-scoped shutdown or explicit force stop. Closing the management UI does not force-stop the application. A per-user local daemon owns live sessions, allowing the management UI to reconnect while a session remains active. It exits after 30 seconds with no active sessions or clients. Logs and completed session history are bounded in daemon memory, not persisted/exported automatically. This does not reattach after a daemon crash, but startup checks initialized prefixes for an existing wineserver and refuses to adopt or stop unmanaged activity.
 
 ## License
 

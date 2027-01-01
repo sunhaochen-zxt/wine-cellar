@@ -20,6 +20,25 @@ pub enum Action {
         template: Template,
     },
     ListRuntimes,
+    ListApplications,
+    RegisterApplication {
+        name: String,
+        launch: LaunchRequest,
+    },
+    RemoveApplication {
+        application_id: String,
+    },
+    LaunchApplication {
+        application_id: String,
+    },
+    WindowsProcesses {
+        session_id: String,
+    },
+    TerminateWindowsProcess {
+        session_id: String,
+        pid: u32,
+        creation_time: String,
+    },
     StartSession(LaunchRequest),
     ListSessions,
     SessionLogs {
@@ -48,11 +67,22 @@ pub enum Outcome {
 }
 pub struct Core {
     services: Services,
+    persistent: bool,
 }
 
 impl Core {
     pub fn new(services: Services) -> Self {
-        Self { services }
+        Self {
+            services,
+            persistent: false,
+        }
+    }
+
+    pub fn persistent(services: Services) -> Self {
+        Self {
+            services,
+            persistent: true,
+        }
     }
 
     pub fn handle(&self, input: &str) -> Response {
@@ -90,6 +120,17 @@ impl Core {
         }
     }
 
+    pub fn active_sessions(&self) -> bool {
+        self.services.process.has_active()
+    }
+    fn launch(&self, request: LaunchRequest) -> Result<Value> {
+        let prefix = self.services.storage.prefix(&request.environment_id)?;
+        let mut plan = self.services.runtime.plan(&request, prefix)?;
+        self.services
+            .display
+            .configure(request.display, &mut plan)?;
+        Ok(json!(self.services.process.start(request, plan)?))
+    }
     fn dispatch(&self, action: Action) -> Result<Value> {
         Ok(match action {
             Action::Hello => {
@@ -107,7 +148,15 @@ impl Core {
                     self.services.input.capability(),
                     self.services.audio.capability(),
                     self.services.process.capability(),
-                    self.services.lifecycle.capability(),
+                    if self.persistent {
+                        Capability::new(
+                            Feature::Lifecycle,
+                            true,
+                            "Reconnect to the same per-user session manager while it remains alive",
+                        )
+                    } else {
+                        self.services.lifecycle.capability()
+                    },
                 ]);
                 json!(HostInfo {
                     platform: platform.into(),
@@ -116,13 +165,41 @@ impl Core {
                 })
             }
             Action::ListRuntimes => json!(self.services.runtime.discover()?),
-            Action::StartSession(request) => {
-                let prefix = self.services.storage.prefix(&request.environment_id)?;
-                let mut plan = self.services.runtime.plan(&request, prefix)?;
-                self.services
-                    .display
-                    .configure(request.display, &mut plan)?;
-                json!(self.services.process.start(request, plan)?)
+            Action::StartSession(request) => self.launch(request)?,
+            Action::ListApplications => json!(self.services.storage.applications()?),
+            Action::RegisterApplication { name, launch } => {
+                json!(self.services.storage.register_application(&name, launch)?)
+            }
+            Action::RemoveApplication { application_id } => {
+                self.services.storage.remove_application(&application_id)?;
+                json!(true)
+            }
+            Action::LaunchApplication { application_id } => {
+                let app = self
+                    .services
+                    .storage
+                    .applications()?
+                    .into_iter()
+                    .find(|a| a.id == application_id)
+                    .ok_or_else(|| {
+                        CellarError::new("application_not_found", "Unknown application shortcut")
+                    })?;
+                self.launch(app.launch)?
+            }
+            Action::WindowsProcesses { session_id } => {
+                json!(self.services.process.windows_processes(&session_id)?)
+            }
+            Action::TerminateWindowsProcess {
+                session_id,
+                pid,
+                creation_time,
+            } => {
+                self.services.process.terminate_windows_process(
+                    &session_id,
+                    pid,
+                    &creation_time,
+                )?;
+                json!(true)
             }
             Action::ListSessions => json!(self.services.process.list()?),
             Action::SessionLogs { session_id, after } => {

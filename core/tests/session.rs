@@ -138,7 +138,7 @@ esac
     executable(
         &bin.join("wineserver"),
         r#"#!/bin/sh
-case "$1" in -w) exit 0;; -k) : > "$WINEPREFIX/stop";; *) exit 12;; esac
+case "$1" in -w) if [ -e "$WINEPREFIX/foreign" ]; then sleep 10; fi; exit 0;; -k) : > "$WINEPREFIX/stop";; *) exit 12;; esac
 "#,
     );
     bin
@@ -276,5 +276,118 @@ fn auto_prefers_wayland_and_explicit_x11_is_available() {
     assert!(
         logs.to_string().contains("display=:99 wayland=unset"),
         "{logs}"
+    );
+}
+
+#[test]
+fn saved_application_migrates_v1_and_runs_without_deleting_exe() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let data = dir.path().join("data");
+    fs::create_dir(&data).unwrap();
+    // A catalog produced by M1 before shortcuts were introduced.
+    fs::write(data.join("environments.json"),
+        r#"{"schema_version":1,"environments":[{"id":"env-legacy-1","name":"Legacy","template":"custom"}]}"#).unwrap();
+    let exe = dir.path().join("Legacy.exe");
+    fs::write(&exe, b"MZ fixture").unwrap();
+    let mut c = Client::new(&data, &bin);
+    assert_eq!(c.ok("list_environments", Value::Null)[0]["name"], "Legacy");
+    let payload = json!({"name":"Shortcut","launch":{"environment_id":"env-legacy-1","runtime_id":"system-wine","executable":exe,"arguments":["literal arg"]}});
+    let app = c.ok("register_application", payload.clone());
+    let app_id = app["id"].as_str().unwrap();
+    assert_eq!(
+        c.call("register_application", payload)["error"]["code"],
+        "duplicate_name"
+    );
+    let persisted: Value =
+        serde_json::from_slice(&fs::read(data.join("environments.json")).unwrap()).unwrap();
+    assert_eq!(persisted["schema_version"], 2);
+    let mut reopened = Client::new(&data, &bin);
+    assert_eq!(
+        reopened.ok("list_applications", Value::Null)[0]["id"],
+        app_id
+    );
+    let session = reopened.ok("launch_application", json!({"application_id":app_id}));
+    let sid = session["id"].as_str().unwrap();
+    assert_eq!(reopened.wait(sid, &["exited", "failed"])["exit_code"], 0);
+    assert!(
+        reopened
+            .ok("session_logs", json!({"session_id":sid}))
+            .to_string()
+            .contains("literal arg")
+    );
+    assert_eq!(
+        reopened.ok("remove_application", json!({"application_id":app_id})),
+        true
+    );
+    assert_eq!(c.ok("list_applications", Value::Null), json!([]));
+    assert!(exe.is_file());
+}
+
+#[test]
+fn probe_is_scoped_to_running_session_and_host_metrics_have_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let exe = dir.path().join("Test.exe");
+    fs::write(&exe, b"MZ fixture").unwrap();
+    let mut c = Client::new(&dir.path().join("data"), &bin);
+    let env = c.env("Telemetry");
+    let id = result_id(&c.start(&env, &exe, &["hold"]));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let state = c.wait(&id, &["running"]);
+        if let Some(process) = state["processes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["role"] == "wine")
+        {
+            // The Linux /proc provider may report unavailable in restricted
+            // hosts. A reported metric must belong to a captured identity.
+            if process["cpu_millis"].is_number() || process["rss_bytes"].is_number() {
+                assert!(process["start_ticks"].is_number());
+            }
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
+    assert_eq!(
+        c.call(
+            "terminate_windows_process",
+            json!({"session_id":id,"pid":0,"creation_time":"1"})
+        )["error"]["code"],
+        "invalid_process"
+    );
+    assert_eq!(
+        c.call("windows_processes", json!({"session_id":"nonexistent"}))["error"]["code"],
+        "session_not_found"
+    );
+    c.ok("stop_session", json!({"session_id":id,"mode":"graceful"}));
+    c.wait(&id, &["exited", "failed"]);
+    assert_eq!(
+        c.call("windows_processes", json!({"session_id":id}))["error"]["code"],
+        "session_not_running"
+    );
+}
+
+#[test]
+fn preexisting_unmanaged_prefix_is_not_stopped_or_adopted() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let exe = dir.path().join("Test.exe");
+    fs::write(&exe, b"MZ fixture").unwrap();
+    let root = dir.path().join("data");
+    let mut c = Client::new(&root, &bin);
+    let env = c.env("Orphan");
+    let first = result_id(&c.start(&env, &exe, &[]));
+    c.wait(&first, &["exited", "failed"]);
+    let prefix = root.join("environments").join(&env).join("prefix");
+    fs::write(prefix.join("foreign"), b"simulated foreign Wine server").unwrap();
+    let next = result_id(&c.start(&env, &exe, &[]));
+    let s = c.wait(&next, &["exited", "failed"]);
+    assert_eq!(s["error"]["code"], "environment_busy");
+    assert!(
+        !prefix.join("stop").exists(),
+        "Pre-existing session must not be stopped"
     );
 }

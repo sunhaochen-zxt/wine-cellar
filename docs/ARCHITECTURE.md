@@ -1,6 +1,6 @@
 # Wine Cellar — architecture
 
-**Status:** M0 and the first M1 Linux launch/supervision slice implemented. See [local protocol](PROTOCOL.md) and [validation](DEVELOPMENT.md). Remaining architecture describes intended design; Android and full process enumeration/reconnection are not implemented.
+**Status:** M0 and Linux M1 launch, private session daemon/reconnect, saved application shortcuts and Windows/host process supervision implemented. See [local protocol](PROTOCOL.md) and [validation](DEVELOPMENT.md). Remaining architecture describes intended design; Android and daemon-crash recovery are not implemented.
 
 ## 1. Principles
 
@@ -40,7 +40,7 @@ Logical modules (not necessarily separate processes or repositories):
 | platform_android / platform_linux | Host-specific implementations and adapters |
 | app | Flutter responsive screens and user interaction |
 
-The shared core owns configuration and tasks. The UI should not build arbitrary shell strings or write directly to prefixes. Use typed arguments, validated paths and structured errors. M0 uses versioned JSON-lines over private inherited stdin/stdout pipes to a local Rust process; Flutter depends on a typed client interface. This keeps FFI or mobile-native transports replaceable without exposing a network control service.
+The shared core owns configuration and tasks. The UI should not build arbitrary shell strings or write directly to prefixes. Use typed arguments, validated paths and structured errors. Flutter uses versioned JSON-lines over private inherited stdin/stdout to a short-lived Rust bridge. M1 forwards to a same-user Unix-domain socket daemon that owns live sessions. The typed client interface keeps FFI or mobile-native transports replaceable; no TCP listener is exposed.
 
 ## 3. Platform service contracts
 

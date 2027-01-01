@@ -78,3 +78,58 @@ the graceful stop path is tested with the controlled runner fixture.
 Native Wayland rendering, Android, macOS, GPU acceleration, Proton/DXVK,
 full Windows process enumeration and reconnect after manager restart
 remain unverified or not implemented.
+
+## M1 application shortcuts, process metrics, live reconnect
+
+Local verification: 12 Rust tests and 6 Flutter tests, rustfmt, Clippy,
+Dart formatting/static analysis and Linux release build passed. The optional
+MinGW-w64 probe was compiled into a PE32+ Windows x86-64 executable and
+bundled beside the Rust executable. CI remains manual-only; no hosted build
+was triggered.
+
+Two actual offline QEMU Debian 13/Wine 10/Xvfb runs used
+`core/examples/linux_reconnect_smoke.rs` and a real MinGW-built EXE fixture.
+The second run used the final core release binary and the existing initialized
+prefix after a guest restart:
+
+- Saved application shortcut started the actual Windows window.
+- Confirmed Linux PID, process start identity, CPU time and RSS.
+- Closed the first management bridge and reconnected through a new bridge
+  while the EXE was still running; same live session ID and captured log
+  retained, and private socket permissions 0700/0600 were verified.
+- Prefix-local Win32 snapshot returned 11 processes in the first run and
+  10 in the reuse run, including sample.exe with CPU time and working-set
+  RAM; system process rows were marked protected.
+- Incorrect creation identity was rejected, with the target still present.
+  Correct PID+creation identity terminated only sample.exe through a
+  Win32 handle. Session exited and no tracked host child remained.
+- Removed the application shortcut without deleting the EXE.
+- Both drivers printed `REAL_RECONNECT_PROCESS_SMOKE_PASS`; guest exit 0.
+- Controlled local test also verifies that a pre-existing unmanaged prefix
+  is refused without issuing a shutdown command.
+
+To reproduce, build the core, test EXE and process helper, then run the
+example with a live display and a fresh absolute test data directory:
+
+```sh
+cd core
+cargo build --release --locked --examples --bin wine-cellar-core
+x86_64-w64-mingw32-gcc -O2 -municode helpers/windows/winprobe.c -lpsapi \
+  -o target/release/wine-cellar-winprobe.exe
+x86_64-w64-mingw32-gcc -O2 tests/fixtures/wine_window.c -luser32 -o /tmp/cellar-smoke.exe
+xvfb-run -a target/release/examples/linux_reconnect_smoke \
+  "$PWD/target/release/wine-cellar-core" /tmp/cellar-smoke.exe "$(mktemp -d)"
+```
+
+CPU time/RAM are not a CPU load percentage or whole-prefix aggregate.
+Actual testing was Linux x86-64 Wine 10 with X11; native Wayland, graphics
+acceleration, Android, macOS and post-crash session adoption are not verified.
+
+A third local guest run used the **exact installed Flutter release bundle**
+(including its own Rust executable and compiled PE32+ helper). With Xvfb,
+the real Linux Flutter window appeared and the app opened its private control
+socket and catalog (`NATIVE_FLUTTER_DAEMON_READY`). The test then reused the
+initialized prefix with the bundled core and helper; the real process probe,
+live reconnect and identity-checked termination all passed again
+(`REAL_RECONNECT_PROCESS_SMOKE_PASS`, guest exit 0). This verifies the
+native desktop entry point and packaged backend, not native Wayland rendering.

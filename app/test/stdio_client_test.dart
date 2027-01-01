@@ -96,7 +96,8 @@ fi
             EnvironmentTemplate.custom,
           );
           final runner = (await client.listRuntimes()).first;
-          final session = await client.startSession(
+          final saved = await client.registerApplication(
+            'Fixture shortcut',
             LaunchRequest(
               environmentId: env.id,
               runtimeId: runner.id,
@@ -104,6 +105,8 @@ fi
               arguments: const ['literal; argument'],
             ),
           );
+          expect((await client.listApplications()).single.id, saved.id);
+          final session = await client.launchApplication(saved.id);
           final limit = DateTime.now().add(const Duration(seconds: 5));
           late CellarSession finalSession;
           do {
@@ -120,6 +123,9 @@ fi
             logs.entries.map((e) => e.text).join(),
             contains('dart IPC fixture: literal; argument'),
           );
+          await client.removeApplication(saved.id);
+          expect(await client.listApplications(), isEmpty);
+          expect(await exe.exists(), isTrue);
         } finally {
           await client.close();
         }

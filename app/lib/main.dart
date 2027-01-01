@@ -58,17 +58,20 @@ class _CellarHomeState extends State<CellarHome> {
   List<CellarEnvironment> _environments = [];
   List<RuntimeInfo> _runtimes = [];
   List<CellarSession> _sessions = [];
+  List<CellarApplication> _applications = [];
   String? _logSession;
   SessionLogs? _logs;
   Timer? _pollTimer;
   bool _polling = false;
+  bool _probing = false;
 
   @override
   void initState() {
     super.initState();
     unawaited(_refresh());
     _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_selected == 3 || _sessions.any((s) => !s.state.terminal)) {
+      if (!_probing &&
+          (_selected == 3 || _sessions.any((s) => !s.state.terminal))) {
         unawaited(_refreshSessions());
       }
     });
@@ -84,12 +87,14 @@ class _CellarHomeState extends State<CellarHome> {
       final environments = await widget.client.listEnvironments();
       final runtimes = await widget.client.listRuntimes();
       final sessions = await widget.client.listSessions();
+      final applications = await widget.client.listApplications();
       if (!mounted) return;
       setState(() {
         _host = host;
         _environments = environments;
         _runtimes = runtimes;
         _sessions = sessions;
+        _applications = applications;
       });
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
@@ -162,23 +167,26 @@ class _CellarHomeState extends State<CellarHome> {
 
   String? _sessionError;
   Future<void> _launch(CellarEnvironment environment) async {
-    final request = await showDialog<LaunchRequest>(
+    final selection = await showDialog<(LaunchRequest, String?)>(
       context: context,
       builder: (_) => _LaunchDialog(environment, _runtimes),
     );
-    if (!mounted || request == null) return;
+    if (!mounted || selection == null) return;
     setState(() => _loading = true);
     try {
-      final session = await widget.client.startSession(request);
-      if (!mounted) return;
-      setState(() {
-        _sessions = [..._sessions, session];
-        _selected = 3;
-        _logSession = session.id;
-        _logs = null;
-        _sessionError = null;
-      });
-      await _refreshSessions();
+      if (selection.$2 != null) {
+        final application = await widget.client.registerApplication(
+          selection.$2!,
+          selection.$1,
+        );
+        if (!mounted) return;
+        setState(() {
+          _applications = [..._applications, application];
+          _selected = 0;
+        });
+      } else {
+        await _openSession(await widget.client.startSession(selection.$1));
+      }
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -186,6 +194,63 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _openSession(CellarSession session) async {
+    if (!mounted) return;
+    setState(() {
+      _sessions = [..._sessions, session];
+      _selected = 3;
+      _logSession = session.id;
+      _logs = null;
+      _sessionError = null;
+    });
+    await _refreshSessions();
+  }
+
+  Future<void> _launchSaved(CellarApplication application) async {
+    setState(() => _loading = true);
+    try {
+      await _openSession(await widget.client.launchApplication(application.id));
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _removeSaved(CellarApplication application) async {
+    try {
+      await widget.client.removeApplication(application.id);
+      if (mounted) {
+        setState(
+          () => _applications = _applications
+              .where((a) => a.id != application.id)
+              .toList(),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
+  Future<void> _showWindowsProcesses(CellarSession session) async {
+    _probing = true;
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (_) => _WindowsProcessesDialog(widget.client, session.id),
+      );
+    } finally {
+      _probing = false;
+      if (mounted) unawaited(_refreshSessions());
     }
   }
 
@@ -319,12 +384,7 @@ class _CellarHomeState extends State<CellarHome> {
         const SizedBox(height: 16),
         if (_loading) const LinearProgressIndicator(),
         ...switch (_selected) {
-          0 => [
-            const _Notice(
-              'Application library',
-              'Registered application shortcuts are planned. Launch an EXE from Environments.',
-            ),
-          ],
+          0 => _applicationPanel(),
           1 => _environmentPanel(),
           2 => _runtimePanel(),
           3 => _sessionPanel(),
@@ -334,6 +394,49 @@ class _CellarHomeState extends State<CellarHome> {
       ],
     );
   }
+
+  List<Widget> _applicationPanel() => [
+    const _Notice(
+      'Application shortcuts',
+      'Save an EXE and launch configuration from an environment. Removing a shortcut does not delete the executable or prefix.',
+    ),
+    if (_applications.isEmpty)
+      const _Notice(
+        'No saved applications',
+        'Open an environment, choose Run EXE, and use Save shortcut.',
+      ),
+    for (final app in _applications)
+      Card(
+        child: ListTile(
+          leading: const Icon(Icons.apps),
+          title: Text(app.name),
+          subtitle: Text(app.launch.executable),
+          trailing: Wrap(
+            spacing: 8,
+            children: [
+              IconButton(
+                tooltip: 'Remove shortcut',
+                onPressed: () => _removeSaved(app),
+                icon: const Icon(Icons.delete_outline),
+              ),
+              FilledButton.tonalIcon(
+                onPressed:
+                    _loading ||
+                        _sessions.any(
+                          (s) =>
+                              s.environmentId == app.launch.environmentId &&
+                              !s.state.terminal,
+                        )
+                    ? null
+                    : () => _launchSaved(app),
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('Launch'),
+              ),
+            ],
+          ),
+        ),
+      ),
+  ];
 
   List<Widget> _environmentPanel() => [
     Row(
@@ -403,7 +506,7 @@ class _CellarHomeState extends State<CellarHome> {
   List<Widget> _sessionPanel() => [
     const _Notice(
       'Wine sessions',
-      'Manage only sessions started by this core. Host helper PIDs are shown, not a full Windows process list. Closing the manager leaves running sessions alive; reconnect is not implemented yet.',
+      'Manage sessions in the private per-user core. The manager can reconnect while sessions remain active. Host PID metrics and Windows process IDs are separate.',
     ),
     if (_sessionError != null) Text(_sessionError!),
     if (_sessions.isEmpty)
@@ -424,7 +527,9 @@ class _CellarHomeState extends State<CellarHome> {
                 Text('Exit code: ${session.exitCode}'),
               if (session.error != null) Text(session.error!),
               for (final process in session.processes)
-                Text('${process.role} · PID ${process.pid}'),
+                Text(
+                  '${process.role} · Linux PID ${process.pid} ${_metrics(process.cpuMillis, process.rssBytes)}',
+                ),
               Wrap(
                 spacing: 8,
                 children: [
@@ -438,6 +543,11 @@ class _CellarHomeState extends State<CellarHome> {
                     },
                     child: const Text('View logs'),
                   ),
+                  if (session.state == SessionStatus.running)
+                    TextButton(
+                      onPressed: () => _showWindowsProcesses(session),
+                      child: const Text('Windows processes'),
+                    ),
                   if (!session.state.terminal) ...[
                     TextButton(
                       onPressed: () => _stop(session, StopMode.graceful),
@@ -591,6 +701,7 @@ class _LaunchDialogState extends State<_LaunchDialog> {
   final _path = TextEditingController();
   final _args = TextEditingController();
   final _debug = TextEditingController();
+  final _shortcut = TextEditingController();
   late String _runtime = widget.runtimes.first.id;
   DisplayPreference _display = DisplayPreference.auto;
   @override
@@ -598,8 +709,18 @@ class _LaunchDialogState extends State<_LaunchDialog> {
     _path.dispose();
     _args.dispose();
     _debug.dispose();
+    _shortcut.dispose();
     super.dispose();
   }
+
+  LaunchRequest _request() => LaunchRequest(
+    environmentId: widget.environment.id,
+    runtimeId: _runtime,
+    executable: _path.text,
+    arguments: _args.text.isEmpty ? [] : _args.text.split('\n'),
+    wineDebug: _debug.text.isEmpty ? null : _debug.text,
+    display: _display,
+  );
 
   @override
   Widget build(BuildContext context) => AlertDialog(
@@ -677,6 +798,14 @@ class _LaunchDialogState extends State<_LaunchDialog> {
                   labelText: 'WINEDEBUG (optional)',
                 ),
               ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _shortcut,
+                decoration: const InputDecoration(
+                  labelText: 'Shortcut name (optional)',
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
             ],
           ),
         ),
@@ -687,23 +816,156 @@ class _LaunchDialogState extends State<_LaunchDialog> {
         onPressed: () => Navigator.pop(context),
         child: const Text('Cancel'),
       ),
+      TextButton(
+        onPressed: _shortcut.text.trim().isEmpty
+            ? null
+            : () {
+                if (_form.currentState!.validate()) {
+                  Navigator.pop<(LaunchRequest, String?)>(context, (
+                    _request(),
+                    _shortcut.text.trim(),
+                  ));
+                }
+              },
+        child: const Text('Save shortcut'),
+      ),
       FilledButton(
         onPressed: () {
           if (_form.currentState!.validate()) {
-            Navigator.pop(
-              context,
-              LaunchRequest(
-                environmentId: widget.environment.id,
-                runtimeId: _runtime,
-                executable: _path.text,
-                arguments: _args.text.isEmpty ? [] : _args.text.split('\n'),
-                wineDebug: _debug.text.isEmpty ? null : _debug.text,
-                display: _display,
-              ),
-            );
+            Navigator.pop<(LaunchRequest, String?)>(context, (
+              _request(),
+              null,
+            ));
           }
         },
         child: const Text('Launch'),
+      ),
+    ],
+  );
+}
+
+String _metrics(int? cpuMillis, int? rssBytes) {
+  final values = <String>[
+    if (cpuMillis != null) 'CPU ${(cpuMillis / 1000).toStringAsFixed(2)}s',
+    if (rssBytes != null)
+      'RAM ${(rssBytes / (1024 * 1024)).toStringAsFixed(1)} MiB',
+  ];
+  return values.isEmpty ? '' : '· ${values.join(' · ')}';
+}
+
+class _WindowsProcessesDialog extends StatefulWidget {
+  const _WindowsProcessesDialog(this.client, this.sessionId);
+  final CellarClient client;
+  final String sessionId;
+  @override
+  State<_WindowsProcessesDialog> createState() =>
+      _WindowsProcessesDialogState();
+}
+
+class _WindowsProcessesDialogState extends State<_WindowsProcessesDialog> {
+  bool _loading = true;
+  List<WindowsProcess> _processes = [];
+  String? _error;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refresh());
+  }
+
+  Future<void> _refresh() async {
+    setState(() => _loading = true);
+    try {
+      final processes = await widget.client.windowsProcesses(widget.sessionId);
+      if (mounted) {
+        setState(() {
+          _processes = processes;
+          _error = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _terminate(WindowsProcess process) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Terminate ${process.name}?'),
+        content: Text('Windows PID ${process.pid}. Unsaved data may be lost.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Terminate'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || process.creationTime == null) return;
+    try {
+      await widget.client.terminateWindowsProcess(
+        widget.sessionId,
+        process.pid,
+        process.creationTime!,
+      );
+      if (mounted) await _refresh();
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Windows processes'),
+    content: SizedBox(
+      width: 620,
+      height: 440,
+      child: Column(
+        children: [
+          const Text(
+            'Prefix-local Windows PIDs. CPU is cumulative time; RAM is working set when available.',
+          ),
+          if (_loading) const LinearProgressIndicator(),
+          if (_error != null) Text(_error!),
+          Expanded(
+            child: ListView(
+              children: [
+                for (final process in _processes)
+                  ListTile(
+                    title: Text(process.name),
+                    subtitle: Text(
+                      'Windows PID ${process.pid} ${_metrics(process.cpuMillis, process.rssBytes)}',
+                    ),
+                    trailing: TextButton(
+                      onPressed:
+                          process.canTerminate &&
+                              process.creationTime != null &&
+                              !_loading
+                          ? () => _terminate(process)
+                          : null,
+                      child: const Text('Terminate'),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: _loading ? null : _refresh,
+        child: const Text('Refresh'),
+      ),
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Close'),
       ),
     ],
   );

@@ -1,58 +1,65 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use std::{
-    io::{self, BufRead, Write},
-    path::PathBuf,
-};
+#[cfg(target_os = "linux")]
 use wine_cellar_core::{
+    daemon_linux,
     domain::{CellarError, Result},
     protocol::Core,
     storage,
 };
 
+#[cfg(target_os = "linux")]
 fn run() -> Result<()> {
-    #[cfg(not(target_os = "linux"))]
-    return Err(CellarError::new(
-        "unsupported_platform",
-        "Linux is the first supported host",
-    ));
-    #[cfg(target_os = "linux")]
-    {
-        let mut args = std::env::args_os().skip(1);
-        let root = match args.next().as_deref() {
-            None => storage::default_root()?,
-            Some(arg) if arg == "--data-dir" => args
-                .next()
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .ok_or_else(|| {
-                    CellarError::new("invalid_arguments", "--data-dir requires an absolute path")
-                })?,
-            _ => {
-                return Err(CellarError::new(
-                    "invalid_arguments",
-                    "Usage: wine-cellar-core [--data-dir ABSOLUTE_PATH]",
-                ));
-            }
-        };
-        if args.next().is_some() {
-            return Err(CellarError::new("invalid_arguments", "Unexpected argument"));
+    use std::{io, path::PathBuf};
+    let mut args = std::env::args_os().skip(1);
+    let mut mode = "stdio";
+    let mut root = None;
+    while let Some(arg) = args.next() {
+        if arg == "--data-dir" && root.is_none() {
+            root = Some(
+                args.next()
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute())
+                    .ok_or_else(|| {
+                        CellarError::new(
+                            "invalid_arguments",
+                            "--data-dir requires an absolute path",
+                        )
+                    })?,
+            );
+        } else if arg == "--manager" && mode == "stdio" {
+            mode = "manager";
+        } else if arg == "--serve" && mode == "stdio" {
+            mode = "serve";
+        } else {
+            return Err(CellarError::new(
+                "invalid_arguments",
+                "Usage: wine-cellar-core [--manager|--serve] [--data-dir ABSOLUTE_PATH]",
+            ));
         }
-        let core = Core::new(wine_cellar_core::platform_linux::services(root));
-        let stdin = io::stdin();
-        let mut stdout = io::stdout().lock();
-        for line in stdin.lock().lines() {
-            let response = core.handle(&line?);
-            serde_json::to_writer(&mut stdout, &response)?;
-            writeln!(stdout)?;
-            stdout.flush()?;
+    }
+    let root = match root {
+        Some(root) => root,
+        None => storage::default_root()?,
+    };
+    match mode {
+        "manager" => daemon_linux::bridge(&root),
+        "serve" => daemon_linux::serve(&root),
+        _ => {
+            let core = Core::new(wine_cellar_core::platform_linux::services(root));
+            daemon_linux::stdio(&core, &mut io::stdin().lock(), &mut io::stdout().lock())
         }
-        Ok(())
     }
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
     if let Err(error) = run() {
         eprintln!("{}: {}", error.code, error.message);
+        std::process::exit(1);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        eprintln!("unsupported_platform: Linux is the first supported host");
         std::process::exit(1);
     }
 }

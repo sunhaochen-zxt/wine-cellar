@@ -56,6 +56,36 @@ class MockCellar implements CellarClient {
   @override
   Future<CellarSession> stopSession(String id, StopMode mode) async =>
       sessions.single;
+  final applications = <CellarApplication>[];
+  @override
+  Future<List<CellarApplication>> listApplications() async => [...applications];
+  @override
+  Future<CellarApplication> registerApplication(
+    String name,
+    LaunchRequest launch,
+  ) async {
+    final app = CellarApplication('app-${applications.length}', name, launch);
+    applications.add(app);
+    return app;
+  }
+
+  @override
+  Future<void> removeApplication(String id) async {
+    applications.removeWhere((a) => a.id == id);
+  }
+
+  @override
+  Future<CellarSession> launchApplication(String id) =>
+      startSession(applications.singleWhere((a) => a.id == id).launch);
+  @override
+  Future<List<WindowsProcess>> windowsProcesses(String sessionId) async =>
+      const [];
+  @override
+  Future<void> terminateWindowsProcess(
+    String sessionId,
+    int pid,
+    String creationTime,
+  ) async {}
   @override
   Future<void> close() async {}
 }
@@ -112,6 +142,30 @@ void main() {
     expect(mock.sessions.single.executable, '/test/Office.exe');
     expect(find.text('Exit code: 0'), findsOneWidget);
     expect(find.textContaining('Fixture output'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('saves and launches application shortcut', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar();
+    await mock.createEnvironment('Office', EnvironmentTemplate.application);
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Run EXE'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextFormField).first,
+      '/test/Office.exe',
+    );
+    await tester.enterText(find.byType(TextFormField).last, 'Office shortcut');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save shortcut'));
+    await tester.pumpAndSettle();
+    expect(find.text('Office shortcut'), findsOneWidget);
+    expect(mock.applications.single.launch.executable, '/test/Office.exe');
+    await tester.tap(find.text('Launch'));
+    await tester.pumpAndSettle();
+    expect(mock.sessions.single.executable, '/test/Office.exe');
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

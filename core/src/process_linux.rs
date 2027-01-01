@@ -30,6 +30,8 @@ struct Shared {
     session: Mutex<Session>,
     logs: Mutex<LogBuffer>,
     stop: AtomicU8, // none / graceful / force
+    probe: Option<CommandSpec>,
+    operation: Mutex<()>,
 }
 struct LogBuffer {
     next: u64,
@@ -37,7 +39,16 @@ struct LogBuffer {
 }
 impl Shared {
     fn snapshot(&self) -> Session {
-        self.session.lock().unwrap().clone()
+        let mut snapshot = self.session.lock().unwrap().clone();
+        for process in &mut snapshot.processes {
+            if let Some((start, cpu, rss)) = proc_metrics(process.pid)
+                && process.start_ticks == Some(start)
+            {
+                process.cpu_millis = Some(cpu);
+                process.rss_bytes = Some(rss);
+            }
+        }
+        snapshot
     }
     fn log(&self, source: &str, stream: &str, text: String) {
         let mut logs = self.logs.lock().unwrap();
@@ -100,7 +111,7 @@ impl ProcessService for LinuxProcesses {
         Capability::new(
             Feature::ProcessManagement,
             true,
-            "Track owned Wine commands, prefix-scoped session stop, bounded stdout/stderr logs; Windows process enumeration pending",
+            "Owned host process metrics and prefix-scoped sessions; optional Windows probe lists and terminates identity-checked Windows processes",
         )
     }
     fn start(&self, request: LaunchRequest, plan: SessionPlan) -> Result<Session> {
@@ -172,19 +183,55 @@ impl ProcessService for LinuxProcesses {
                 entries: VecDeque::new(),
             }),
             stop: AtomicU8::new(0),
+            probe: plan.windows_probe.clone(),
+            operation: Mutex::new(()),
         });
         let handle = shared.clone();
         let worker = thread::Builder::new()
             .name("wine-session".into())
             .spawn(move || {
-                let result = Supervisor::new(handle.clone(), &plan).run();
-                // The session lock remains held until after every tracked command
-                // has been reaped or a bounded cleanup attempt was made.
-                drop(lock);
+                // A leftover marker or initialized prefix may contain Wine
+                // activity from outside this core (including after a crash).
+                // Check without ever stopping that activity.
+                let marker = plan.prefix.parent().unwrap().join(".session-active");
+                let result = (|| -> Result<Option<i32>> {
+                    if marker.exists() || plan.prefix.join("system.reg").exists() {
+                        preflight(&plan.wait)?;
+                    }
+                    let mark = OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(false)
+                        .custom_flags(libc::O_NOFOLLOW)
+                        .mode(0o600)
+                        .open(&marker)?;
+                    if !mark.metadata()?.is_file() {
+                        return Err(CellarError::new(
+                            "unsafe_prefix",
+                            "Unsafe session recovery marker",
+                        ));
+                    }
+                    let result = Supervisor::new(handle.clone(), &plan).run();
+                    if result.is_ok() {
+                        let _ = std::fs::remove_file(&marker);
+                    }
+                    result
+                })();
+                // The session lock remains held until tracked commands have
+                // finished and any concurrent diagnostic operation is done.
+                let _operation = handle.operation.lock().unwrap();
                 handle.terminal(result);
+                drop(lock);
             })?;
         entries.push(Entry { shared, worker });
         Ok(session)
+    }
+    fn has_active(&self) -> bool {
+        self.entries
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| !e.shared.session.lock().unwrap().state.terminal())
     }
     fn list(&self) -> Result<Vec<Session>> {
         Ok(self
@@ -211,6 +258,58 @@ impl ProcessService for LinuxProcesses {
                 .collect(),
             dropped_before,
         })
+    }
+    fn windows_processes(&self, id: &str) -> Result<Vec<WindowsProcess>> {
+        let shared = self.find(id)?;
+        let _operation = shared
+            .operation
+            .try_lock()
+            .map_err(|_| CellarError::new("probe_busy", "Another process operation is running"))?;
+        let mut spec = probe_spec(&shared)?;
+        spec.args.push("list".into());
+        let output = run_probe(&spec)?;
+        let processes: Vec<WindowsProcess> = serde_json::from_slice(&output)?;
+        if processes.len() > 1024 {
+            return Err(CellarError::new(
+                "invalid_probe",
+                "Too many Windows processes returned",
+            ));
+        }
+        Ok(processes)
+    }
+    fn terminate_windows_process(&self, id: &str, pid: u32, creation: &str) -> Result<()> {
+        if pid <= 4
+            || creation.is_empty()
+            || creation.len() > 20
+            || !creation.bytes().all(|b| b.is_ascii_digit())
+            || creation.parse::<u64>().ok().is_none_or(|value| value == 0)
+        {
+            return Err(CellarError::new(
+                "invalid_process",
+                "A Windows PID and creation identity are required",
+            ));
+        }
+        let shared = self.find(id)?;
+        let _operation = shared
+            .operation
+            .try_lock()
+            .map_err(|_| CellarError::new("probe_busy", "Another process operation is running"))?;
+        let mut spec = probe_spec(&shared)?;
+        spec.args
+            .extend(["terminate".into(), pid.to_string(), creation.into()]);
+        run_probe(&spec).map_err(|error| {
+            // Win32 helper returns a fixed identity mismatch code.
+            if error.code == "probe_identity_mismatch" {
+                CellarError::new(
+                    "process_identity_mismatch",
+                    "The process exited or its PID was reused; refresh before terminating",
+                )
+            } else {
+                error
+            }
+        })?;
+        shared.log("winprobe", "core", format!("Terminated Windows PID {pid}"));
+        Ok(())
     }
     fn stop(&self, id: &str, mode: StopMode) -> Result<Session> {
         let shared = self.find(id)?;
@@ -245,30 +344,16 @@ struct ManagedChild {
 }
 impl ManagedChild {
     fn spawn(spec: &CommandSpec, role: &str, shared: &Arc<Shared>) -> Result<Self> {
-        let mut command = Command::new(&spec.program);
-        command
-            .args(&spec.args)
-            .env_remove("WINELOADER")
-            .env_remove("WINESERVER")
-            .env_remove("WINEARCH")
-            .env_remove("WINEDLLOVERRIDES")
-            .envs(&spec.environment)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0);
-        for key in &spec.unset_environment {
-            command.env_remove(key);
-        }
-        if let Some(dir) = &spec.working_directory {
-            command.current_dir(dir);
-        }
+        let mut command = build_command(spec);
         let mut child = command
             .spawn()
             .map_err(|e| CellarError::new("spawn_failed", format!("{role}: {e}")))?;
         shared.session.lock().unwrap().processes.push(OwnedProcess {
             pid: child.id(),
             role: role.into(),
+            start_ticks: proc_metrics(child.id()).map(|m| m.0),
+            cpu_millis: None,
+            rss_bytes: None,
         });
         let readers = vec![
             capture(child.stdout.take().unwrap(), shared.clone(), role, "stdout"),
@@ -508,5 +593,173 @@ impl<'a> Supervisor<'a> {
             }
             thread::sleep(POLL);
         }
+    }
+}
+
+// Linux /proc field 2 (comm) may contain spaces or parentheses.
+fn proc_metrics(pid: u32) -> Option<(u64, u64, u64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(')')?;
+    let fields: Vec<_> = rest.split_whitespace().collect();
+    let user = fields.get(11)?.parse::<u64>().ok()?;
+    let system = fields.get(12)?.parse::<u64>().ok()?;
+    let start = fields.get(19)?.parse::<u64>().ok()?;
+    let rss_pages = fields.get(21)?.parse::<u64>().ok()?;
+    let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    if ticks <= 0 || page <= 0 {
+        return None;
+    }
+    Some((
+        start,
+        user.checked_add(system)?.checked_mul(1000)? / ticks as u64,
+        rss_pages.checked_mul(page as u64)?,
+    ))
+}
+
+fn build_command(spec: &CommandSpec) -> Command {
+    let mut command = Command::new(&spec.program);
+    command
+        .args(&spec.args)
+        .env_remove("WINELOADER")
+        .env_remove("WINESERVER")
+        .env_remove("WINEARCH")
+        .env_remove("WINEDLLOVERRIDES")
+        .envs(&spec.environment)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    for key in &spec.unset_environment {
+        command.env_remove(key);
+    }
+    if let Some(dir) = &spec.working_directory {
+        command.current_dir(dir);
+    }
+    command
+}
+
+fn probe_spec(shared: &Shared) -> Result<CommandSpec> {
+    if shared.snapshot().state != SessionState::Running || shared.stop.load(Ordering::Acquire) != 0
+    {
+        return Err(CellarError::new(
+            "session_not_running",
+            "Windows process operations require a running session",
+        ));
+    }
+    shared.probe.clone().ok_or_else(|| {
+        CellarError::new(
+            "probe_unavailable",
+            "Windows process probe is not installed for this runtime",
+        )
+    })
+}
+
+fn run_probe(spec: &CommandSpec) -> Result<Vec<u8>> {
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let mut child = build_command(spec).spawn()?;
+    let out = Arc::new(Mutex::new((Vec::new(), false)));
+    let err = Arc::new(Mutex::new((Vec::new(), false)));
+    fn reader(
+        mut pipe: impl Read + Send + 'static,
+        buffer: Arc<Mutex<(Vec<u8>, bool)>>,
+    ) -> JoinHandle<()> {
+        thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            while let Ok(n) = pipe.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                let mut buffer = buffer.lock().unwrap();
+                let remaining = LIMIT.saturating_sub(buffer.0.len());
+                buffer.0.extend_from_slice(&chunk[..n.min(remaining)]);
+                if n > remaining {
+                    buffer.1 = true;
+                }
+            }
+        })
+    }
+    let stdout = reader(child.stdout.take().unwrap(), out.clone());
+    let stderr = reader(child.stderr.take().unwrap(), err.clone());
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(15) {
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+            let _ = child.wait();
+            return Err(CellarError::new(
+                "probe_timeout",
+                "Windows process probe did not finish",
+            ));
+        }
+        thread::sleep(POLL);
+    };
+    let drain = Instant::now();
+    while (!stdout.is_finished() || !stderr.is_finished())
+        && drain.elapsed() < Duration::from_millis(500)
+    {
+        thread::sleep(Duration::from_millis(5));
+    }
+    if stdout.is_finished() {
+        let _ = stdout.join();
+    }
+    if stderr.is_finished() {
+        let _ = stderr.join();
+    }
+    if !status.success() {
+        let err = err.lock().unwrap();
+        let details = String::from_utf8_lossy(&err.0[..err.0.len().min(2048)]);
+        return Err(CellarError::new(
+            if status.code() == Some(6) {
+                "probe_identity_mismatch"
+            } else {
+                "probe_failed"
+            },
+            format!("Windows process probe: {status}. {details}"),
+        ));
+    }
+    let out = out.lock().unwrap();
+    if out.1 {
+        return Err(CellarError::new(
+            "invalid_probe",
+            "Windows process probe response exceeded size limit",
+        ));
+    }
+    Ok(out.0.clone())
+}
+
+fn preflight(wait: &CommandSpec) -> Result<()> {
+    let mut child = build_command(wait)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(CellarError::new(
+                    "prefix_probe_failed",
+                    format!("Unable to check for existing Wine server: {status}"),
+                ))
+            };
+        }
+        if Instant::now() > deadline {
+            // Terminate only our wait helper, not the pre-existing Wine server.
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+            let _ = child.wait();
+            return Err(CellarError::new(
+                "environment_busy",
+                "A Wine server is already active for this prefix outside the current session manager",
+            ));
+        }
+        thread::sleep(POLL);
     }
 }

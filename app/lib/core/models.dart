@@ -103,6 +103,16 @@ class LaunchRequest {
   final List<String> arguments;
   final String? wineDebug;
   final DisplayPreference display;
+  factory LaunchRequest.fromJson(Map<String, dynamic> json) => LaunchRequest(
+    environmentId: json['environment_id'] as String,
+    runtimeId: json['runtime_id'] as String,
+    executable: json['executable'] as String,
+    arguments: (json['arguments'] as List? ?? []).cast<String>(),
+    wineDebug: json['wine_debug'] as String?,
+    display: DisplayPreference.values.byName(
+      json['display'] as String? ?? 'auto',
+    ),
+  );
   Map<String, dynamic> toJson() => {
     'environment_id': environmentId,
     'runtime_id': runtimeId,
@@ -114,11 +124,55 @@ class LaunchRequest {
 }
 
 class OwnedProcess {
-  const OwnedProcess(this.pid, this.role);
+  const OwnedProcess(this.pid, this.role, {this.cpuMillis, this.rssBytes});
   final int pid;
   final String role;
-  factory OwnedProcess.fromJson(Map<String, dynamic> json) =>
-      OwnedProcess(json['pid'] as int, json['role'] as String);
+  final int? cpuMillis;
+  final int? rssBytes;
+  factory OwnedProcess.fromJson(Map<String, dynamic> json) => OwnedProcess(
+    json['pid'] as int,
+    json['role'] as String,
+    cpuMillis: json['cpu_millis'] as int?,
+    rssBytes: json['rss_bytes'] as int?,
+  );
+}
+
+class CellarApplication {
+  const CellarApplication(this.id, this.name, this.launch);
+  final String id;
+  final String name;
+  final LaunchRequest launch;
+  factory CellarApplication.fromJson(Map<String, dynamic> json) =>
+      CellarApplication(
+        json['id'] as String,
+        json['name'] as String,
+        LaunchRequest.fromJson(json['launch'] as Map<String, dynamic>),
+      );
+}
+
+class WindowsProcess {
+  const WindowsProcess({
+    required this.pid,
+    required this.name,
+    required this.canTerminate,
+    this.creationTime,
+    this.cpuMillis,
+    this.rssBytes,
+  });
+  final int pid;
+  final String name;
+  final bool canTerminate;
+  final String? creationTime;
+  final int? cpuMillis;
+  final int? rssBytes;
+  factory WindowsProcess.fromJson(Map<String, dynamic> json) => WindowsProcess(
+    pid: json['pid'] as int,
+    name: json['name'] as String,
+    canTerminate: json['can_terminate'] as bool,
+    creationTime: json['creation_time'] as String?,
+    cpuMillis: json['cpu_millis'] as int?,
+    rssBytes: json['rss_bytes'] as int?,
+  );
 }
 
 class CellarSession {

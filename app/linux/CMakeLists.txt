@@ -77,6 +77,26 @@ add_custom_target(cellar_core ALL
 )
 add_dependencies(${BINARY_NAME} cellar_core)
 
+# Build the original GPL Win32 process helper for the x86-64 Linux vertical
+# slice. Other hosts can provide their own compatible ProcessService.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
+  find_program(MINGW_CC NAMES x86_64-w64-mingw32-gcc x86_64-w64-mingw32-gcc-posix)
+  if(MINGW_CC)
+    set(CELLAR_WINPROBE "${CMAKE_BINARY_DIR}/wine-cellar-winprobe.exe")
+    add_custom_command(OUTPUT "${CELLAR_WINPROBE}"
+      COMMAND "${MINGW_CC}" -O2 -Wall -Wextra -Werror -municode
+        "${CELLAR_CORE_DIR}/helpers/windows/winprobe.c" -lpsapi -o "${CELLAR_WINPROBE}"
+      DEPENDS "${CELLAR_CORE_DIR}/helpers/windows/winprobe.c"
+      VERBATIM
+    )
+    add_custom_target(cellar_winprobe ALL DEPENDS "${CELLAR_WINPROBE}")
+    add_dependencies(${BINARY_NAME} cellar_winprobe)
+  else()
+    message(WARNING "MinGW-w64 not installed: Windows-process probe unavailable")
+  endif()
+endif()
+
+
 # Only the install-generated bundle's copy of the executable will launch
 # correctly, since the resources must in the right relative locations. To avoid
 # people trying to run the unbundled copy, put it in a subdirectory instead of
@@ -112,6 +132,11 @@ install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
 install(PROGRAMS "${CELLAR_CORE_BINARY}" DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
+if(DEFINED CELLAR_WINPROBE)
+  install(FILES "${CELLAR_WINPROBE}" DESTINATION "${CMAKE_INSTALL_PREFIX}"
+    COMPONENT Runtime)
+endif()
+
 
 install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   COMPONENT Runtime)

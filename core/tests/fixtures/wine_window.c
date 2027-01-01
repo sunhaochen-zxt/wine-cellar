@@ -14,7 +14,7 @@ int main(int argc, char **argv) {
     if (!window) { fprintf(stderr,"window_failed=%lu\n",GetLastError()); return 9; }
     ShowWindow(window,SW_SHOW); UpdateWindow(window);
     printf("CELLAR_WINE_WINDOW_OK argv=%s\n",argc>1?argv[1]:"none"); fflush(stdout);
-    DWORD until=GetTickCount() + (argc>1 && strcmp(argv[1],"hold")==0 ? 60000 : 1500);
+    DWORD until=GetTickCount() + (argc>1 && strcmp(argv[1],"hold")==0 ? 120000 : 1500);
     while ((LONG)(until-GetTickCount())>0) {
         MSG msg; while (PeekMessageW(&msg,NULL,0,0,PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
         Sleep(20);

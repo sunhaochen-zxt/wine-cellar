@@ -12,6 +12,8 @@ use std::{
 struct Catalog {
     schema_version: u32,
     environments: Vec<Environment>,
+    #[serde(default)]
+    applications: Vec<Application>,
 }
 
 pub struct JsonStorage {
@@ -47,11 +49,15 @@ impl JsonStorage {
                 return Ok(Catalog {
                     schema_version: SCHEMA_VERSION,
                     environments: vec![],
+                    applications: vec![],
                 });
             }
             Err(error) => return Err(error.into()),
         };
-        let catalog: Catalog = serde_json::from_slice(&content)?;
+        let mut catalog: Catalog = serde_json::from_slice(&content)?;
+        if catalog.schema_version == 1 {
+            catalog.schema_version = SCHEMA_VERSION;
+        }
         if catalog.schema_version != SCHEMA_VERSION {
             return Err(CellarError::new(
                 "unsupported_schema",
@@ -157,6 +163,89 @@ impl StorageService for JsonStorage {
             }
         }
         Ok(path)
+    }
+
+    fn applications(&self) -> Result<Vec<Application>> {
+        let _guard = self.lock_catalog()?;
+        Ok(self.load()?.applications)
+    }
+
+    fn register_application(&self, name: &str, launch: LaunchRequest) -> Result<Application> {
+        let name = validate_name(name)?;
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        if !catalog
+            .environments
+            .iter()
+            .any(|e| e.id == launch.environment_id)
+        {
+            return Err(CellarError::new(
+                "environment_not_found",
+                "Unknown environment",
+            ));
+        }
+        let path = Path::new(&launch.executable);
+        if !path.is_absolute()
+            || !path.is_file()
+            || !path
+                .extension()
+                .and_then(|v| v.to_str())
+                .is_some_and(|v| v.eq_ignore_ascii_case("exe"))
+        {
+            return Err(CellarError::new(
+                "invalid_executable",
+                "Select an existing absolute EXE path",
+            ));
+        }
+        if launch.runtime_id.is_empty()
+            || launch.runtime_id.len() > 128
+            || launch.runtime_id.chars().any(char::is_control)
+            || launch.arguments.len() > 128
+            || launch
+                .arguments
+                .iter()
+                .any(|a| a.len() > 8192 || a.contains('\0'))
+            || launch
+                .wine_debug
+                .as_ref()
+                .is_some_and(|d| d.len() > 512 || d.contains('\0') || d.contains('\n'))
+        {
+            return Err(CellarError::new(
+                "invalid_arguments",
+                "Invalid saved launch configuration",
+            ));
+        }
+        if catalog.applications.iter().any(|a| {
+            a.launch.environment_id == launch.environment_id && a.name.eq_ignore_ascii_case(name)
+        }) {
+            return Err(CellarError::new(
+                "duplicate_name",
+                "An application in this environment already has this name",
+            ));
+        }
+        let id = format!("app-{}-{}", std::process::id(), timestamp()?);
+        let app = Application {
+            id,
+            name: name.to_owned(),
+            launch,
+        };
+        catalog.applications.push(app.clone());
+        self.save(&catalog)?;
+        Ok(app)
+    }
+
+    fn remove_application(&self, id: &str) -> Result<()> {
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        let old = catalog.applications.len();
+        catalog.applications.retain(|app| app.id != id);
+        if old == catalog.applications.len() {
+            return Err(CellarError::new(
+                "application_not_found",
+                "Unknown application shortcut",
+            ));
+        }
+        self.save(&catalog)
     }
 
     fn create(&self, name: &str, template: Template) -> Result<Environment> {

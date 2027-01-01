@@ -14,3 +14,6 @@ WINE_CELLAR_TEST_CORE="$root/core/target/release/wine-cellar-core" flutter test 
 flutter build linux --release --no-pub
 test -x build/linux/x64/release/bundle/wine_cellar
 test -x build/linux/x64/release/bundle/wine-cellar-core
+if command -v x86_64-w64-mingw32-gcc >/dev/null || command -v x86_64-w64-mingw32-gcc-posix >/dev/null; then
+  test -s build/linux/x64/release/bundle/wine-cellar-winprobe.exe
+fi

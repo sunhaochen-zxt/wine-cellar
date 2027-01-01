@@ -8,14 +8,16 @@ import 'models.dart';
 
 /// Private inherited pipes only: no network listener or shell command.
 class StdioCellarClient implements CellarClient {
-  StdioCellarClient({String? executable, this.dataDirectory})
-    : executable =
+  StdioCellarClient({String? executable, this.dataDirectory, bool? persistent})
+    : persistent = persistent ?? executable == null,
+      executable =
           executable ??
           Platform.environment['WINE_CELLAR_CORE'] ??
           '${File(Platform.resolvedExecutable).parent.path}/wine-cellar-core';
 
   final String executable;
   final String? dataDirectory;
+  final bool persistent;
   Future<Process>? _starting;
   Process? _process;
   final Map<int, Completer<dynamic>> _pending = {};
@@ -28,6 +30,7 @@ class StdioCellarClient implements CellarClient {
   Future<Process> _start() async {
     if (_closed) throw const CellarException('closed', 'Core client is closed');
     final process = await Process.start(executable, [
+      if (persistent) "--manager",
       if (dataDirectory != null) ...['--data-dir', dataDirectory!],
     ], runInShell: false);
     if (_closed) {
@@ -125,7 +128,15 @@ class StdioCellarClient implements CellarClient {
       );
       final results = await Future.wait<dynamic>([
         process.stdin.flush(),
-        request.future.timeout(const Duration(seconds: 10)),
+        request.future.timeout(
+          Duration(
+            seconds:
+                method == "windows_processes" ||
+                    method == "terminate_windows_process"
+                ? 25
+                : 10,
+          ),
+        ),
       ], eagerError: true);
       return results[1];
     } finally {
@@ -185,10 +196,54 @@ class StdioCellarClient implements CellarClient {
       );
 
   @override
+  Future<List<CellarApplication>> listApplications() async =>
+      (await _call('list_applications') as List)
+          .map((e) => CellarApplication.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false);
+  @override
+  Future<CellarApplication> registerApplication(
+    String name,
+    LaunchRequest launch,
+  ) async => CellarApplication.fromJson(
+    await _call('register_application', {
+      'name': name,
+      'launch': launch.toJson(),
+    }) as Map<String, dynamic>,
+  );
+  @override
+  Future<void> removeApplication(String id) async {
+    await _call('remove_application', {'application_id': id});
+  }
+
+  @override
+  Future<CellarSession> launchApplication(String id) async =>
+      CellarSession.fromJson(
+        await _call('launch_application', {'application_id': id})
+            as Map<String, dynamic>,
+      );
+  @override
+  Future<List<WindowsProcess>> windowsProcesses(String sessionId) async =>
+      (await _call('windows_processes', {'session_id': sessionId}) as List)
+          .map((e) => WindowsProcess.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false);
+  @override
+  Future<void> terminateWindowsProcess(
+    String sessionId,
+    int pid,
+    String creationTime,
+  ) async {
+    await _call('terminate_windows_process', {
+      'session_id': sessionId,
+      'pid': pid,
+      'creation_time': creationTime,
+    });
+  }
+
+  @override
   Future<void> close() async {
     _closed = true;
-    // EOF makes the core stop accepting requests. It remains alive until
-    // owned Wine sessions finish; closing management UI is not force-stop.
+    // EOF detaches this bridge. The private manager remains available for
+    // reconnect while sessions run; closing UI is never force-stop.
     _broken('Core client closed');
     await _stdout?.cancel();
     await _stderr?.cancel();
