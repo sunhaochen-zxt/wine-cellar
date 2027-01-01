@@ -1,0 +1,22 @@
+diff --git a/src/emu/entrypoint.c b/src/emu/entrypoint.c
+--- a/src/emu/entrypoint.c
++++ b/src/emu/entrypoint.c
+@@ -31,7 +31,8 @@
+     SetRBP(emu, Pop64(emu));    // restore RBP
+     emu->quit = 1; // finished!
+ }
+-#else
++#endif
++// Keep the guest glibc entry point available alongside Android Bionic startup.
+ EXPORT int32_t my___libc_start_main(x64emu_t* emu, int (*main) (int, char * *, char * *), int argc, char * * ubp_av, void (*init) (void), void (*fini) (void), void (*rtld_fini) (void), void (* stack_end))
+ {
+     (void)argc; (void)ubp_av; (void)fini; (void)rtld_fini; (void)stack_end;
+@@ -91,6 +92,8 @@
+     }
+     return (int)GetEAX(emu);
+ }
++// Preserve upstream 32-bit build behavior; this probe covers x86-64 only.
++#ifndef ANDROID
+ #ifdef BOX32
+ #ifdef ANDROID
+ void EXPORT my32___libc_init(x64emu_t* emu, void* raw_args , void (*onexit)(void) , int (*main)(int, char**, char**), void const * const structors )

@@ -19,7 +19,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 
-/** Runs only the packaged translator and two fixed, bundled x86-64 guests. */
+/** Runs only the packaged translator and fixed, bundled x86-64 guests. */
 public final class TranslatorActivity extends Activity {
     private TextView output;
     private Button run;
@@ -35,7 +35,7 @@ public final class TranslatorActivity extends Activity {
         title.setTextSize(22);
         layout.addView(title);
         TextView intro = new TextView(this);
-        intro.setText("Box64 0.4.6: x86-64 translation only. No Wine, no root, no user file access.");
+        intro.setText("Box64 0.4.6 + experimental glibc entry-point fix. No Wine, no root, no user file access.");
         layout.addView(intro);
         run = new Button(this);
         run.setText("Run translator tests");
@@ -147,6 +147,8 @@ public final class TranslatorActivity extends Activity {
                 result.append(runGuest(translator,work,sys,true,"syscall"));
                 result.append(runGuest(translator,work,glibc,false,"glibc interpreter"));
                 result.append(runGuest(translator,work,glibc,true,"glibc dynarec"));
+                File bionic = guest("guest_bionic",work);
+                result.append(runGuest(translator,work,bionic,true,"bionic dynarec"));
             } catch(Exception error) {
                 result.append("\nprobe_error=").append(error.getMessage()).append("\n");
             }

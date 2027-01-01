@@ -12,7 +12,7 @@
 #error Build this guest as x86-64, never ARM64
 #endif
 static atomic_uint counter;
-static _Thread_local unsigned thread_id;
+static _Thread_local volatile unsigned thread_id;
 static volatile uint64_t seed = UINT64_C(0x123456789abcdef0);
 static uint64_t mix(uint64_t x) {
     for (unsigned i = 0; i < 50000; ++i) {
@@ -30,6 +30,8 @@ static void *worker(void *arg) {
     return (void *)(uintptr_t)(thread_id + 10);
 }
 int main(int argc, char **argv) {
+    puts("x86_main_entered=YES");
+    fflush(stdout);
     const char *ev = getenv("CELLAR_TRANSLATOR_VALUE");
     int args = argc == 4 && !strcmp(argv[1], "with spaces") &&
         !strcmp(argv[2], "测试 🍷") && !strcmp(argv[3], "");
@@ -42,6 +44,9 @@ int main(int argc, char **argv) {
     int lanes[4];
     _mm_storeu_si128((__m128i *)lanes, _mm_add_epi32(a, b));
     int simd = lanes[0]==11 && lanes[1]==11 && lanes[2]==9 && lanes[3]==20;
+    printf("x86_literal_args=%s\nx86_literal_env=%s\n", args?"PASS":"FAIL",env?"PASS":"FAIL");
+    printf("x86_integer=%s (%016llx)\nx86_sse2=%s\n",arithmetic?"PASS":"FAIL",(unsigned long long)mixed,simd?"PASS":"FAIL");
+    fflush(stdout);
     pthread_t threads[4];
     unsigned created = 0;
     for (; created < 4; ++created)
@@ -54,8 +59,6 @@ int main(int argc, char **argv) {
             thread_pass = 0;
     }
     thread_pass = thread_pass && atomic_load(&counter) == 8000 && thread_id == 0;
-    printf("x86_literal_args=%s\nx86_literal_env=%s\n", args?"PASS":"FAIL",env?"PASS":"FAIL");
-    printf("x86_integer=%s (%016llx)\nx86_sse2=%s\n",arithmetic?"PASS":"FAIL",(unsigned long long)mixed,simd?"PASS":"FAIL");
     printf("x86_threads_tls_atomic=%s count=%u\n",thread_pass?"PASS":"FAIL",atomic_load(&counter));
     int ok = args && env && arithmetic && simd && thread_pass;
     printf("CELLAR_X86_64_GUEST=%s\n", ok?"PASS":"FAIL");

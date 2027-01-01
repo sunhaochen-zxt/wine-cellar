@@ -200,3 +200,40 @@ Android flags and NDK r28c, ARM64 PIE with `/system/bin/linker64`, and linked
 against Android libc/libm/libdl. Its LOAD segments are 0x4000 aligned. The
 APK was built and its signature, ZIP alignment, no requested permissions,
 guest x86-64 machine headers and ARM64 translator machine header verified.
+
+### CPU probe physical-device result (2027-01-01)
+
+On the same ARM64 Android API 37 device, the original upstream Android build
+successfully ran the freestanding syscall guest (exit 0). The glibc interpreter
+and dynarec runs both failed before guest main: the wrapper tried to resolve
+`my___libc_start_main` and reported an unresolved `__libc_start_main`
+R_X86_64_GLOB_DAT relocation, followed by SIGSEGV / exit 139. Both modes
+therefore remain unverified for dynamic Linux programs. The ARM64 dynarec
+startup banner and decoded CPU extensions establish availability, not complete
+glibc guest compatibility. These results were reported from a physical device.
+
+Source inspection of upstream v0.4.6 showed that
+`src/emu/entrypoint.c` compiles the Bionic `my___libc_init` entry point on
+Android instead of the glibc `my___libc_start_main` entry point, even though
+the latter is present in the wrapped libc symbol list. This is an upstream
+configuration/ABI mismatch, not a device-specific dynarec failure.
+
+The follow-up diagnostic (separate package
+`org.winecellar.translatorprobe.v2`) applies a minimal experimental patch to
+compile both 64-bit guest entry points, retaining upstream 32-bit behavior.
+It builds in an isolated worktree, retains the patch/source reference and
+MIT license, and checks that both defined symbols appear in the stripped
+translator's dynamic symbol table. It repeats the original guests and adds
+a genuine NDK-built x86-64 Bionic guest as a separate control, with progress
+markers before arithmetic and threading. No permissions or targetSdk changes
+are involved. This patch tests a specific missing entry point; it does not
+claim arbitrary Linux/glibc ABI compatibility, which may still require a
+different runtime design. Device rerun is required.
+
+Follow-up build verification: the actual rebuilt ARM64 Bionic executable
+exports both startup symbols after stripping, retains 0x4000-aligned LOAD
+segments, and the APK has a valid v3 signature, targetSdk 36, no requested
+permissions and ARM64 ABI. The amended glibc guest's native x86-64 host
+checks pass; the independent Bionic guest has a verifiable x86-64 ELF,
+`__libc_init@LIBC` import and TLS symbol. Neither guest's new translated
+execution is established until the physical-device rerun.
