@@ -186,6 +186,9 @@ impl RuntimeService for AndroidRuntime {
             ("BOX64_NORCFILES", "1"),
             ("WINEDLLOVERRIDES", "mscoree,mshtml="),
             ("PROTON_NO_NTSYNC", "1"),
+            // Match the successful device diagnostic until sync providers are validated.
+            ("WINEESYNC", "0"),
+            ("WINEFSYNC", "0"),
             ("LC_ALL", "C.UTF-8"),
             ("WINEDEBUG", "fixme-all,warn-all,err+all"),
         ] {
@@ -315,6 +318,8 @@ impl RuntimeService for AndroidRuntime {
             .env("BOX64_PATH", runner.join("bin"))
             .env("BOX64_LD_LIBRARY_PATH", runner.join("lib/wine/x86_64-unix"))
             .env("PROTON_NO_NTSYNC", "1")
+            .env("WINEESYNC", "0")
+            .env("WINEFSYNC", "0")
             .env("BOX64_DYNACACHE", "0")
             .env_remove("LD_PRELOAD")
             .env_remove("LD_LIBRARY_PATH")

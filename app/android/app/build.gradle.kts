@@ -1,9 +1,15 @@
+import java.util.Properties
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val box64Apk = providers.environmentVariable("CELLAR_ANDROID_BOX64_APK")
+val box64Sha = providers.environmentVariable("CELLAR_ANDROID_BOX64_SHA256")
 val piperellaAar = providers.environmentVariable("CELLAR_PIPERELLA_AAR")
 val piperellaSha = providers.environmentVariable("CELLAR_PIPERELLA_SHA256")
 
@@ -22,7 +28,11 @@ android {
         applicationId = "org.winecellar.app"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = if (piperellaAar.isPresent) 36 else 28
+        minSdk = when {
+            piperellaAar.isPresent -> 36
+            box64Apk.isPresent -> 31
+            else -> 28
+        }
         targetSdk = 36
         ndk { abiFilters += "arm64-v8a" }
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
@@ -55,7 +65,7 @@ flutter {
 // Build the native core from this checkout, never reuse an untracked binary.
 val repository = rootProject.projectDir.resolve("../..").canonicalFile
 val nativeOutput = layout.buildDirectory.dir("generated/cellarJniLibs")
-val localProperties = java.util.Properties().apply {
+val localProperties = Properties().apply {
     rootProject.file("local.properties").inputStream().use { load(it) }
 }
 val sdkDirectory = file(requireNotNull(localProperties.getProperty("sdk.dir")) {
@@ -71,13 +81,11 @@ val buildCellarCore by tasks.registering(Exec::class) {
         nativeOutput.get().asFile.absolutePath,
         sdkDirectory.resolve("ndk/28.2.13676358").absolutePath)
 }
-android.sourceSets.getByName("main").jniLibs.srcDir(nativeOutput)
+android.sourceSets.getByName("main").jniLibs.srcDir(nativeOutput.get().asFile)
 tasks.named("preBuild").configure { dependsOn(buildCellarCore) }
 
 // Optional, explicitly pinned translator derived from our source-built CPU
 // probe. Without it the Android core remains a metadata-only preview.
-val box64Apk = providers.environmentVariable("CELLAR_ANDROID_BOX64_APK")
-val box64Sha = providers.environmentVariable("CELLAR_ANDROID_BOX64_SHA256")
 val box64Output = layout.buildDirectory.dir("generated/cellarBox64JniLibs")
 val box64Notices = layout.buildDirectory.dir("generated/cellarBox64Assets")
 if (box64Apk.isPresent) {
@@ -91,9 +99,11 @@ if (box64Apk.isPresent) {
             file(box64Apk.get()).absolutePath, box64Sha.get(), box64Output.get().asFile.absolutePath,
             box64Notices.get().asFile.absolutePath)
     }
-    android.sourceSets.getByName("main").jniLibs.srcDir(box64Output)
-    android.sourceSets.getByName("main").assets.srcDir(box64Notices)
+    android.sourceSets.getByName("main").jniLibs.srcDir(box64Output.get().asFile)
+    android.sourceSets.getByName("main").assets.srcDir(box64Notices.get().asFile)
     android.packaging.jniLibs.useLegacyPackaging = true
+    // Preserve the exact device-validated translator executable.
+    android.packaging.jniLibs.keepDebugSymbols += "**/libcellar_box64.so"
     tasks.named("preBuild").configure { dependsOn(stageBox64) }
 }
 
@@ -103,7 +113,7 @@ if (box64Apk.isPresent) {
 if (piperellaAar.isPresent) {
     require(piperellaSha.isPresent) { "Set CELLAR_PIPERELLA_SHA256" }
     val aar = file(piperellaAar.get())
-    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    val digest = MessageDigest.getInstance("SHA-256")
     aar.inputStream().use { input ->
         val buffer = ByteArray(65536)
         while (true) {

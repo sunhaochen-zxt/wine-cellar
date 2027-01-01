@@ -18,6 +18,18 @@ PY
 cp "$temp" "$out/arm64-v8a/libcellar_box64.so"
 
 mkdir -p "$notices/box64"
-for name in BOX64-LICENSE.txt BOX64-SOURCE.txt 0001-android-keep-glibc-start-main.patch 0002-android-glibc-basic-compat.patch; do
+for name in BOX64-LICENSE.txt BOX64-SOURCE.txt; do
     unzip -p "$apk" "assets/$name" > "$notices/box64/$name"
+done
+# The exact device-tested Bionic probe used older asset names for the same
+# two checked-in patches. Preserve notices and reject any different patch.
+repo=$(cd "$(dirname "$0")/.." && pwd)
+patches="$repo/core/tests/android_box64_probe/patches"
+for pair in '0001-android-keep-glibc-start-main.patch:BOX64-PATCH.diff' '0002-android-glibc-basic-compat.patch:BOX64-GLIBC-PATCH.diff'; do
+    name=${pair%%:*}; legacy=${pair#*:}
+    if ! unzip -p "$apk" "assets/$name" > "$temp" 2>/dev/null; then
+        unzip -p "$apk" "assets/$legacy" > "$temp"
+    fi
+    cmp "$temp" "$patches/$name"
+    cp "$temp" "$notices/box64/$name"
 done
