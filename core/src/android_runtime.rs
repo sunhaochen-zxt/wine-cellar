@@ -112,12 +112,6 @@ impl RuntimeService for AndroidRuntime {
     }
     fn plan(&self, request: &LaunchRequest, prefix: PathBuf) -> Result<SessionPlan> {
         self.validate_managed(&request.runtime_id)?;
-        if request.display != DisplayPreference::Auto {
-            return Err(CellarError::new(
-                "display_unavailable",
-                "Android display provider is not yet implemented",
-            ));
-        }
         let exe = PathBuf::from(&request.executable);
         if !exe.is_absolute()
             || !exe

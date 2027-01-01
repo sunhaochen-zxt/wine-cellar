@@ -4,6 +4,9 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val piperellaAar = providers.environmentVariable("CELLAR_PIPERELLA_AAR")
+val piperellaSha = providers.environmentVariable("CELLAR_PIPERELLA_SHA256")
+
 android {
     namespace = "org.winecellar.app"
     compileSdk = 36
@@ -19,7 +22,7 @@ android {
         applicationId = "org.winecellar.app"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = 28
+        minSdk = if (piperellaAar.isPresent) 36 else 28
         targetSdk = 36
         ndk { abiFilters += "arm64-v8a" }
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
@@ -92,4 +95,28 @@ if (box64Apk.isPresent) {
     android.sourceSets.getByName("main").assets.srcDir(box64Notices)
     android.packaging.jniLibs.useLegacyPackaging = true
     tasks.named("preBuild").configure { dependsOn(stageBox64) }
+}
+
+
+// Standalone compositor smoke build only, no renderer capability is enabled
+// until a matching runner and a tested endpoint are connected.
+if (piperellaAar.isPresent) {
+    require(piperellaSha.isPresent) { "Set CELLAR_PIPERELLA_SHA256" }
+    val aar = file(piperellaAar.get())
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    aar.inputStream().use { input ->
+        val buffer = ByteArray(65536)
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            digest.update(buffer, 0, n)
+        }
+    }
+    val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    require(actual == piperellaSha.get()) { "Piperella AAR SHA-256 mismatch" }
+    dependencies {
+        implementation(files(aar))
+        implementation("androidx.core:core-ktx:1.15.0")
+        implementation("androidx.appcompat:appcompat:1.7.1")
+    }
 }

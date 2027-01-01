@@ -2,6 +2,7 @@
 //! Android's initial provider owns private Bottle metadata only. Never treat
 //! Linux's process/display adapters as Android implementations.
 use crate::{
+    android_display::AndroidDisplay,
     android_process::AndroidProcesses,
     android_runtime::AndroidRuntime,
     components::NoComponents,
@@ -80,14 +81,6 @@ struct AndroidDeferred;
 fn unavailable(feature: Feature, provider: &str) -> Capability {
     Capability::new(feature, false, format!("{provider} not yet implemented"))
 }
-impl DisplayService for AndroidDeferred {
-    fn capabilities(&self) -> Vec<Capability> {
-        vec![
-            unavailable(Feature::Wayland, "Embedded Wayland compositor"),
-            unavailable(Feature::X11, "Embedded X11 server"),
-        ]
-    }
-}
 impl InputService for AndroidDeferred {
     fn capability(&self) -> Capability {
         unavailable(Feature::Input, "Android input bridge")
@@ -126,10 +119,10 @@ pub fn services_with_translator(root: PathBuf, translator: Option<PathBuf>) -> S
     };
     Services {
         runtime: Box::new(runtime),
-        storage: Box::new(AndroidStorage(JsonStorage::new(root), enabled)),
+        storage: Box::new(AndroidStorage(JsonStorage::new(root.clone()), enabled)),
         components: Box::new(NoComponents),
         snapshots: Box::new(NoSnapshots),
-        display: Box::new(AndroidDeferred),
+        display: Box::new(AndroidDisplay::new(root)),
         input: Box::new(AndroidDeferred),
         audio: Box::new(AndroidDeferred),
         process,
@@ -297,6 +290,32 @@ esac
         let id = env["result"]["id"].as_str().unwrap();
         let exe = root.join("测试 program.exe");
         fs::write(&exe, b"MZfixture").unwrap();
+        let hello = call(&core, "hello", Value::Null);
+        let caps = hello["result"]["capabilities"].as_array().unwrap();
+        assert!(caps.iter().any(|c| c["feature"] == "wayland"
+            && c["available"] == false
+            && c["detail"].as_str().unwrap().contains("does not include")));
+        assert!(caps.iter().any(|c| c["feature"] == "x11"
+            && c["available"] == false
+            && c["detail"].as_str().unwrap().contains("not connected")));
+        let no_wayland = call(
+            &core,
+            "start_session",
+            json!({"environment_id":id,"runtime_id":android_runner::ID,"executable":exe,"display":"wayland"}),
+        );
+        assert_eq!(
+            no_wayland["error"]["code"], "display_driver_missing",
+            "{no_wayland}"
+        );
+        let no_x11 = call(
+            &core,
+            "start_session",
+            json!({"environment_id":id,"runtime_id":android_runner::ID,"executable":exe,"display":"x11"}),
+        );
+        assert_eq!(
+            no_x11["error"]["code"], "display_provider_unavailable",
+            "{no_x11}"
+        );
         let start = call(
             &core,
             "start_session",

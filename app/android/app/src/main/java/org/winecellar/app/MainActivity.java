@@ -63,6 +63,14 @@ public final class MainActivity extends FlutterActivity {
                 case "configDirectory":
                     result.success(config.getAbsolutePath());
                     break;
+                case "waylandProbeAvailable":
+                    result.success(WaylandDisplayActivity.packaged());
+                    break;
+                case "openWaylandProbe":
+                    if(!WaylandDisplayActivity.packaged()){result.error("display_provider_unavailable","Optional standalone Wayland provider not packaged",null);break;}
+                    startActivity(new Intent(this,WaylandDisplayActivity.class));
+                    result.success(null);
+                    break;
                 case "selectWindowsExecutable":
                     if (pendingExe != null) { result.error("busy","File picker already open",null); break; }
                     pendingExe=result;

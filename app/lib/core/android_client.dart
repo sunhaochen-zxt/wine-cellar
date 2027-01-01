@@ -20,6 +20,11 @@ class AndroidCellarClient extends ProtocolCellarClient {
   Future<String?> configDirectory() =>
       channel.invokeMethod<String>('configDirectory');
 
+  Future<bool> waylandProbeAvailable() async =>
+      await channel.invokeMethod<bool>('waylandProbeAvailable') ?? false;
+
+  Future<void> openWaylandProbe() => channel.invokeMethod<void>('openWaylandProbe');
+
   Future<String?> selectWindowsExecutable() =>
       channel.invokeMethod<String>('selectWindowsExecutable');
 

@@ -279,6 +279,7 @@
   "Open an interactive Windows command prompt in Wine’s graphical console.": "在 Wine 的图形控制台中打开交互式 Windows 命令提示符。",
   "Open an isolated Wine desktop window with a chosen resolution. Display support depends on the Wine runner; X11 is often the compatible option.": "打开指定分辨率的独立 Wine 桌面窗口。显示支持取决于运行器，X11 通常兼容性更好。",
   "Open separate library": "打开独立的库",
+  "Open standalone Wayland display test": "打开独立 Wayland 显示测试",
   "Open tool": "打开工具",
   "Opened separate library: {0}": "已打开独立的库：{0}",
   "Operation": "操作",

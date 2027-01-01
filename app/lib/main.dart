@@ -2401,6 +2401,23 @@ class _CellarHomeState extends State<CellarHome> {
   ];
 
   List<Widget> _hostPanel() => [
+    if (widget.client is AndroidCellarClient)
+      FutureBuilder<bool>(
+        future: (widget.client as AndroidCellarClient).waylandProbeAvailable(),
+        builder: (context, snapshot) => snapshot.data == true
+            ? OutlinedButton.icon(
+                icon: const Icon(Icons.monitor),
+                onPressed: () async {
+                  try {
+                    await (widget.client as AndroidCellarClient).openWaylandProbe();
+                  } catch (error) {
+                    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+                  }
+                },
+                label: Text(context.tr('Open standalone Wayland display test')),
+              )
+            : const SizedBox.shrink(),
+      ),
     if (widget.onLanguageChanged != null)
       Card(
         child: ListTile(

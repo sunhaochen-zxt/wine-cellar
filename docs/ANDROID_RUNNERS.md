@@ -94,3 +94,64 @@ The probe reuses the locally built Box64 binary and performs the
 same console version, wineboot and PE checks; no new Box64 patch or
 Wine compilation is made. Actual Android Wine/PE execution awaits
 physical testing. No hosted CI is needed.
+
+## Display backend separation and Wayland candidate
+
+The exact installed GameNative 11.0-3 x86-64 WCP was inspected for
+display drivers: it contains the matching PE winex11.drv and Unix
+winex11.so, but no winewayland.drv / winewayland.so pair. It also
+contains winevulkan, winepulse, and winealsa. The X11 client therefore
+needs an Android-hosted X server, not Android's native UI system.
+No graphics capability should be announced merely because the Wine
+executable starts.
+
+For a Wayland-native path, [WinNative's display notes](https://github.com/WinNative-Emu/WinNative/blob/main/docs/WAYLAND-DISPLAY.md)
+describe using a matched ARM64EC Wine Wayland Unix/PE driver together
+with a Wayland-capable Vulkan driver and FEX. They also explain why
+copying a Unix driver from a different Proton fails ABI compatibility
+and why an x86-64 Winewayland build alone is insufficient. Bannerlator's
+Wayland layers are a candidate; the current publisher APIs did not
+return usable release metadata in this check, so no unverified archive
+is pinned or installed. The source-level presence of a driver is not
+a successful launch.
+
+We inspected the GPL-3.0 [Piperella Wayland compositor](https://github.com/Piperella/Piperella-Wayland-Compositor)
+at df06380a7c3ec890baf8f8385de8237ce84541ed. It is an Android 16+
+ARM64 reusable library with a Kotlin Activity API, native SurfaceView
+renderer, EGL/GLES, Wayland shm and DMA-BUF paths. Its committed native
+prebuilts and protocol glue exist; its current build requires NDK r29.
+The engine currently has a process-global native handle and one socket,
+so multiple independently isolated compositor instances are **not**
+assumed. The upstream examples document a bionic Hangover/FEX Wayland
+route; the latest artifact could not be verified via the publisher API,
+and the example notes a previous missing FEX-backend failure.
+Do not rely on those artifacts before checking the exact Wine driver
+pair, ARM64EC/FEX PE backends, dependencies and Android native process
+launch with an app-package-installed executable (no root/SELinux
+changes). Keep the currently tested x86 Bionic console runner available.
+
+The formal Android backend now inspects installed runner driver pairs
+and gives distinct errors for missing drivers versus an unconnected
+display provider. Auto remains the console mode, while explicit X11
+or Wayland is refused before process launch when no provider exists.
+The actual pinned WCP integration fixture checks both error results.
+This preserves an honest capability boundary.
+
+There is also an independent, optional WaylandDisplayActivity entry
+point for a standalone compositor smoke test. It attaches Piperella's
+CompositorEngine only in an explicitly selected Android 16+ build with
+a local source-built AAR and its SHA-256 declared in
+CELLAR_PIPERELLA_AAR and CELLAR_PIPERELLA_SHA256. It is launched by
+a user action in the Host panel when the library is present. It is not
+a Wine display session: no launcher socket is injected and no Wine
+driver is started. The host manifest removes the library's global
+accessibility/notification-listener service declarations and corresponding
+permissions for this display-only test. Ordinary surface input remains
+separate from optional privileged integration.
+
+Validation: the Java entry points compile against SDK 36 and the real
+Flutter embedding. Rust driver pairing/preflight and the actual WCP
+session fixture pass. The optional compositor AAR and matching
+ARM64EC Wayland runner have not been built or installed into the formal
+APK; physical SurfaceView, input, window lifecycle, Wine and GPU rendering
+remain separate gates. No hosted build was launched.
