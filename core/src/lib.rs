@@ -6,6 +6,10 @@ pub mod contracts;
 #[cfg(target_os = "linux")]
 pub mod daemon_linux;
 pub mod domain;
+#[cfg(unix)]
+pub mod dxvk_activation;
+#[cfg(unix)]
+pub mod dxvk_integrity;
 pub mod launch;
 #[cfg(target_os = "linux")]
 pub mod platform_linux;

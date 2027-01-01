@@ -4,7 +4,7 @@ An open-source, cross-platform Wine environment manager for Android and Linux, b
 
 > Wine Cellar 是一个面向 Android 和 Linux 的跨平台 Wine 环境管理器。核心理念是像 Bottles 一样管理相互独立的 Windows 应用环境，而不是只做游戏启动器。
 
-**Status: M1 Linux development preview.** Linux supports private Wine prefixes, saved application shortcuts, launching EXEs, prefix-scoped sessions, local reconnect, bounded logs, Linux host command metrics and optional Windows process enumeration and identity-checked termination. The first component catalog supports verified version staging via HTTPS or local archives; managed runtime selection and prefix activation, and Android support, remain in progress. Wine compatibility depends on the installed runtime and display; see [validation](docs/DEVELOPMENT.md). No releases are available.
+**Status: M1 Linux development preview.** Linux supports private Wine prefixes, saved application shortcuts, launching EXEs, prefix-scoped sessions, local reconnect, bounded logs, Linux host command metrics and optional Windows process enumeration and identity-checked termination. The component catalog supports verified version staging via HTTPS or local archives, and per-environment DXVK selection with transactional version switch and restoration. Managed Wine runner selection, other component activation, and Android support remain in progress. Wine compatibility depends on the installed runtime and display; see [validation](docs/DEVELOPMENT.md). No releases are available.
 
 ## Goals
 
@@ -38,7 +38,8 @@ Existing open-source projects (Wine, Box64, DXVK, VKD3D-Proton and others) may b
 - [ ] Broader Linux runtime compatibility matrix, persistent history across daemon crash, component installation and additional per-app settings
 - [ ] Android backend: runtime packaging, display, input and audio integration
 - [x] Versioned component catalog, HTTPS/offline downloads, SHA-256 verification, bounded safe extraction and cancellable installation tasks
-- [ ] Managed runner selection and transactional per-prefix component activation/rollback
+- [x] Per-environment DXVK version lock, transactional DLL activation/switch/restore and crash-journal recovery
+- [ ] Managed Wine runner selection and other component-specific activation providers
 - [ ] Dependency management, export/import and snapshots
 - [ ] Automated tests and device compatibility documentation
 
@@ -77,14 +78,13 @@ Wine Cellar is licensed under the GNU General Public License v3.0. See [LICENSE]
 
 ### Component catalog
 
-The Components page includes a reviewed, pinned DXVK 3.1 manifest from the
-official upstream release, and allows importing a trusted local JSON manifest.
+The Components page includes reviewed, pinned DXVK 2.7.1 and 3.1 manifests from the
+official upstream releases, and allows importing a trusted local JSON manifest.
 Click Download or Install local archive to explicitly begin a background
 install. Downloads use the Linux curl provider over HTTPS with normal
 certificate verification; the Rust core checks the declared size and
 SHA-256 before extracting tar, tar.gz or tar.xz to an immutable version
-directory. Installation stages components only; it does not execute an
-archive's contents, overwrite Wine prefix DLLs, or enable DXVK automatically.
+directory. Installation stages components only; it does not execute an archive's contents or automatically enable DXVK. To explicitly select an installed DXVK version, open an environment's Graphics settings. Its exact version and archive digest are stored per environment and applied only on the next launch. The managed activation verifies PE architecture and per-DLL integrity, backs up and restores original prefix DLL files or symbolic links, and sets native Wine DLL overrides only for that application's launch. Select Wine builtin/original to restore the original files on the next launch. A crash journal protects interrupted switches; changed external files fail closed. Current implementation supports x86-64 Wine prefixes containing system32/syswow64; other component kinds are still staged only.
 See [the protocol](docs/PROTOCOL.md) for limits and [validation](docs/DEVELOPMENT.md).
 
 DXVK is independently licensed under [Zlib](https://github.com/doitsujin/dxvk/blob/v3.1/LICENSE).

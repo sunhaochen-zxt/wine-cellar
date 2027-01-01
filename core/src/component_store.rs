@@ -167,7 +167,8 @@ fn builtin_catalog() -> Result<Vec<ComponentManifest>> {
     // Reviewed official release metadata only; no executable is embedded and
     // no network access occurs when the catalog is opened.
     let manifest = serde_json::from_str(include_str!("../../catalog/dxvk-3.1-linux-x86_64.json"))?;
-    Ok(vec![validate(manifest)?])
+    let older = serde_json::from_str(include_str!("../../catalog/dxvk-2.7.1-linux-x86_64.json"))?;
+    Ok(vec![validate(manifest)?, validate(older)?])
 }
 struct Store {
     data: PathBuf,
@@ -425,7 +426,16 @@ impl Store {
         {
             let _guard = Self::lock(&root)?;
             if let Some(installed) = Self::installed(&root, manifest)? {
-                return Ok(installed);
+                if manifest.kind != ComponentKind::Dxvk {
+                    return Ok(installed);
+                }
+                let payload = Path::new(&installed.payload_path);
+                if crate::dxvk_integrity::index_path(payload).exists() {
+                    crate::dxvk_integrity::resolve(payload, manifest)?;
+                    return Ok(installed);
+                }
+                // Legacy staging predates the per-DLL integrity index. Reverify
+                // against the original pinned archive rather than trusting files.
             }
         }
         task.check()?;
@@ -524,6 +534,16 @@ impl Store {
             &payload,
             task,
         )?;
+        let dxvk_index = if manifest.kind == ComponentKind::Dxvk {
+            let index = crate::dxvk_integrity::build_index(&payload, manifest)?;
+            crate::dxvk_integrity::write_json(
+                &crate::dxvk_integrity::index_path(&payload),
+                &index,
+            )?;
+            Some(index)
+        } else {
+            None
+        };
         let path = result.join("manifest.json");
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         serde_json::to_writer_pretty(&mut file, manifest)?;
@@ -535,6 +555,26 @@ impl Store {
         let catalog = Self::load(&root)?;
         Self::relations(&root, &catalog, manifest)?;
         if let Some(installed) = Self::installed(&root, manifest)? {
+            if let Some(index) = dxvk_index {
+                let existing = Path::new(&installed.payload_path);
+                if crate::dxvk_integrity::build_index(existing, manifest)? != index {
+                    return Err(error(
+                        "component_modified",
+                        "Existing DXVK payload differs from verified archive",
+                    ));
+                }
+                let path = crate::dxvk_integrity::index_path(existing);
+                if path.exists() {
+                    crate::dxvk_integrity::resolve(existing, manifest)?;
+                } else {
+                    let mut state = task.state.lock().unwrap();
+                    task.check()?;
+                    crate::dxvk_integrity::write_json(&path, &index)?;
+                    state.status = TaskStatus::Succeeded;
+                    state.phase = "complete".into();
+                    state.installed = Some(installed.clone());
+                }
+            }
             return Ok(installed);
         }
         let mut destination = root.clone();
@@ -1063,6 +1103,24 @@ impl ComponentService for ComponentManager {
     }
     fn register(&self, manifest: ComponentManifest) -> Result<ComponentManifest> {
         self.store.register(manifest)
+    }
+    fn resolve_dxvk(&self, key: &ComponentKey) -> Result<DxvkBundle> {
+        let manifest = self.store.manifest_for(key)?;
+        if manifest.kind != ComponentKind::Dxvk || key.abi != "windows-pe" || key.arch != "x86_64" {
+            return Err(error(
+                "unsupported_component",
+                "Select an x86-64 Windows-PE DXVK component",
+            ));
+        }
+        let root = self.store.root()?;
+        let _guard = Store::lock(&root)?;
+        let installed = Store::installed(&root, &manifest)?.ok_or_else(|| {
+            error(
+                "component_not_installed",
+                "Install this DXVK version before selecting it",
+            )
+        })?;
+        crate::dxvk_integrity::resolve(Path::new(&installed.payload_path), &manifest)
     }
     fn has_active(&self) -> bool {
         self.tasks

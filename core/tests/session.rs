@@ -301,7 +301,7 @@ fn saved_application_migrates_v1_and_runs_without_deleting_exe() {
     );
     let persisted: Value =
         serde_json::from_slice(&fs::read(data.join("environments.json")).unwrap()).unwrap();
-    assert_eq!(persisted["schema_version"], 2);
+    assert_eq!(persisted["schema_version"], 3);
     let mut reopened = Client::new(&data, &bin);
     assert_eq!(
         reopened.ok("list_applications", Value::Null)[0]["id"],

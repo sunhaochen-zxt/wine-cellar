@@ -89,6 +89,23 @@ class MockCellar implements CellarClient {
   final components = <ComponentEntry>[];
   final installTasks = <ComponentTask>[];
   @override
+  Future<CellarEnvironment> selectDxvk(
+    String environmentId,
+    ComponentKey? key,
+  ) async {
+    final i = environments.indexWhere((e) => e.id == environmentId);
+    final old = environments[i];
+    final updated = CellarEnvironment(
+      old.id,
+      old.name,
+      old.template,
+      dxvk: key == null ? null : LockedDxvk(key, '0' * 64),
+    );
+    environments[i] = updated;
+    return updated;
+  }
+
+  @override
   Future<List<ComponentEntry>> listComponents() async => [...components];
   @override
   Future<void> importComponent(String manifestPath) async {
@@ -241,6 +258,41 @@ void main() {
     await tester.pumpAndSettle();
     expect(mock.installTasks.single.status, InstallStatus.succeeded);
     expect(find.text('/test/installed'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('selects per-environment graphics and reverts selection', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar();
+    await mock.createEnvironment('Office', EnvironmentTemplate.application);
+    mock.components.add(
+      ComponentEntry(
+        key: const ComponentKey('dxvk', '3.1', 'linux', 'x86_64', 'windows-pe'),
+        name: 'DXVK 3.1',
+        kind: 'dxvk',
+        provider: 'Mock',
+        license: 'Zlib',
+        sourceUrl: 'https://example.com/source',
+        artifactUrl: 'https://example.com/archive',
+        sha256: '0' * 64,
+        hostCompatible: true,
+        installed: true,
+      ),
+    );
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Graphics'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('DXVK 3.1'));
+    await tester.pumpAndSettle();
+    expect(mock.environments.single.dxvk?.key.version, '3.1');
+    await tester.tap(find.byTooltip('Graphics'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Wine builtin'));
+    await tester.pumpAndSettle();
+    expect(mock.environments.single.dxvk, isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

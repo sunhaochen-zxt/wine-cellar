@@ -12,16 +12,20 @@ enum EnvironmentTemplate {
 }
 
 class CellarEnvironment {
-  const CellarEnvironment(this.id, this.name, this.template);
+  const CellarEnvironment(this.id, this.name, this.template, {this.dxvk});
   final String id;
   final String name;
   final EnvironmentTemplate template;
+  final LockedDxvk? dxvk;
 
   factory CellarEnvironment.fromJson(Map<String, dynamic> json) =>
       CellarEnvironment(
         json['id'] as String,
         json['name'] as String,
         EnvironmentTemplate.values.byName(json['template'] as String),
+        dxvk: json['dxvk'] == null
+            ? null
+            : LockedDxvk.fromJson(json['dxvk'] as Map<String, dynamic>),
       );
 }
 
@@ -338,5 +342,15 @@ class ComponentTask {
     totalBytes: json['total_bytes'] as int?,
     error: (json['error'] as Map?)?['message'] as String?,
     payloadPath: (json['installed'] as Map?)?['payload_path'] as String?,
+  );
+}
+
+class LockedDxvk {
+  const LockedDxvk(this.key, this.artifactSha256);
+  final ComponentKey key;
+  final String artifactSha256;
+  factory LockedDxvk.fromJson(Map<String, dynamic> json) => LockedDxvk(
+    ComponentKey.fromJson(json['key'] as Map<String, dynamic>),
+    json['artifact_sha256'] as String,
   );
 }

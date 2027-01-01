@@ -26,6 +26,7 @@ impl StorageService for MockStorage {
             id: format!("mock-{}", records.len()),
             name: name.into(),
             template,
+            dxvk: None,
         };
         records.push(env.clone());
         Ok(env)

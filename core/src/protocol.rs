@@ -21,6 +21,10 @@ pub enum Action {
     },
     ListRuntimes,
     ListComponents,
+    SelectDxvk {
+        environment_id: String,
+        key: Option<ComponentKey>,
+    },
     RegisterComponent(Box<ComponentManifest>),
     ImportComponent {
         manifest_path: String,
@@ -139,6 +143,35 @@ impl Core {
         self.services
             .display
             .configure(request.display, &mut plan)?;
+        let environment = self
+            .services
+            .storage
+            .list()?
+            .into_iter()
+            .find(|e| e.id == request.environment_id)
+            .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
+        if let Some(locked) = environment.dxvk {
+            let bundle = self.services.components.resolve_dxvk(&locked.key)?;
+            if bundle.locked != locked {
+                return Err(CellarError::new(
+                    "component_lock_mismatch",
+                    "Selected DXVK digest differs from the environment lock",
+                ));
+            }
+            // Apply only to the Windows application, never globally or to
+            // unrelated prefixes. Activation itself happens under the session lock.
+            plan.launch.environment.insert(
+                "WINEDLLOVERRIDES".into(),
+                "d3d8,d3d9,d3d10core,d3d11,dxgi=n".into(),
+            );
+            plan.launch
+                .environment
+                .insert("DXVK_LOG_PATH".into(), "none".into());
+            plan.launch
+                .environment
+                .insert("DXVK_LOG_LEVEL".into(), "info".into());
+            plan.dxvk = Some(bundle);
+        }
         Ok(json!(self.services.process.start(request, plan)?))
     }
     fn dispatch(&self, action: Action) -> Result<Value> {
@@ -176,6 +209,16 @@ impl Core {
             }
             Action::ListRuntimes => json!(self.services.runtime.discover()?),
             Action::ListComponents => json!(self.services.components.catalog()?),
+            Action::SelectDxvk {
+                environment_id,
+                key,
+            } => {
+                let lock = match key {
+                    Some(key) => Some(self.services.components.resolve_dxvk(&key)?.locked),
+                    None => None,
+                };
+                json!(self.services.storage.set_dxvk(&environment_id, lock)?)
+            }
             Action::RegisterComponent(manifest) => {
                 json!(self.services.components.register(*manifest)?)
             }

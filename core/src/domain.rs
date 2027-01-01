@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,6 +61,8 @@ pub struct Environment {
     pub id: String,
     pub name: String,
     pub template: Template,
+    #[serde(default)]
+    pub dxvk: Option<crate::components::LockedDxvk>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -16,6 +16,16 @@ pub trait RuntimeService: Send + Sync {
 pub trait StorageService: Send + Sync {
     fn list(&self) -> Result<Vec<Environment>>;
     fn create(&self, name: &str, template: Template) -> Result<Environment>;
+    fn set_dxvk(
+        &self,
+        _environment_id: &str,
+        _lock: Option<crate::components::LockedDxvk>,
+    ) -> Result<Environment> {
+        Err(CellarError::new(
+            "unsupported",
+            "Environment component selection is not supported",
+        ))
+    }
     fn applications(&self) -> Result<Vec<Application>> {
         Ok(vec![])
     }

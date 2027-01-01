@@ -1,6 +1,6 @@
 # Wine Cellar — architecture
 
-**Status:** M0 and Linux M1 launch, private session daemon/reconnect, saved application shortcuts and Windows/host process supervision implemented. See [local protocol](PROTOCOL.md) and [validation](DEVELOPMENT.md). Native Wayland and X11 window creation tested on Linux; first M3 component catalog and immutable verified staging implemented. Remaining architecture describes intended design; activation, Android and daemon-crash recovery are not implemented.
+**Status:** M0 and Linux M1 launch, private session daemon/reconnect, saved application shortcuts and Windows/host process supervision implemented. See [local protocol](PROTOCOL.md) and [validation](DEVELOPMENT.md). Native Wayland and X11 window creation tested on Linux; M3 component catalog, immutable verified staging and transactional per-environment DXVK selection implemented. Remaining component-specific activation, Android and daemon-crash recovery are planned.
 
 ## 1. Principles
 

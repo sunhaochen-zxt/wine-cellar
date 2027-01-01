@@ -20,6 +20,7 @@ pub struct SessionPlan {
     pub graceful_stop: CommandSpec,
     pub force_stop: CommandSpec,
     pub windows_probe: Option<CommandSpec>,
+    pub dxvk: Option<crate::components::DxvkBundle>,
 }
 
 impl SessionPlan {

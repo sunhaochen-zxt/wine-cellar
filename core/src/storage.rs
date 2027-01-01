@@ -55,7 +55,7 @@ impl JsonStorage {
             Err(error) => return Err(error.into()),
         };
         let mut catalog: Catalog = serde_json::from_slice(&content)?;
-        if catalog.schema_version == 1 {
+        if catalog.schema_version == 1 || catalog.schema_version == 2 {
             catalog.schema_version = SCHEMA_VERSION;
         }
         if catalog.schema_version != SCHEMA_VERSION {
@@ -165,6 +165,23 @@ impl StorageService for JsonStorage {
         Ok(path)
     }
 
+    fn set_dxvk(
+        &self,
+        environment_id: &str,
+        lock: Option<crate::components::LockedDxvk>,
+    ) -> Result<Environment> {
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        let env = catalog
+            .environments
+            .iter_mut()
+            .find(|e| e.id == environment_id)
+            .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
+        env.dxvk = lock;
+        let result = env.clone();
+        self.save(&catalog)?;
+        Ok(result)
+    }
     fn applications(&self) -> Result<Vec<Application>> {
         let _guard = self.lock_catalog()?;
         Ok(self.load()?.applications)
@@ -273,6 +290,7 @@ impl StorageService for JsonStorage {
             id,
             name: name.into(),
             template,
+            dxvk: None,
         };
         catalog.environments.push(environment.clone());
         self.save(&catalog)?;

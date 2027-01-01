@@ -212,6 +212,65 @@ class _CellarHomeState extends State<CellarHome> {
     }
   }
 
+  Future<void> _selectGraphics(CellarEnvironment environment) async {
+    final installed = _components
+        .where((c) => c.installed && c.hostCompatible && c.kind == 'dxvk')
+        .toList();
+    final choice = await showDialog<_GraphicsChoice>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text('Graphics · ${environment.name}'),
+        children: [
+          const Padding(
+            padding: EdgeInsets.all(16),
+            child: Text(
+              'Changes apply on the next launch. Builtin restores the original DLL files. Each environment has its own exact version lock.',
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () =>
+                Navigator.pop(context, const _GraphicsChoice(null)),
+            child: Text(
+              environment.dxvk == null ? '✓ Wine builtin' : 'Wine builtin',
+            ),
+          ),
+          for (final component in installed)
+            SimpleDialogOption(
+              onPressed: () =>
+                  Navigator.pop(context, _GraphicsChoice(component.key)),
+              child: Text(
+                '${environment.dxvk?.key == component.key ? '✓ ' : ''}${component.name}',
+              ),
+            ),
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return;
+    try {
+      final updated = await widget.client.selectDxvk(
+        environment.id,
+        choice.key,
+      );
+      if (mounted) {
+        setState(
+          () => _environments = _environments
+              .map((e) => e.id == updated.id ? updated : e)
+              .toList(),
+        );
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Graphics selection saved for the next launch'),
+          ),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
   Future<void> _create() async {
     final result = await showDialog<(String, EnvironmentTemplate)>(
       context: context,
@@ -573,20 +632,32 @@ class _CellarHomeState extends State<CellarHome> {
         child: ListTile(
           leading: const Icon(Icons.folder_outlined),
           title: Text(environment.name),
-          subtitle: Text(environment.template.label),
-          trailing: FilledButton.tonalIcon(
-            onPressed:
-                _loading ||
-                    _runtimes.isEmpty ||
-                    _sessions.any(
-                      (s) =>
-                          s.environmentId == environment.id &&
-                          !s.state.terminal,
-                    )
-                ? null
-                : () => _launch(environment),
-            icon: const Icon(Icons.play_arrow),
-            label: const Text('Run EXE'),
+          subtitle: Text(
+            '${environment.template.label} · ${environment.dxvk == null ? "Wine builtin" : "DXVK ${environment.dxvk!.key.version}"} (next launch)',
+          ),
+          trailing: Wrap(
+            spacing: 8,
+            children: [
+              IconButton(
+                tooltip: 'Graphics',
+                onPressed: _loading ? null : () => _selectGraphics(environment),
+                icon: const Icon(Icons.tune),
+              ),
+              FilledButton.tonalIcon(
+                onPressed:
+                    _loading ||
+                        _runtimes.isEmpty ||
+                        _sessions.any(
+                          (s) =>
+                              s.environmentId == environment.id &&
+                              !s.state.terminal,
+                        )
+                    ? null
+                    : () => _launch(environment),
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('Run EXE'),
+              ),
+            ],
           ),
         ),
       ),
@@ -595,7 +666,7 @@ class _CellarHomeState extends State<CellarHome> {
   List<Widget> _componentPanel() => [
     const _Notice(
       'Verified component catalog',
-      'Downloads are staged in immutable version directories after SHA-256 verification. Installed components are not applied to Wine prefixes yet.',
+      'Downloads stay in immutable version directories. Choose verified DXVK versions per environment in Graphics; other component activation is not implemented.',
     ),
     Align(
       alignment: Alignment.centerLeft,
@@ -621,9 +692,33 @@ class _CellarHomeState extends State<CellarHome> {
                 Text(
                   '${(entry.sizeBytes! / (1024 * 1024)).toStringAsFixed(1)} MiB',
                 ),
-              if (entry.installed)
-                const Text('Verified · staged (not activated)')
-              else if (!entry.hostCompatible)
+              if (entry.installed) ...[
+                const Text('Verified · staged'),
+                if (entry.kind == 'dxvk')
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      TextButton(
+                        onPressed:
+                            _installTasks.any(
+                              (t) => t.key == entry.key && !t.status.terminal,
+                            )
+                            ? null
+                            : () => _installComponent(entry, local: false),
+                        child: const Text('Reverify'),
+                      ),
+                      TextButton(
+                        onPressed:
+                            _installTasks.any(
+                              (t) => t.key == entry.key && !t.status.terminal,
+                            )
+                            ? null
+                            : () => _installComponent(entry, local: true),
+                        child: const Text('Reverify local archive'),
+                      ),
+                    ],
+                  ),
+              ] else if (!entry.hostCompatible)
                 const Text('Incompatible host target')
               else
                 Wrap(
@@ -1227,4 +1322,9 @@ class _PathDialogState extends State<_PathDialog> {
       ),
     ],
   );
+}
+
+class _GraphicsChoice {
+  const _GraphicsChoice(this.key);
+  final ComponentKey? key;
 }

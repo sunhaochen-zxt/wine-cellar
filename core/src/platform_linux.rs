@@ -176,6 +176,7 @@ impl RuntimeService for LinuxRuntime {
         Ok(SessionPlan {
             prefix: prefix.clone(),
             windows_probe: probe,
+            dxvk: None,
             init: Some(init),
             launch: build(
                 wine.clone(),

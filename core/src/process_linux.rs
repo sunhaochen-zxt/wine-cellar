@@ -491,12 +491,14 @@ impl<'a> Supervisor<'a> {
     }
     fn run_inner(&mut self) -> Result<Option<i32>> {
         let mut exit_code = None;
+        let mut initialized = false;
         if self.shared.stop.load(Ordering::Acquire) == 0
             && let Some(init) = &self.plan.init
             && (!self.plan.prefix.join("system.reg").is_file()
                 || !self.plan.prefix.join("user.reg").is_file())
         {
             let status = self.stage(init, "wineboot")?;
+            initialized = status.success();
             if !status.success() && self.shared.stop.load(Ordering::Acquire) == 0 {
                 return Err(CellarError::new(
                     "prefix_init_failed",
@@ -511,6 +513,33 @@ impl<'a> Supervisor<'a> {
                     "prefix_init_failed",
                     "wineboot did not create registry files",
                 ));
+            }
+        }
+        if self.shared.stop.load(Ordering::Acquire) == 0
+            && crate::dxvk_activation::needed(&self.plan.prefix, self.plan.dxvk.as_ref())
+        {
+            if initialized {
+                let status = self.stage(&self.plan.wait, "prefix-ready")?;
+                if !status.success() {
+                    return Err(CellarError::new(
+                        "prefix_wait_failed",
+                        format!("Wine initialization wait: {status}"),
+                    ));
+                }
+            }
+            if self.shared.stop.load(Ordering::Acquire) == 0 {
+                crate::dxvk_activation::apply(&self.plan.prefix, self.plan.dxvk.as_ref())?;
+                self.shared.log(
+                    "dxvk",
+                    "core",
+                    match &self.plan.dxvk {
+                        Some(bundle) => format!(
+                            "Activated DXVK {} ({})",
+                            bundle.locked.key.version, bundle.locked.artifact_sha256
+                        ),
+                        None => "Restored original Wine DLLs".into(),
+                    },
+                );
             }
         }
         if self.shared.stop.load(Ordering::Acquire) == 0 {

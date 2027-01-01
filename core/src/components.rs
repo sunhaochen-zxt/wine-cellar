@@ -120,6 +120,9 @@ pub trait ComponentService: Send + Sync {
     fn cancel(&self, _id: &str) -> Result<InstallTask> {
         unsupported()
     }
+    fn resolve_dxvk(&self, _key: &ComponentKey) -> Result<DxvkBundle> {
+        unsupported()
+    }
     fn has_active(&self) -> bool {
         false
     }
@@ -132,3 +135,30 @@ fn unsupported<T>() -> Result<T> {
 }
 pub struct NoComponents;
 impl ComponentService for NoComponents {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockedDxvk {
+    pub key: ComponentKey,
+    pub artifact_sha256: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct DxvkFile {
+    pub relative: String,
+    pub sha256: String,
+    pub source: std::path::PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub struct DxvkBundle {
+    pub locked: LockedDxvk,
+    pub files: Vec<DxvkFile>,
+}
+
+pub const DXVK_DLLS: [&str; 5] = [
+    "d3d8.dll",
+    "d3d9.dll",
+    "d3d10core.dll",
+    "d3d11.dll",
+    "dxgi.dll",
+];

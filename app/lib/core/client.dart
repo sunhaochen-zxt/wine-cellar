@@ -27,6 +27,7 @@ abstract interface class CellarClient {
     int pid,
     String creationTime,
   );
+  Future<CellarEnvironment> selectDxvk(String environmentId, ComponentKey? key);
   Future<List<ComponentEntry>> listComponents();
   Future<void> importComponent(String manifestPath);
   Future<ComponentTask> installComponent(

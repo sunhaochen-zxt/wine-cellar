@@ -240,6 +240,17 @@ class StdioCellarClient implements CellarClient {
   }
 
   @override
+  Future<CellarEnvironment> selectDxvk(
+    String environmentId,
+    ComponentKey? key,
+  ) async => CellarEnvironment.fromJson(
+    await _call('select_dxvk', {
+      'environment_id': environmentId,
+      'key': key?.toJson(),
+    }) as Map<String, dynamic>,
+  );
+
+  @override
   Future<List<ComponentEntry>> listComponents() async =>
       (await _call('list_components') as List)
           .map((e) => ComponentEntry.fromJson(e as Map<String, dynamic>))

@@ -54,10 +54,9 @@ request if applications refuse to exit.
 prefix, at most eight concurrent sessions and 32 retained records. A normal UI disconnect leaves the private daemon alive while sessions run. Persistent logs/history across daemon exit and full crash/orphan reconciliation remain future work.
 
 
-## Application shortcuts (catalog schema 2)
+## Application shortcuts (catalog schema 3)
 
-The core migrates schema 1 catalogs on read, saving schema 2 on the next
-mutation. The application list is local-only and contains the chosen absolute
+The core migrates schema 1 and 2 environment catalogs on read, saving schema 3 on the next mutation. Schema 3 adds optional per-environment DXVK version locks. The application list is local-only and contains the chosen absolute
 path and launch parameters; removing an entry does not touch application files.
 
 ```json
@@ -108,7 +107,7 @@ This is not a complete daemon-crash recovery mechanism.
 
 ## Component catalog and installation tasks (schema 1)
 
-The built-in catalog provides the verified DXVK 3.1 release metadata;
+The built-in catalog provides the verified DXVK 2.7.1 and 3.1 release metadata;
 no artifact is downloaded automatically. Users may register an explicit
 manifest object or import a trusted local manifest file. See
 [`catalog/dxvk-3.1-linux-x86_64.json`](../catalog/dxvk-3.1-linux-x86_64.json)
@@ -149,6 +148,44 @@ links, duplicate files, GNU longname/PAX extended metadata and oversized
 XZ dictionaries are rejected (128 MiB decoder memory limit).
 Setuid/setgid permissions are discarded. Extraction uses a private staging
 directory, verifies and syncs its files before atomic rename under the store
-lock. Installed files are never executed or linked into a user's Wine prefix
-by this stage. Version activation, component removal, transactional prefix
-rollback and runtime-specific compatibility checks are later work.
+lock. Installation alone never executes or activates a component. DXVK has an explicit, separate per-environment activation provider. Component removal, managed Wine runners and other activation providers remain later work.
+
+
+## Per-environment DXVK version lock and activation
+
+```json
+{"api_version":1,"id":20,"method":"select_dxvk","params":{"environment_id":"env-...","key":{"id":"dxvk","version":"3.1","os":"linux","arch":"x86_64","abi":"windows-pe"}}}
+{"api_version":1,"id":21,"method":"select_dxvk","params":{"environment_id":"env-...","key":null}}
+```
+
+The requested version must be installed, compatible, and have a verified
+per-DLL integrity index. Installing a DXVK component computes SHA-256 for
+the required x32/x64 DLLs after archive verification and checks the PE
+machine fields. Legacy component installs from the first staging version may
+be reverified using the exact pinned local/HTTPS archive; the original
+payload must match before the missing index is added. Modified payloads
+are rejected rather than silently overwritten.
+
+`select_dxvk` stores the exact component key and upstream artifact SHA-256
+in the selected environment (desired configuration). A running session is
+not modified. On next launch, after initialization and any existing
+wineserver preflight, the supervisor holds the environment's exclusive
+session lock and activates the selected version inside that prefix only.
+The provider copies the five required DLLs to each system32/syswow64
+directory, verifying each copy. It sets Wine native overrides for the
+application process only; no global environment settings or Wine registry
+edits are made. File logging by DXVK is disabled; diagnostics are captured
+by the existing bounded stdout/stderr store.
+
+An activation transaction snapshots prior DLL state (regular file bytes
+and ordinary permission bits, symbolic-link target, or absent path);
+original backups are retained across version switches. The persistent
+journal is fsynced before file changes and records previous and desired
+activation state. Files are atomically replaced individually; interrupted
+transactions are recovered/rolled back on the next launch before further
+activation. External changes to active DLLs, altered component contents,
+invalid PE architecture, modified backups and unsafe target paths cause
+a structured failure. Clearing the lock restores original DLL files or
+symbolic links rather than assuming every prefix began with Wine builtins.
+The first activation provider is for DXVK in x86-64 Wine system32/syswow64
+prefixes only. Other component kinds remain staged.

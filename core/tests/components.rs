@@ -364,3 +364,78 @@ fn requires_declared_dependencies_and_rejects_conflicts() {
         "component_conflict"
     );
 }
+
+fn dxvk_fixture(path: &Path, wrong_arch: bool) {
+    let file = fs::File::create(path).unwrap();
+    let mut tar = tar::Builder::new(file);
+    for (arch, machine) in [
+        ("x64", 0x8664u16),
+        ("x32", if wrong_arch { 0x8664u16 } else { 0x014cu16 }),
+    ] {
+        for dll in DXVK_DLLS {
+            let mut bytes = vec![0u8; 128];
+            bytes[..2].copy_from_slice(b"MZ");
+            bytes[60..64].copy_from_slice(&64u32.to_le_bytes());
+            bytes[64..68].copy_from_slice(b"PE\0\0");
+            bytes[68..70].copy_from_slice(&machine.to_le_bytes());
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o644);
+            header.set_size(bytes.len() as u64);
+            tar.append_data(
+                &mut header,
+                format!("dxvk-fixture/{arch}/{dll}"),
+                Cursor::new(bytes),
+            )
+            .unwrap();
+        }
+    }
+    tar.finish().unwrap();
+}
+#[test]
+fn dxvk_index_checks_machine_and_detects_modified_payload_and_legacy_reverify() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("dxvk.tar");
+    dxvk_fixture(&archive, false);
+    let manager = ComponentManager::new(tmp.path().join("data"));
+    let mut m = manifest("dxvk-test", "1", &archive, ArchiveFormat::Tar);
+    m.kind = ComponentKind::Dxvk;
+    m.key.abi = "windows-pe".into();
+    manager.register(m.clone()).unwrap();
+    let task = install(&manager, &m, &archive);
+    assert_eq!(task.status, TaskStatus::Succeeded, "{task:?}");
+    let bundle = manager.resolve_dxvk(&m.key).unwrap();
+    assert_eq!(bundle.files.len(), 10);
+    let payload = std::path::PathBuf::from(task.installed.unwrap().payload_path);
+    let index = payload.parent().unwrap().join("dxvk-integrity.json");
+    fs::remove_file(&index).unwrap();
+    assert_eq!(
+        manager.resolve_dxvk(&m.key).unwrap_err().code,
+        "integrity_index_missing"
+    );
+    assert_eq!(
+        install(&manager, &m, &archive).status,
+        TaskStatus::Succeeded
+    );
+    assert!(index.is_file());
+    let path = &manager.resolve_dxvk(&m.key).unwrap().files[0].source;
+    let mut bytes = fs::read(path).unwrap();
+    bytes[100] = 9;
+    fs::write(path, &bytes).unwrap();
+    assert_eq!(
+        manager.resolve_dxvk(&m.key).unwrap_err().code,
+        "component_modified"
+    );
+    fs::remove_file(&index).unwrap();
+    assert_eq!(install(&manager, &m, &archive).status, TaskStatus::Failed);
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    let wrong = tmp.path().join("wrong.tar");
+    dxvk_fixture(&wrong, true);
+    let mut bad = manifest("dxvk-test", "bad", &wrong, ArchiveFormat::Tar);
+    bad.kind = ComponentKind::Dxvk;
+    bad.key.abi = "windows-pe".into();
+    manager.register(bad.clone()).unwrap();
+    assert_eq!(
+        install(&manager, &bad, &wrong).error.unwrap().code,
+        "invalid_dxvk_dll"
+    );
+}

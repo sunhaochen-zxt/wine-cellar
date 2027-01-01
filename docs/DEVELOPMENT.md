@@ -176,3 +176,39 @@ target/release/examples/component_install_smoke   "$PWD/target/release/wine-cell
 
 Append an absolute local DXVK archive path to the example for offline install.
 No hosted CI has been triggered.
+
+
+## M3 DXVK version selection / activation / rollback
+
+Local verification: 21 Rust tests and eight Flutter tests; format,
+Clippy, Flutter analyze and Linux release build passed. Additional tests
+exercise PE machine checking, legacy verified re-indexing, modified component
+detection, separate prefix isolation, version switching, failed transaction
+rollback, externally modified DLL preservation and simulated interrupted
+transaction recovery.
+
+A real offline QEMU Debian 13 / Wine 10.0 / Weston Wayland guest reused the
+initialized test prefix and Mesa 25.0.7 Lavapipe software Vulkan driver.
+Two original upstream release archives were verified (see catalog manifests):
+[DXVK 2.7.1](https://github.com/doitsujin/dxvk/releases/expanded_assets/v2.7.1)
+(10,310,666 bytes; upstream SHA-256
+`d85ce7c79f57ecd765aaa1b9e7007cb875e6fde9f6d331df799bce73d513ce87`)
+and DXVK 3.1. The test compiled a real x86-64 Windows D3D9 probe from
+`core/tests/fixtures/d3d9_probe.c` and ran
+`core/examples/linux_dxvk_switch_smoke.rs` over the production management IPC.
+
+1. Set exact DXVK 2.7.1 lock, launched the EXE: Wine loader logged native
+   d3d9.dll; DXVK emitted its version 2.7.1; Direct3DCreate9 returned one adapter.
+2. Selected 3.1 in the same stopped prefix, launched again: native d3d9.dll,
+   DXVK version 3.1, one adapter. All selected ten DLL hashes matched the
+   installed per-DLL integrity index, and version fingerprints differed.
+3. Cleared the lock and launched again: Wine loader logged builtin d3d9.dll;
+   Direct3DCreate9 returned one adapter. The ten original file byte hashes,
+   ordinary modes, symbolic-link targets or missing-file state were restored
+   to their pre-activation values.
+4. All three fixture invocations returned the expected exit code 7;
+   `REAL_DXVK_SWITCH_ROLLBACK_PASS`; guest exit 0.
+
+This proves actual native library loading, API initialization with a software
+Vulkan adapter and exact tested file restoration, not rendered-game
+performance or physical GPU/driver compatibility. No hosted workflows ran.
