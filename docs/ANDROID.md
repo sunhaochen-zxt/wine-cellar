@@ -237,3 +237,30 @@ permissions and ARM64 ABI. The amended glibc guest's native x86-64 host
 checks pass; the independent Bionic guest has a verifiable x86-64 ELF,
 `__libc_init@LIBC` import and TLS symbol. Neither guest's new translated
 execution is established until the physical-device rerun.
+
+
+### Revised CPU probe physical-device result (2027-01-01)
+
+The user reported all four runs successful on an ARM64 Android API 37 device
+(targetSdk 36, 4 KiB pages) with the patched Box64 diagnostic:
+
+| Guest / mode | Exit | Result |
+| --- | --- | --- |
+| Freestanding x86-64 syscall, dynarec enabled | 0 | PASS |
+| x86-64 glibc, interpreter requested | 0 | PASS |
+| x86-64 glibc, ARM64 dynarec enabled | 0 | PASS |
+| x86-64 Bionic, ARM64 dynarec enabled | 0 | PASS |
+
+All three dynamic runs reached guest main, preserved literal arguments and
+environment, produced the expected 64-bit arithmetic value
+`77d3893f42a8aee9`, passed SSE2 and TLS/thread checks, and completed 8,000
+atomic increments. The logs show the missing start-main relocation no longer
+occurs, ARM64 dynarec available, and the requested mode overrides applied.
+The startup banner alone is not a measurement of how many guest blocks were
+dynamically compiled.
+
+This confirms the targeted startup fix and these specific guest workloads
+on one physical device. The next integration gate is an actual Wine console
+process, including wineserver launch, prefix creation, and test PE execution.
+No Windows compatibility, graphics, broad glibc ABI coverage or 16 KiB
+device execution is inferred from the CPU probe.
