@@ -308,3 +308,25 @@ local test, so actual wineboot and PE execution could not be verified
 there. The physical-device acceptance gate remains open.
 APK signing, native ABI and alignment were verified; this is an isolated
 diagnostic, not full Android Wine Cellar or a graphics implementation.
+
+### In-app publisher download (Wine Probe 2)
+
+The second package `org.winecellar.wineprobe.v2` keeps manual archive
+selection and adds an explicit "Download Wine 10.0 and test" action.
+Only the exact existing Wine 10.0 release is fetched from GitHub.
+The connection uses normal TLS validation, bounded redirects restricted to
+GitHub's known HTTPS release download hosts, connect/read timeouts, an
+exact size ceiling, streamed progress, then the same complete SHA-256
+verification before extraction. It declares only INTERNET, disables
+cleartext traffic, and never downloads on app start. Failed imports remove
+their private staging directory.
+
+The JVM transport fixture uses the real publisher archive to verify
+the successful redirect/content path and checks rejection of unsafe
+redirects, incorrect lengths, corrupt input and redirect loops. The live
+publisher URL was independently confirmed to redirect to
+release-assets.githubusercontent.com with the expected Content-Length.
+Direct JVM networking in the cloud is restricted; live in-app download
+and subsequent Wine execution still require the physical-device check.
+The rebuilt APK signature, ARM64 type, alignment and INTERNET-only
+permission were verified.

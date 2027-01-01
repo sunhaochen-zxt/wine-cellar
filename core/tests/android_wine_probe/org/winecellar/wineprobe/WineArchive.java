@@ -5,12 +5,14 @@ import java.io.*;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.function.LongConsumer;
 import org.tukaani.xz.XZInputStream;
 
 /** A deliberately fixed diagnostic importer, not a general-purpose tar extractor. */
 public final class WineArchive {
     public static final String SHA256 = "aeebbbf239e548f0136f1cd72a2e109dd9a572a8f703da3c09fa40d74d5c255f";
-    private static final long ARCHIVE_SIZE=65074156L, MAX_UNPACKED=700000000L;
+    public static final long ARCHIVE_SIZE=65074156L;
+    private static final long MAX_UNPACKED=700000000L;
     private static final String ROOT="wine-10.0-amd64-wow64";
     private static final Set<String> SKIP_LINKS=Set.of(ROOT+"/bin/winecpp",ROOT+"/bin/wineg++");
     private WineArchive() {}
@@ -33,15 +35,20 @@ public final class WineArchive {
         while(size>0) { int n=in.read(b,0,(int)Math.min(size,b.length)); if(n<0)throw new EOFException(); out.write(b,0,n);size-=n; }
     }
     public static void verifyCopy(InputStream source,Path archive) throws Exception {
-        MessageDigest sha=MessageDigest.getInstance("SHA-256");long total=0;
+        verifyCopy(source,archive,n->{});
+    }
+    public static void verifyCopy(InputStream source,Path archive,LongConsumer progress) throws Exception {
+        MessageDigest sha=MessageDigest.getInstance("SHA-256");long total=0, next=0;
         try(OutputStream out=Files.newOutputStream(archive,StandardOpenOption.CREATE_NEW)) {
             byte[] b=new byte[65536];for(int n;(n=source.read(b))!=-1;) {
                 total+=n;if(total>ARCHIVE_SIZE)throw new IOException("Unexpected archive size");
                 sha.update(b,0,n);out.write(b,0,n);
+                if(total>=next) {progress.accept(total);next=total+ARCHIVE_SIZE/10;}
             }
         }
         StringBuilder digest=new StringBuilder();for(byte b:sha.digest())digest.append(String.format(Locale.ROOT,"%02x",b&255));
         if(total!=ARCHIVE_SIZE || !SHA256.equals(digest.toString()))throw new IOException("Wine archive SHA-256 mismatch");
+        progress.accept(total);
     }
     /** Caller must first verifyCopy; target must be a freshly created private directory. */
     public static void extractVerified(Path archive,Path target) throws IOException {

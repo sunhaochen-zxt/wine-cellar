@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Fixed diagnostic; never accepts executable paths or unverified Wine archives. */
 public final class WineActivity extends Activity {
-    private TextView output; private Button pick, run;
+    private TextView output; private Button download, pick, run;
     private static final int IMPORT=1, MAX_LOG=64*1024;
     private Path base, runner, prefix;
     @Override public void onCreate(Bundle state) {
@@ -26,38 +26,45 @@ public final class WineActivity extends Activity {
         LinearLayout layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);
         int pad=(int)(16*getResources().getDisplayMetrics().density);layout.setPadding(pad,pad,pad,pad);
         TextView title=new TextView(this);title.setText("Wine Cellar · Wine probe");title.setTextSize(22);layout.addView(title);
-        TextView intro=new TextView(this);intro.setText("请选择发布者原始 Wine 10.0 amd64 WoW64 tar.xz。会校验完整 SHA-256，导入到应用私有空间（约 700MB，另需前缀空间）。仅测试控制台，不需要 root 或网络权限。");layout.addView(intro);
+        TextView intro=new TextView(this);intro.setText("一键从官方发布源下载 Wine 10.0 WoW64（65 MB），或选择原始压缩包。校验完整 SHA-256 后导入私有空间（约 700 MB，另需前缀空间）。只测试控制台，不需要 root。");layout.addView(intro);
+        download=new Button(this);download.setText("下载 Wine 10.0 并测试（65 MB）");
+        download.setOnClickListener(v->start(null,true));layout.addView(download);
         pick=new Button(this);pick.setText("选择 Wine 10.0 压缩包");pick.setOnClickListener(v->{
             Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);
             startActivityForResult(i,IMPORT);
         });layout.addView(pick);
-        run=new Button(this);run.setText("运行 Wine 测试");run.setEnabled(Files.isRegularFile(runner.resolve(".cellar-ready")));run.setOnClickListener(v->start(null));layout.addView(run);
+        run=new Button(this);run.setText("运行 Wine 测试");run.setEnabled(Files.isRegularFile(runner.resolve(".cellar-ready")));run.setOnClickListener(v->start(null,false));layout.addView(run);
         Button copy=new Button(this);copy.setText("复制结果");copy.setOnClickListener(v->getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Wine probe",output.getText())));layout.addView(copy);
         output=new TextView(this);output.setTextIsSelectable(true);output.setTypeface(Typeface.MONOSPACE);
         ScrollView scroll=new ScrollView(this);scroll.addView(output);layout.addView(scroll,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1f));setContentView(layout);
     }
     @Override public void onActivityResult(int req,int result,Intent data) {
-        super.onActivityResult(req,result,data);if(req==IMPORT&&result==RESULT_OK&&data!=null&&data.getData()!=null) start(data.getData());
+        super.onActivityResult(req,result,data);if(req==IMPORT&&result==RESULT_OK&&data!=null&&data.getData()!=null) start(data.getData(),false);
     }
     private void append(String text) {runOnUiThread(()->{if(!isDestroyed())output.append(text);});}
-    private void start(Uri uri) {
-        pick.setEnabled(false);run.setEnabled(false);output.setText("android_api="+Build.VERSION.SDK_INT+"\npackage_target="+getApplicationInfo().targetSdkVersion+"\n");
+    private void start(Uri uri,boolean online) {
+        download.setEnabled(false);pick.setEnabled(false);run.setEnabled(false);output.setText("android_api="+Build.VERSION.SDK_INT+"\npackage_target="+getApplicationInfo().targetSdkVersion+"\n");
         new Thread(()->{
             try {
-                if(uri!=null&&!Files.isRegularFile(runner.resolve(".cellar-ready"))) importWine(uri);
+                if((online||uri!=null)&&!Files.isRegularFile(runner.resolve(".cellar-ready"))) importWine(uri,online);
                 if(!Files.isRegularFile(runner.resolve(".cellar-ready"))) throw new IOException("Import Wine archive first");
                 tests();
             }catch(Exception e){append("\nprobe_error="+e.getClass().getSimpleName()+": "+e.getMessage()+"\n");}
-            finally{runOnUiThread(()->{if(!isDestroyed()){pick.setEnabled(true);run.setEnabled(Files.isRegularFile(runner.resolve(".cellar-ready")));}});}
+            finally{runOnUiThread(()->{if(!isDestroyed()){download.setEnabled(true);pick.setEnabled(true);run.setEnabled(Files.isRegularFile(runner.resolve(".cellar-ready")));}});}
         },"wine-probe").start();
     }
-    private void importWine(Uri uri) throws Exception {
+    private void importWine(Uri uri,boolean online) throws Exception {
         if(Files.exists(runner))throw new IOException("Runner staging conflict");
         Path temp=Files.createTempDirectory(base,"stage-");
         Path archive=temp.resolve("runner.tar.xz"), dest=temp.resolve("runner");
         try {
-            append("Verifying archive SHA-256…\n");
-            try(InputStream in=getContentResolver().openInputStream(uri)) {if(in==null)throw new IOException("Cannot open selected archive");WineArchive.verifyCopy(in,archive);}
+            if(online) {
+                append("Downloading pinned official Wine 10.0 release…\n");
+                WineDownload.fetch(archive,n->append("download="+(n*100/WineArchive.ARCHIVE_SIZE)+"%\n"));
+            } else {
+                append("Verifying archive SHA-256…\n");
+                try(InputStream in=getContentResolver().openInputStream(uri)) {if(in==null)throw new IOException("Cannot open selected archive");WineArchive.verifyCopy(in,archive);}
+            }
             append("archive_sha256=PASS\nExtracting verified Wine…\n");
             Files.createDirectory(dest);WineArchive.extractVerified(archive,dest);
             // Replace only the two version-matched source-built components in the disposable imported copy.
