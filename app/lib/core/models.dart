@@ -483,6 +483,45 @@ class ComponentEntry {
   }
 }
 
+/// Measured installed version directory, distinct from download size.
+class ComponentSize {
+  const ComponentSize(this.logicalBytes, this.allocatedBytes, this.objects);
+  final int logicalBytes, allocatedBytes, objects;
+  factory ComponentSize.fromJson(Map<String, dynamic> json) => ComponentSize(
+    json['logical_bytes'] as int,
+    json['allocated_bytes'] as int,
+    json['objects'] as int,
+  );
+}
+
+class ComponentStorageEntry {
+  const ComponentStorageEntry(this.key, this.name, this.size);
+  final ComponentKey key;
+  final String name;
+  final ComponentSize size;
+  factory ComponentStorageEntry.fromJson(Map<String, dynamic> json) {
+    final manifest = json['manifest'] as Map<String, dynamic>;
+    return ComponentStorageEntry(
+      ComponentKey.fromJson(manifest['key'] as Map<String, dynamic>),
+      manifest['name'] as String,
+      ComponentSize.fromJson(json['size'] as Map<String, dynamic>),
+    );
+  }
+}
+
+class ComponentRemoval {
+  const ComponentRemoval(this.key, this.size, {this.cleanupWarning});
+  final ComponentKey key;
+  final ComponentSize size;
+  final String? cleanupWarning;
+  factory ComponentRemoval.fromJson(Map<String, dynamic> json) =>
+      ComponentRemoval(
+        ComponentKey.fromJson(json['key'] as Map<String, dynamic>),
+        ComponentSize.fromJson(json['size'] as Map<String, dynamic>),
+        cleanupWarning: json['cleanup_warning'] as String?,
+      );
+}
+
 enum InstallStatus {
   queued,
   running,
@@ -599,5 +638,43 @@ class SnapshotTask {
     snapshot: json['snapshot'] == null
         ? null
         : PrefixSnapshot.fromJson(json['snapshot'] as Map<String, dynamic>),
+  );
+}
+
+class BackupTask {
+  const BackupTask({
+    required this.id,
+    required this.operation,
+    required this.path,
+    required this.status,
+    required this.phase,
+    required this.bytesProcessed,
+    this.environment,
+    this.environmentId,
+    this.error,
+    this.warnings = const [],
+  });
+  final String id, operation, path, phase;
+  final InstallStatus status;
+  final int bytesProcessed;
+  final CellarEnvironment? environment;
+  final String? environmentId;
+  final String? error;
+  final List<String> warnings;
+  factory BackupTask.fromJson(Map<String, dynamic> json) => BackupTask(
+    id: json['id'] as String,
+    operation: json['operation'] as String,
+    environmentId: json['environment_id'] as String?,
+    path: json['path'] as String,
+    phase: json['phase'] as String,
+    status: InstallStatus.values.byName(json['status'] as String),
+    bytesProcessed: json['bytes_processed'] as int,
+    environment: json['environment'] == null
+        ? null
+        : CellarEnvironment.fromJson(
+            json['environment'] as Map<String, dynamic>,
+          ),
+    error: (json['error'] as Map?)?['message'] as String?,
+    warnings: (json['warnings'] as List? ?? []).cast<String>(),
   );
 }

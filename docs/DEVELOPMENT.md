@@ -487,3 +487,54 @@ target/release/examples/linux_native_tools_smoke "$PWD/target/release/wine-cella
 The last command expects a disposable prefix and a functioning X11 display.
 Both examples explicitly stop fixture programs; do not point them at a
 prefix that contains running personal applications.
+
+## Portable environment backup and explicit component removal
+
+The export/import and reference-aware component-removal changes passed
+**45 Rust tests and 18 Flutter tests** (63 total), all-target Clippy,
+Dart analysis and the native Linux release. The independently compiled
+and bundled core SHA-256 match:
+`db73e6ca095ce19c753e763baf5d57afa9a0ed24346a723020f3b461e1e04bf4`.
+The portable IPC fixture tests independent target roots, original file
+bytes/modes/mtime, user xattrs, regular-file hardlinks, internal path and
+shortcut rebasing, retaining external mapping text without copying external
+data, new-directory publication, checksum failure and path traversal.
+Removal fixtures validate unique inode logical and allocated byte counts,
+retention of catalog/archives/external targets, reinstallation, protection
+of live/applied/journal/snapshot/runner/dependency references and exclusion
+across independently running managers. No automatic removal or full
+snapshot is performed.
+
+The actual Debian 13 QEMU managed Wine 10.0 prefix from the multi-session
+smoke was exported (561,370,001 unique file bytes verified against the
+source) and imported as a new environment. The archive retained the
+recorded runner binding and application shortcut; its external working
+directory was reset with a warning, and external symlink mappings were
+retained as text. The imported shortcut actually ran through Wine, printed
+`PORTABLE_WINE_DATA` and exited 0. Both prefixes contained the exact marker
+and neither acquired a new snapshot: `REAL_PORTABLE_WINE_ROUNDTRIP_PASS`.
+
+The real pinned DXVK 3.1 archive was also installed and measured via the
+component protocol. Attempting removal of the bound Wine runner was
+rejected; unused DXVK removal succeeded, preserved catalog metadata, and
+returned 45,705,514 logical bytes / 45,772,800 allocated bytes (17 unique
+objects), with no cleanup warning. Original and imported data remained
+unchanged: `REAL_COMPONENT_REMOVAL_PASS`, `MULTI_SESSION_GUEST_EXIT=0`.
+As in the preceding guest run, virtual disk read errors occurred only
+during powerdown after successful assertions. This scope does not certify
+arbitrary applications' opaque registry or external path portability;
+review the explicit import warnings. No GitHub Actions ran.
+
+Repeat in an isolated Linux fixture by first running the multi-session
+smoke (initialized environment named "Multi-session smoke"), installing
+the catalog-pinned DXVK 3.1, then:
+
+```sh
+cd core
+cargo build --release --locked --example linux_portable_remove_smoke --bin wine-cellar-core
+target/release/examples/linux_portable_remove_smoke "$PWD/target/release/wine-cellar-core" /absolute/test-data /absolute/new-backup.cellar
+```
+
+The test intentionally writes a marker, adds a shortcut, imports a new
+environment and removes the unused DXVK package from the disposable
+test catalog only. Do not run it on a personal prefix.

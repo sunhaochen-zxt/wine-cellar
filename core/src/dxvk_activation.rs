@@ -160,6 +160,77 @@ fn read_state_count(dir: &Path, count: usize) -> Result<State> {
         Err(e) => Err(e.into()),
     }
 }
+/// Read only the authoritative applied layer and unfinished transaction
+/// metadata; this must not recover or alter any prefix during removal.
+#[cfg(target_os = "linux")]
+pub(crate) fn references_component(
+    parent: &Path,
+    key: &crate::components::ComponentKey,
+) -> Result<bool> {
+    let references = |state: &State| {
+        state
+            .active
+            .as_ref()
+            .is_some_and(|active| &active.locked.key == key)
+    };
+    for layer in [GraphicsLayer::Dxvk, GraphicsLayer::Vkd3d] {
+        let dir = parent.join(layer.directory());
+        match fs::symlink_metadata(&dir) {
+            Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {}
+            Ok(_) => {
+                return Err(err(
+                    "unsafe_activation",
+                    "Graphics metadata is not a real directory",
+                ));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        }
+        let count = layer.dlls().len() * 2;
+        let state = read_state_count(&dir, count)?;
+        if references(&state) {
+            return Ok(true);
+        }
+        let txn = dir.join("transaction");
+        match fs::symlink_metadata(&txn) {
+            Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {}
+            Ok(_) => {
+                return Err(err(
+                    "unsafe_activation",
+                    "Graphics transaction path is not a real directory",
+                ));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if state.active.is_none() {
+                    // A clean inactive layer removes original-file backups.
+                    // If those remain with no state/journal identifying the
+                    // applied version, removal cannot prove it is unused.
+                    match fs::symlink_metadata(dir.join("originals")) {
+                        Ok(_) => {
+                            return Err(err(
+                                "component_reference_unknown",
+                                "Graphics backup remains without a matching applied state or transaction; recover the environment before removing components",
+                            ));
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        }
+        let journal: Journal = read_json(&txn.join("journal.json"))?;
+        validate_state(&journal.before, count)?;
+        validate_state(&journal.after, count)?;
+        validate_snapshots(&journal.rollback, count)?;
+        if references(&journal.before) || references(&journal.after) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 fn read_state(dir: &Path) -> Result<State> {
     read_state_count(dir, 10)

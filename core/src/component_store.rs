@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Verified, immutable component staging. No downloaded program is executed,
 //! no prefix DLLs are overwritten, and no component is auto-activated.
+#[cfg(target_os = "linux")]
+pub(crate) use crate::component_usage::shared as component_usage_shared;
 use crate::{
     components::*,
     domain::{CellarError, Result},
@@ -378,6 +380,94 @@ impl Store {
                 })
             })
             .collect()
+    }
+    #[cfg(target_os = "linux")]
+    fn version_dir(root: &Path, key: &ComponentKey) -> PathBuf {
+        // Key was validated and Store::installed verified every parent. Use
+        // the native path, not InstalledComponent.payload_path's display text.
+        root.join("store")
+            .join(&key.id)
+            .join(&key.version)
+            .join(&key.os)
+            .join(&key.arch)
+            .join(&key.abi)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn storage_entries(&self) -> Result<Vec<ComponentStorageEntry>> {
+        let root = self.root()?;
+        let _guard = Self::lock(&root)?;
+        let catalog = Self::load(&root)?;
+        let mut entries = Vec::new();
+        for manifest in catalog.manifests {
+            if Self::installed(&root, &manifest)?.is_some() {
+                let size =
+                    crate::component_usage::measure(&Self::version_dir(&root, &manifest.key))?;
+                entries.push(ComponentStorageEntry { manifest, size });
+            }
+        }
+        Ok(entries)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn remove(&self, key: &ComponentKey) -> Result<ComponentRemoval> {
+        key_check(key)?;
+        let _usage = crate::component_usage::exclusive(&self.data)?;
+        let (parents, _prefix_locks) = crate::component_usage::lock_environments(&self.data)?;
+        let root = self.root()?;
+        let _guard = Self::lock(&root)?;
+        let catalog = Self::load(&root)?;
+        let manifest = catalog
+            .manifests
+            .iter()
+            .find(|m| &m.key == key)
+            .ok_or_else(|| error("component_not_found", "Unknown component version"))?;
+        Self::installed(&root, manifest)?
+            .ok_or_else(|| error("component_not_installed", "This version is not installed"))?;
+        // Preserve installed dependency relationships, even if this version is
+        // not itself selected by a Wine environment.
+        for other in &catalog.manifests {
+            if other.dependencies.contains(key) && Self::installed(&root, other)?.is_some() {
+                return Err(error(
+                    "component_in_use",
+                    format!(
+                        "Installed {} {} depends on this version",
+                        other.name, other.key.version
+                    ),
+                ));
+            }
+        }
+        crate::component_usage::verify_unused(&self.data, manifest, &parents)?;
+        let installed_dir = Self::version_dir(&root, key);
+        let size = crate::component_usage::measure(&installed_dir)?;
+        // Removing the complete immutable version from the store is the
+        // atomic publication point. The original archive and catalog entry
+        // are never altered. Private staging prevents any partial install
+        // from being visible if physical cleanup fails.
+        let stage = Builder::new().prefix(".remove-").tempdir_in(&root)?;
+        fs::rename(&installed_dir, stage.path().join("version"))?;
+        let parent = installed_dir.parent().unwrap();
+        let mut warnings = Vec::new();
+        if let Err(e) = File::open(stage.path()).and_then(|f| f.sync_all()) {
+            warnings.push(format!("Could not sync the removal staging directory: {e}"));
+        }
+        if let Err(e) = File::open(parent).and_then(|f| f.sync_all()) {
+            warnings.push(format!("Could not sync the removal directory: {e}"));
+        }
+        if let Err(e) = File::open(&root).and_then(|f| f.sync_all()) {
+            warnings.push(format!("Could not sync the store directory: {e}"));
+        }
+        let stage_path = stage.path().to_path_buf();
+        // std::fs::remove_dir_all (used by TempDir) never follows symlinks.
+        // measure also rejected mount descendants or special files.
+        if let Err(e) = stage.close() {
+            warnings.push(format!("Version removed from the installed store, but residual files may remain at {}: {e}", stage_path.display()));
+        }
+        Ok(ComponentRemoval {
+            key: key.clone(),
+            size,
+            cleanup_warning: (!warnings.is_empty()).then(|| warnings.join("; ")),
+        })
     }
     fn relations(root: &Path, catalog: &Catalog, manifest: &ComponentManifest) -> Result<()> {
         for dep in &manifest.dependencies {
@@ -1180,6 +1270,18 @@ impl ComponentService for ComponentManager {
     fn catalog(&self) -> Result<Vec<ComponentEntry>> {
         self.store.entries()
     }
+    #[cfg(target_os = "linux")]
+    fn storage(&self) -> Result<Vec<ComponentStorageEntry>> {
+        self.store.storage_entries()
+    }
+    #[cfg(target_os = "linux")]
+    fn remove(&self, key: &ComponentKey) -> Result<ComponentRemoval> {
+        self.store.remove(key)
+    }
+    #[cfg(target_os = "linux")]
+    fn usage_guard(&self) -> Result<Box<dyn Send>> {
+        Ok(Box::new(component_usage_shared(&self.store.data)?))
+    }
     fn import(&self, manifest_path: &str) -> Result<ComponentManifest> {
         let path = Path::new(manifest_path);
         if !path.is_absolute() {
@@ -1304,6 +1406,7 @@ impl ComponentService for ComponentManager {
             .collect())
     }
     fn install(&self, request: InstallRequest) -> Result<InstallTask> {
+        let usage_guard = self.usage_guard()?;
         let local = match request.local_archive {
             Some(path) => {
                 let path = PathBuf::from(path);
@@ -1366,6 +1469,7 @@ impl ComponentService for ComponentManager {
         let worker = thread::Builder::new()
             .name("component-install".into())
             .spawn(move || {
+                let _usage_guard = usage_guard;
                 let result = store.perform(&manifest, local, &handle);
                 handle.finish(result);
             })?;

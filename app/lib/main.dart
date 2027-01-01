@@ -3,11 +3,13 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'component_storage_dialog.dart';
 import 'core/client.dart';
 import 'core/models.dart';
 import 'launch_settings_dialog.dart';
 import 'core/stdio_client.dart';
 import 'native_tools_dialog.dart';
+import 'portable_backup_dialog.dart';
 
 void main() {
   runApp(CellarApp(client: StdioCellarClient()));
@@ -65,6 +67,7 @@ class _CellarHomeState extends State<CellarHome> {
   List<ComponentTask> _installTasks = [];
   bool _componentPolling = false;
   String? _componentError;
+  bool _storageDialogOpen = false;
 
   String? _logSession;
   SessionLogs? _logs;
@@ -81,7 +84,8 @@ class _CellarHomeState extends State<CellarHome> {
           (_selected == 3 || _sessions.any((s) => !s.state.terminal))) {
         unawaited(_refreshSessions());
       }
-      if (_selected == 2 || _installTasks.any((t) => !t.status.terminal)) {
+      if (!_storageDialogOpen &&
+          (_selected == 2 || _installTasks.any((t) => !t.status.terminal))) {
         unawaited(_refreshComponents());
       }
     });
@@ -155,6 +159,20 @@ class _CellarHomeState extends State<CellarHome> {
     } catch (error) {
       if (mounted) setState(() => _componentError = error.toString());
     }
+  }
+
+  Future<void> _componentStorage() async {
+    _storageDialogOpen = true;
+    try {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => ComponentStorageDialog(widget.client),
+      );
+    } finally {
+      _storageDialogOpen = false;
+    }
+    if (mounted) await _refreshComponents();
   }
 
   Future<void> _installComponent(
@@ -404,6 +422,16 @@ class _CellarHomeState extends State<CellarHome> {
             .showSnackBar(SnackBar(content: Text(error.toString())));
       }
     }
+  }
+
+  Future<void> _portableBackup(CellarEnvironment? environment) async {
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) =>
+          PortableBackupDialog(client: widget.client, environment: environment),
+    );
+    if (mounted) await _refresh();
   }
 
   Future<void> _snapshots(CellarEnvironment environment) async {
@@ -870,6 +898,17 @@ class _CellarHomeState extends State<CellarHome> {
     Row(
       children: [
         Expanded(child: Text('${_environments.length} environments')),
+        if (_host?.capabilities.any(
+              (c) => c.feature == 'portable_backups' && c.available,
+            ) ==
+            true) ...[
+          OutlinedButton.icon(
+            onPressed: _loading ? null : () => _portableBackup(null),
+            icon: const Icon(Icons.file_download),
+            label: const Text('Import backup'),
+          ),
+          const SizedBox(width: 8),
+        ],
         FilledButton.icon(
           onPressed: _loading ? null : _create,
           icon: const Icon(Icons.add),
@@ -898,6 +937,23 @@ class _CellarHomeState extends State<CellarHome> {
           trailing: Wrap(
             spacing: 8,
             children: [
+              if (_host?.capabilities.any(
+                    (c) => c.feature == 'portable_backups' && c.available,
+                  ) ==
+                  true)
+                IconButton(
+                  tooltip: 'Export backup',
+                  onPressed:
+                      _loading ||
+                          _sessions.any(
+                            (s) =>
+                                s.environmentId == environment.id &&
+                                !s.state.terminal,
+                          )
+                      ? null
+                      : () => _portableBackup(environment),
+                  icon: const Icon(Icons.file_upload),
+                ),
               if (_host?.capabilities.any(
                     (c) => c.feature == 'snapshots' && c.available,
                   ) ==
@@ -980,10 +1036,20 @@ class _CellarHomeState extends State<CellarHome> {
     ),
     Align(
       alignment: Alignment.centerLeft,
-      child: FilledButton.tonalIcon(
-        onPressed: _importComponent,
-        icon: const Icon(Icons.add),
-        label: const Text('Import manifest'),
+      child: Wrap(
+        spacing: 8,
+        children: [
+          FilledButton.tonalIcon(
+            onPressed: _importComponent,
+            icon: const Icon(Icons.add),
+            label: const Text('Import manifest'),
+          ),
+          FilledButton.tonalIcon(
+            onPressed: _componentStorage,
+            icon: const Icon(Icons.storage),
+            label: const Text('Storage & removal'),
+          ),
+        ],
       ),
     ),
     if (_componentError != null) Text(_componentError!),
@@ -1000,7 +1066,7 @@ class _CellarHomeState extends State<CellarHome> {
               ),
               if (entry.sizeBytes != null)
                 Text(
-                  '${(entry.sizeBytes! / (1024 * 1024)).toStringAsFixed(1)} MiB',
+                  'Archive: ${(entry.sizeBytes! / (1024 * 1024)).toStringAsFixed(1)} MiB',
                 ),
               if (entry.installed) ...[
                 const Text('Verified · staged'),

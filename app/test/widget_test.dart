@@ -11,6 +11,7 @@ class MockCellar implements CellarClient {
   Future<HostInfo> hello() async => const HostInfo('mock', 'test', [
     Capability('runtime_discovery', true, 'Mock host capability'),
     Capability('snapshots', true, 'Snapshot capability'),
+    Capability('portable_backups', true, 'Portable backup capability'),
     Capability('runner_migration', true, 'Migration capability'),
   ]);
   @override
@@ -221,6 +222,44 @@ class MockCellar implements CellarClient {
 
   @override
   Future<List<ComponentEntry>> listComponents() async => [...components];
+  String? removalError;
+  ComponentKey? removedKey;
+  @override
+  Future<List<ComponentStorageEntry>> listComponentStorage() async => [
+    for (final component in components.where((c) => c.installed))
+      ComponentStorageEntry(
+        component.key,
+        component.name,
+        const ComponentSize(10 * 1024 * 1024, 12 * 1024 * 1024, 12),
+      ),
+  ];
+  @override
+  Future<ComponentRemoval> removeComponent(ComponentKey key) async {
+    if (removalError != null) {
+      throw CellarException('component_in_use', removalError!);
+    }
+    final i = components.indexWhere((c) => c.key == key);
+    final c = components[i];
+    components[i] = ComponentEntry(
+      key: c.key,
+      name: c.name,
+      kind: c.kind,
+      provider: c.provider,
+      license: c.license,
+      sourceUrl: c.sourceUrl,
+      artifactUrl: c.artifactUrl,
+      sha256: c.sha256,
+      hostCompatible: c.hostCompatible,
+      installed: false,
+      sizeBytes: c.sizeBytes,
+    );
+    removedKey = key;
+    return ComponentRemoval(
+      key,
+      const ComponentSize(10 * 1024 * 1024, 12 * 1024 * 1024, 12),
+    );
+  }
+
   @override
   Future<void> importComponent(String manifestPath) async {
     components.add(
@@ -370,11 +409,128 @@ class MockCellar implements CellarClient {
   Future<SnapshotTask> cancelSnapshot(String taskId) async =>
       snapshotTasks.singleWhere((task) => task.id == taskId);
 
+  final backupTasks = <BackupTask>[];
+  @override
+  Future<BackupTask> exportBackup(String environmentId, String path) async {
+    final task = BackupTask(
+      id: 'export-1',
+      operation: 'export',
+      path: path,
+      status: InstallStatus.succeeded,
+      phase: 'complete',
+      bytesProcessed: 0,
+    );
+    backupTasks.add(task);
+    return task;
+  }
+
+  @override
+  Future<BackupTask> importBackup(String path, String newName) async {
+    final env = await createEnvironment(newName, EnvironmentTemplate.custom);
+    final task = BackupTask(
+      id: 'import-1',
+      operation: 'import',
+      path: path,
+      status: InstallStatus.succeeded,
+      phase: 'complete',
+      bytesProcessed: 0,
+      environment: env,
+    );
+    backupTasks.add(task);
+    return task;
+  }
+
+  @override
+  Future<List<BackupTask>> listBackupTasks() async => [...backupTasks];
+  @override
+  Future<BackupTask> cancelBackup(String id) async =>
+      backupTasks.singleWhere((t) => t.id == id);
   @override
   Future<void> close() async {}
 }
 
 void main() {
+  testWidgets('portable backup import creates a separate environment', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar();
+    await mock.createEnvironment('Original', EnvironmentTemplate.custom);
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Import backup'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Backup file path'),
+      '/tmp/environment.cellar',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'New environment name'),
+      'Restored',
+    );
+    await tester.tap(find.text('Import'));
+    await tester.pumpAndSettle();
+    expect(mock.backupTasks.single.operation, 'import');
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(mock.environments.map((e) => e.name), ['Original', 'Restored']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets(
+    'shows allocated component storage and protects referenced removals',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const key = ComponentKey('dxvk', '1', 'linux', 'x86_64', 'windows-pe');
+      final mock = MockCellar()
+        ..components.add(
+          ComponentEntry(
+            key: key,
+            name: 'Installed fixture',
+            kind: 'dxvk',
+            provider: 'Test',
+            license: 'Zlib',
+            sourceUrl: 'https://example.com',
+            artifactUrl: 'https://example.com/archive',
+            sha256: '0' * 64,
+            hostCompatible: true,
+            installed: true,
+            sizeBytes: 1024,
+          ),
+        )
+        ..removalError = 'Office selects this graphics version';
+      await tester.pumpWidget(CellarApp(client: mock));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Components'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Storage & removal'));
+      await tester.pumpAndSettle();
+      expect(find.text('Installed component storage'), findsOneWidget);
+      expect(find.textContaining('12.00 MiB allocated'), findsOneWidget);
+      expect(find.textContaining('10.00 MiB logical'), findsOneWidget);
+      await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+      expect(mock.removedKey, isNull);
+      await tester.tap(find.text('Remove version'));
+      await tester.pumpAndSettle();
+      expect(find.text('Office selects this graphics version'), findsOneWidget);
+      expect(mock.components.single.installed, isTrue);
+      mock.removalError = null;
+      await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remove version'));
+      await tester.pumpAndSettle();
+      expect(mock.removedKey, key);
+      expect(find.text('No installed component versions.'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(mock.components.single.installed, isFalse);
+      expect(find.text('Installed fixture'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('opens native Wine tools through the selected managed runner', (
     tester,
   ) async {

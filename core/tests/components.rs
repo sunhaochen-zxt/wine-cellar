@@ -613,3 +613,350 @@ fn vkd3d_zstandard_archive_checks_exact_pe_machines_and_integrity() {
         TaskStatus::Failed
     );
 }
+
+#[cfg(target_os = "linux")]
+fn removal_ipc(data: &Path, method: &str, params: serde_json::Value) -> serde_json::Value {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_wine-cellar-core"))
+        .args(["--data-dir", data.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        serde_json::json!({"api_version":1,"id":1,"method":method,"params":params})
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn removal_ipc_measures_actual_storage_retains_catalog_and_reinstalls() {
+    use serde_json::json;
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let archive = tmp.path().join("removal.tar");
+    fixture(&archive, ArchiveFormat::Tar);
+    let manager = ComponentManager::new(data.clone());
+    let m = manifest("removal", "1", &archive, ArchiveFormat::Tar);
+    manager.register(m.clone()).unwrap();
+    let installed = install(&manager, &m, &archive).installed.unwrap();
+    let payload = Path::new(&installed.payload_path);
+    let version = payload.parent().unwrap();
+    let external = tmp.path().join("untouched");
+    fs::write(&external, vec![0x5a; 8192]).unwrap();
+    // A symlink added after staging (not from the trusted archive) must
+    // never cause measurement or removal to traverse the target.
+    symlink(&external, payload.join("external-link")).unwrap();
+    let mut expected_logical = 0u64;
+    let mut expected_allocated = 0u64;
+    let mut seen = std::collections::HashSet::new();
+    let mut pending = vec![version.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let meta = fs::symlink_metadata(&path).unwrap();
+        if seen.insert((meta.dev(), meta.ino())) {
+            if !meta.is_dir() {
+                expected_logical += meta.len();
+            }
+            expected_allocated += meta.blocks() * 512;
+        }
+        if meta.is_dir() {
+            pending.extend(fs::read_dir(path).unwrap().map(|e| e.unwrap().path()));
+        }
+    }
+    let listing = removal_ipc(&data, "list_component_storage", serde_json::Value::Null);
+    assert_eq!(listing["status"], "ok", "{listing}");
+    assert_eq!(listing["result"].as_array().unwrap().len(), 1);
+    let size = &listing["result"][0]["size"];
+    assert_eq!(size["logical_bytes"], expected_logical);
+    assert_eq!(size["allocated_bytes"], expected_allocated);
+    assert_eq!(size["objects"], seen.len());
+    // Hold a cross-process reference gate. This models a task in an
+    // independent manager and prevents removal before its publication.
+    let guard = manager.usage_guard().unwrap();
+    let blocked = removal_ipc(&data, "remove_component", json!({"key":m.key}));
+    assert_eq!(blocked["error"]["code"], "component_busy", "{blocked}");
+    assert!(payload.exists());
+    drop(guard);
+    let removed = removal_ipc(&data, "remove_component", json!({"key":m.key}));
+    assert_eq!(removed["status"], "ok", "{removed}");
+    assert_eq!(&removed["result"]["size"], size);
+    assert!(removed["result"]["cleanup_warning"].is_null());
+    assert!(!version.exists());
+    assert_eq!(fs::read(&external).unwrap(), vec![0x5a; 8192]);
+    assert!(archive.is_file());
+    let entry = manager
+        .catalog()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.manifest.key == m.key)
+        .unwrap();
+    assert_eq!(entry.manifest, m);
+    assert!(!entry.installed);
+    assert!(manager.storage().unwrap().is_empty());
+    assert_eq!(
+        manager.remove(&m.key).unwrap_err().code,
+        "component_not_installed"
+    );
+    assert_eq!(
+        install(&manager, &m, &archive).status,
+        TaskStatus::Succeeded
+    );
+    assert!(payload.is_dir());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn removal_refuses_installed_dependencies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("dep.tar");
+    fixture(&archive, ArchiveFormat::Tar);
+    let manager = ComponentManager::new(tmp.path().join("data"));
+    let dep = manifest("dependency-remove", "1", &archive, ArchiveFormat::Tar);
+    let mut parent = manifest("parent-remove", "1", &archive, ArchiveFormat::Tar);
+    parent.dependencies.push(dep.key.clone());
+    manager.register(dep.clone()).unwrap();
+    manager.register(parent.clone()).unwrap();
+    assert_eq!(
+        install(&manager, &dep, &archive).status,
+        TaskStatus::Succeeded
+    );
+    assert_eq!(
+        install(&manager, &parent, &archive).status,
+        TaskStatus::Succeeded
+    );
+    let blocked = manager.remove(&dep.key).unwrap_err();
+    assert_eq!(blocked.code, "component_in_use");
+    assert!(blocked.message.contains(&parent.name));
+    manager.remove(&parent.key).unwrap();
+    manager.remove(&dep.key).unwrap();
+    assert!(manager.storage().unwrap().is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn removal_protects_desired_applied_transaction_snapshot_and_active_prefix() {
+    use serde_json::json;
+    use wine_cellar_core::{
+        contracts::StorageService, domain::Template, dxvk_activation, snapshots::PrefixSnapshot,
+        storage::JsonStorage,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let archive = tmp.path().join("dxvk-remove.tar");
+    dxvk_fixture(&archive, false);
+    let manager = ComponentManager::new(data.clone());
+    let mut m = manifest("dxvk-remove", "1", &archive, ArchiveFormat::Tar);
+    m.kind = ComponentKind::Dxvk;
+    m.key.abi = "windows-pe".into();
+    manager.register(m.clone()).unwrap();
+    let installed = install(&manager, &m, &archive).installed.unwrap();
+    let bundle = manager.resolve_dxvk(&m.key).unwrap();
+    let storage = JsonStorage::new(data.clone());
+    let env = storage
+        .create("Office removal fixture", Template::Custom)
+        .unwrap();
+    storage
+        .set_dxvk(&env.id, Some(bundle.locked.clone()))
+        .unwrap();
+    let prefix = storage.prefix(&env.id).unwrap();
+    let parent = prefix.parent().unwrap();
+    let desired = manager.remove(&m.key).unwrap_err();
+    assert_eq!(desired.code, "component_in_use");
+    assert!(desired.message.contains("Office removal fixture"));
+    storage.set_dxvk(&env.id, None).unwrap();
+    for dir in ["system32", "syswow64"] {
+        fs::create_dir_all(prefix.join("drive_c/windows").join(dir)).unwrap();
+    }
+    dxvk_activation::apply(&prefix, Some(&bundle)).unwrap();
+    let state = parent.join(".dxvk/state.json");
+    let active_state = fs::read(&state).unwrap();
+    let applied = manager.remove(&m.key).unwrap_err();
+    assert_eq!(applied.code, "component_in_use");
+    assert!(applied.message.contains("applied"));
+    dxvk_activation::apply(&prefix, None).unwrap();
+
+    // Journal after-state protects a desired component even when the current
+    // applied-state record has no reference.
+    let after: serde_json::Value = serde_json::from_slice(&active_state).unwrap();
+    let txn = parent.join(".dxvk/transaction");
+    fs::create_dir(&txn).unwrap();
+    fs::write(
+        txn.join("journal.json"),
+        serde_json::to_vec(&json!({
+            "before":{"serial":"","active":null},
+            "after":after,
+            "rollback":vec![json!({"kind":"missing"});10],
+            "create_originals":true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(manager.remove(&m.key).unwrap_err().code, "component_in_use");
+    fs::remove_dir_all(txn).unwrap();
+
+    let originals = parent.join(".dxvk/originals");
+    fs::create_dir(&originals).unwrap();
+    assert_eq!(
+        manager.remove(&m.key).unwrap_err().code,
+        "component_reference_unknown"
+    );
+    fs::remove_dir(originals).unwrap();
+
+    let records = data.join("snapshots").join(&env.id);
+    let record = records.join("snapshot-fixture");
+    let snapshot_data = record.join("data");
+    fs::create_dir_all(snapshot_data.join(".dxvk")).unwrap();
+    fs::write(snapshot_data.join(".dxvk/state.json"), active_state).unwrap();
+    let snapshot = PrefixSnapshot {
+        schema_version: 1,
+        id: "snapshot-fixture".into(),
+        environment_id: env.id.clone(),
+        name: "Recovery fixture".into(),
+        created_unix_ms: 1,
+        managed_runtime_id: None,
+        dxvk: None,
+        vkd3d: None,
+        tree_sha256: "0".repeat(64),
+        logical_bytes: 0,
+        objects: 0,
+        pending_recovery: false,
+    };
+    fs::write(
+        record.join("snapshot.json"),
+        serde_json::to_vec(&snapshot).unwrap(),
+    )
+    .unwrap();
+    let blocked = manager.remove(&m.key).unwrap_err();
+    assert_eq!(blocked.code, "component_in_use");
+    assert!(blocked.message.contains("Recovery fixture"));
+    // Even if applied state is gone, the snapshot's desired lock protects it.
+    fs::remove_dir_all(snapshot_data.join(".dxvk")).unwrap();
+    fs::write(
+        record.join("snapshot.json"),
+        serde_json::to_vec(&PrefixSnapshot {
+            dxvk: Some(bundle.locked),
+            ..snapshot
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(manager.remove(&m.key).unwrap_err().code, "component_in_use");
+    // Delete only our disposable fixture record; production code never
+    // deletes snapshots during component removal.
+    fs::remove_dir_all(record).unwrap();
+
+    let lock = wine_cellar_core::prefix_lock::acquire(&prefix).unwrap();
+    let busy = removal_ipc(&data, "remove_component", json!({"key":m.key}));
+    assert_eq!(busy["error"]["code"], "component_busy", "{busy}");
+    drop(lock);
+    assert!(Path::new(&installed.payload_path).exists());
+    fs::write(prefix.join("user-marker"), b"must stay").unwrap();
+    manager.remove(&m.key).unwrap();
+    assert_eq!(fs::read(prefix.join("user-marker")).unwrap(), b"must stay");
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+#[test]
+fn removal_refuses_live_managed_runner_and_snapshot_binding() {
+    use wine_cellar_core::{
+        contracts::StorageService, domain::Template, runner_binding, snapshots::PrefixSnapshot,
+        storage::JsonStorage,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("runner-remove.tar");
+    let tree = tmp.path().join("fixture");
+    fs::create_dir_all(tree.join("bin")).unwrap();
+    for name in ["wine", "wineserver"] {
+        fs::copy("/bin/true", tree.join("bin").join(name)).unwrap();
+        fs::set_permissions(
+            tree.join("bin").join(name),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    for dir in ["x86_64-unix", "x86_64-windows", "i386-windows"] {
+        fs::create_dir_all(tree.join("lib/wine").join(dir)).unwrap();
+        fs::write(tree.join("lib/wine").join(dir).join("fixture"), b"data").unwrap();
+    }
+    let mut b = tar::Builder::new(fs::File::create(&archive).unwrap());
+    b.append_dir_all("wine", &tree).unwrap();
+    b.finish().unwrap();
+    drop(b);
+    let data = tmp.path().join("data");
+    let manager = ComponentManager::new(data.clone());
+    let mut old = manifest("wine-remove", "1", &archive, ArchiveFormat::Tar);
+    old.kind = ComponentKind::Runner;
+    old.key.abi = "glibc-wow64".into();
+    let mut new = old.clone();
+    new.key.version = "2".into();
+    manager.register(old.clone()).unwrap();
+    manager.register(new.clone()).unwrap();
+    assert_eq!(
+        install(&manager, &old, &archive).status,
+        TaskStatus::Succeeded
+    );
+    assert_eq!(
+        install(&manager, &new, &archive).status,
+        TaskStatus::Succeeded
+    );
+    let old_id = wine_cellar_core::runner_integrity::runtime_id(&old).unwrap();
+    let new_id = wine_cellar_core::runner_integrity::runtime_id(&new).unwrap();
+    let storage = JsonStorage::new(data.clone());
+    let env = storage.create("Bound fixture", Template::Custom).unwrap();
+    let prefix = storage.prefix(&env.id).unwrap();
+    runner_binding::bind(&prefix, &old_id).unwrap();
+    let blocked = manager.remove(&old.key).unwrap_err();
+    assert_eq!(blocked.code, "component_in_use");
+    assert!(blocked.message.contains("Bound fixture"));
+    // Emulate explicit switching to the other installed runner; a snapshot
+    // still retains the old runner reference.
+    fs::write(
+        prefix.parent().unwrap().join(".runner-binding.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schema_version":1,"runtime_id":new_id
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let record = data.join("snapshots").join(&env.id).join("snapshot-runner");
+    fs::create_dir_all(record.join("data")).unwrap();
+    fs::write(
+        record.join("snapshot.json"),
+        serde_json::to_vec(&PrefixSnapshot {
+            schema_version: 1,
+            id: "snapshot-runner".into(),
+            environment_id: env.id.clone(),
+            name: "Old runner".into(),
+            created_unix_ms: 1,
+            managed_runtime_id: Some(old_id.clone()),
+            dxvk: None,
+            vkd3d: None,
+            tree_sha256: "0".repeat(64),
+            logical_bytes: 0,
+            objects: 0,
+            pending_recovery: false,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        manager.remove(&old.key).unwrap_err().code,
+        "component_in_use"
+    );
+    fs::remove_dir_all(record).unwrap();
+    manager.remove(&old.key).unwrap();
+    assert!(manager.resolve_runner(&old_id).is_err());
+    assert!(manager.resolve_runner(&new_id).is_ok());
+    assert_eq!(
+        manager.remove(&new.key).unwrap_err().code,
+        "component_in_use"
+    );
+}

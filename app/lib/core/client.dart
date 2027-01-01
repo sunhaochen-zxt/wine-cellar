@@ -52,6 +52,8 @@ abstract interface class CellarClient {
     String runtimeId,
   );
   Future<List<ComponentEntry>> listComponents();
+  Future<List<ComponentStorageEntry>> listComponentStorage();
+  Future<ComponentRemoval> removeComponent(ComponentKey key);
   Future<void> importComponent(String manifestPath);
   Future<ComponentTask> installComponent(
     ComponentKey key, {
@@ -65,5 +67,9 @@ abstract interface class CellarClient {
   Future<SnapshotTask> migrateRunner(String environmentId, String runtimeId);
   Future<List<SnapshotTask>> listSnapshotTasks();
   Future<SnapshotTask> cancelSnapshot(String taskId);
+  Future<BackupTask> exportBackup(String environmentId, String path);
+  Future<BackupTask> importBackup(String path, String newName);
+  Future<List<BackupTask>> listBackupTasks();
+  Future<BackupTask> cancelBackup(String taskId);
   Future<void> close();
 }

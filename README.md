@@ -112,6 +112,21 @@ DXVK is independently licensed under [Zlib](https://github.com/doitsujin/dxvk/bl
 Wine itself is licensed under the LGPL-2.1-or-later; its [Kron4ek builds](https://github.com/Kron4ek/Wine-Builds) also retain the licenses of included dependencies. The catalog contains upstream release metadata, not a redistributed runtime.
 
 
+### Installed component storage (Linux)
+
+Open **Components → Storage & removal** to measure installed versions on
+demand. The dialog separates logical file sizes from allocated filesystem
+blocks (including metadata and payload, counted once per inode). This is
+not the compressed archive size or a promise of exact freed disk space.
+
+Remove an unused version explicitly. Its catalog entry and source archive
+remain available for reinstall. Removal refuses components referenced by
+desired or applied graphics, an unfinished activation, a bound runner,
+an unbound shortcut, snapshots, or an installed dependency. Close active
+Wine environments and finish install/snapshot/backup operations first.
+No prefix files, user snapshots, or unrelated versions are removed; no
+automatic deletion or snapshot is performed.
+
 ### Prefix snapshots (Linux)
 
 Use **Snapshots** on a stopped, initialized environment. Give a snapshot a

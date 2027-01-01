@@ -134,6 +134,9 @@ class StdioCellarClient implements CellarClient {
                 method == "windows_processes" ||
                     method == "terminate_windows_process"
                 ? 25
+                : method == 'list_component_storage' ||
+                      method == 'remove_component'
+                ? 120
                 : method == 'switch_runner'
                 ? 90
                 : 10,
@@ -356,9 +359,47 @@ class StdioCellarClient implements CellarClient {
           .map((e) => SnapshotTask.fromJson(e as Map<String, dynamic>))
           .toList(growable: false);
   @override
+  Future<BackupTask> exportBackup(String environmentId, String path) async =>
+      BackupTask.fromJson(
+        await _call('export_backup', {
+          'environment_id': environmentId,
+          'path': path,
+        }) as Map<String, dynamic>,
+      );
+  @override
+  Future<BackupTask> importBackup(String path, String newName) async =>
+      BackupTask.fromJson(
+        await _call('import_backup', {'path': path, 'name': newName})
+            as Map<String, dynamic>,
+      );
+  @override
+  Future<List<BackupTask>> listBackupTasks() async =>
+      (await _call('list_backup_tasks') as List)
+          .map((e) => BackupTask.fromJson(e as Map<String, dynamic>))
+          .toList();
+  @override
+  Future<BackupTask> cancelBackup(String taskId) async => BackupTask.fromJson(
+    await _call('cancel_backup_task', {'task_id': taskId})
+        as Map<String, dynamic>,
+  );
+
+  @override
   Future<SnapshotTask> cancelSnapshot(String taskId) async =>
       SnapshotTask.fromJson(
         await _call('cancel_snapshot', {'task_id': taskId})
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<List<ComponentStorageEntry>> listComponentStorage() async =>
+      (await _call('list_component_storage') as List)
+          .map((e) => ComponentStorageEntry.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false);
+
+  @override
+  Future<ComponentRemoval> removeComponent(ComponentKey key) async =>
+      ComponentRemoval.fromJson(
+        await _call('remove_component', {'key': key.toJson()})
             as Map<String, dynamic>,
       );
 

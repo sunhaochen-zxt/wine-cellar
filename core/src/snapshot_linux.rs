@@ -55,7 +55,7 @@ fn present(path: &Path) -> Result<bool> {
         Err(e) => Err(e.into()),
     }
 }
-fn plain_dir(path: &Path, create: bool) -> Result<()> {
+pub(crate) fn plain_dir(path: &Path, create: bool) -> Result<()> {
     if create {
         match fs::create_dir(path) {
             Ok(()) => fs::set_permissions(path, fs::Permissions::from_mode(0o700))?,
@@ -72,7 +72,7 @@ fn plain_dir(path: &Path, create: bool) -> Result<()> {
     }
     Ok(())
 }
-fn sync_dir(path: &Path) -> Result<()> {
+pub(crate) fn sync_dir(path: &Path) -> Result<()> {
     OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
@@ -80,7 +80,7 @@ fn sync_dir(path: &Path) -> Result<()> {
         .sync_all()?;
     Ok(())
 }
-fn rename_flags(from: &Path, to: &Path, flags: u32) -> Result<()> {
+pub(crate) fn rename_flags(from: &Path, to: &Path, flags: u32) -> Result<()> {
     let a =
         CString::new(from.as_os_str().as_bytes()).map_err(|_| err("invalid_path", "NUL path"))?;
     let b = CString::new(to.as_os_str().as_bytes()).map_err(|_| err("invalid_path", "NUL path"))?;
@@ -168,6 +168,66 @@ fn list_records(root: &Path, environment_id: &str) -> Result<Vec<PrefixSnapshot>
     });
     Ok(result)
 }
+/// Scan persisted snapshot records, including orphaned environment records
+/// and their actual applied graphics metadata, not just desired versions.
+pub(crate) fn check_component_references(
+    root: &Path,
+    key: &crate::components::ComponentKey,
+    runtime_id: Option<&str>,
+) -> Result<()> {
+    let base = root.canonicalize()?.join("snapshots");
+    if !present(&base)? {
+        return Ok(());
+    }
+    plain_dir(&base, false)?;
+    let mut checked = 0usize;
+    for environment in fs::read_dir(base)? {
+        let environment = environment?;
+        let name = environment.file_name();
+        let env_id = name
+            .to_str()
+            .filter(|n| valid_id(n, "env-"))
+            .ok_or_else(|| {
+                err(
+                    "component_reference_unknown",
+                    "Unexpected snapshot environment directory",
+                )
+            })?;
+        plain_dir(&environment.path(), false)?;
+        for record in fs::read_dir(environment.path())? {
+            let record = record?;
+            let name = record.file_name();
+            let snap_id = name.to_str().filter(|n| valid_id(n, "snapshot-")).ok_or_else(|| err("component_reference_unknown", "Unfinished or unexpected snapshot record; resolve it before removing components"))?;
+            checked += 1;
+            if checked > 65_536 {
+                return Err(err(
+                    "component_reference_unknown",
+                    "Too many snapshot references to verify",
+                ));
+            }
+            let record = record.path();
+            let info = read_record(&record, env_id, snap_id)?;
+            let data = record.join("data");
+            let bound = crate::runner_binding::read(&data)?;
+            if runtime_id.is_some_and(|id| {
+                info.managed_runtime_id.as_deref() == Some(id) || bound.as_deref() == Some(id)
+            }) || info.dxvk.as_ref().is_some_and(|lock| &lock.key == key)
+                || info.vkd3d.as_ref().is_some_and(|lock| &lock.key == key)
+                || crate::dxvk_activation::references_component(&data, key)?
+            {
+                return Err(err(
+                    "component_in_use",
+                    format!(
+                        "Snapshot {} ({snap_id}) references this component",
+                        info.name
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn info(e: &Environment, name: String, digest: TreeDigest) -> Result<PrefixSnapshot> {
     Ok(PrefixSnapshot {
         schema_version: 1,
@@ -189,7 +249,7 @@ fn info(e: &Environment, name: String, digest: TreeDigest) -> Result<PrefixSnaps
 fn matches(s: &PrefixSnapshot, d: &TreeDigest) -> bool {
     s.tree_sha256 == d.sha256 && s.logical_bytes == d.bytes && s.objects == d.objects
 }
-fn quiescent(prefix: &Path) -> Result<()> {
+pub(crate) fn quiescent(prefix: &Path) -> Result<()> {
     let parent = prefix
         .parent()
         .ok_or_else(|| err("invalid_prefix", "Prefix has no parent"))?;
@@ -557,16 +617,19 @@ pub struct LinuxSnapshots {
     root: PathBuf,
     runtime: Arc<dyn RuntimeService>,
     tasks: Mutex<Vec<Arc<Work>>>,
+    portable: crate::portable_linux::PortableBackups,
 }
 impl LinuxSnapshots {
     pub fn new(root: PathBuf, runtime: Arc<dyn RuntimeService>) -> Self {
         Self {
+            portable: crate::portable_linux::PortableBackups::new(root.clone(), runtime.clone()),
             root,
             runtime,
             tasks: Mutex::new(vec![]),
         }
     }
     fn start(&self, environment_id: &str, request: Request) -> Result<SnapshotTask> {
+        let usage_guard = crate::component_usage::shared(&self.root)?;
         env(&JsonStorage::new(self.root.clone()), environment_id)?;
         let mut tasks = self.tasks.lock().unwrap();
         if tasks
@@ -607,6 +670,7 @@ impl LinuxSnapshots {
         thread::Builder::new()
             .name("cellar-snapshot".into())
             .spawn(move || {
+                let _usage_guard = usage_guard;
                 worker.complete(perform(
                     &root,
                     runtime.as_ref(),
@@ -672,12 +736,30 @@ impl SnapshotService for LinuxSnapshots {
         }
         Ok(state.clone())
     }
+    fn export_backup(
+        &self,
+        environment_id: &str,
+        path: &str,
+    ) -> Result<crate::portable::BackupTask> {
+        self.portable.export(environment_id, path)
+    }
+    fn import_backup(&self, path: &str, name: &str) -> Result<crate::portable::BackupTask> {
+        self.portable.import(path, name)
+    }
+    fn backup_tasks(&self) -> Result<Vec<crate::portable::BackupTask>> {
+        self.portable.tasks()
+    }
+    fn cancel_backup(&self, id: &str) -> Result<crate::portable::BackupTask> {
+        self.portable.cancel(id)
+    }
     fn has_active(&self) -> bool {
-        self.tasks
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|t| !t.state.lock().unwrap().status.terminal())
+        self.portable.active()
+            || self
+                .tasks
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|t| !t.state.lock().unwrap().status.terminal())
     }
 }
 

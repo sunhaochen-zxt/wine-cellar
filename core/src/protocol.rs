@@ -44,11 +44,27 @@ pub enum Action {
         environment_id: String,
         runtime_id: String,
     },
+    ExportBackup {
+        environment_id: String,
+        path: String,
+    },
+    ImportBackup {
+        path: String,
+        name: String,
+    },
+    ListBackupTasks,
+    CancelBackupTask {
+        task_id: String,
+    },
     ListSnapshotTasks,
     CancelSnapshot {
         task_id: String,
     },
     ListComponents,
+    ListComponentStorage,
+    RemoveComponent {
+        key: ComponentKey,
+    },
     SelectDxvk {
         environment_id: String,
         key: Option<ComponentKey>,
@@ -288,6 +304,29 @@ impl Core {
         Ok(json!(self.services.process.start(request, plan)?))
     }
     fn dispatch(&self, action: Action) -> Result<Value> {
+        // Resolve installed packages and publish all new references under one
+        // cross-process shared gate. Worker-level guards extend this through
+        // asynchronous install/snapshot/backup publication.
+        let _usage_guard = if matches!(
+            &action,
+            Action::StartSession(_)
+                | Action::LaunchTool(_)
+                | Action::LaunchApplication { .. }
+                | Action::SwitchRunner { .. }
+                | Action::SelectDxvk { .. }
+                | Action::SelectGraphics { .. }
+                | Action::SelectVkd3d { .. }
+                | Action::CreateEnvironment { .. }
+                | Action::RegisterApplication { .. }
+                | Action::RemoveApplication { .. }
+                | Action::CreateSnapshot { .. }
+                | Action::RestoreSnapshot { .. }
+                | Action::MigrateRunner { .. }
+        ) {
+            Some(self.services.components.usage_guard()?)
+        } else {
+            None
+        };
         Ok(match action {
             Action::Hello => {
                 let (platform, architecture) = self.services.host.platform();
@@ -307,6 +346,11 @@ impl Core {
                         Feature::Snapshots,
                         self.services.snapshots.available(),
                         "Stopped-prefix verified snapshots and retained recovery copies",
+                    ),
+                    Capability::new(
+                        Feature::PortableBackups,
+                        self.services.snapshots.available(),
+                        "Local portable environment archive export and import",
                     ),
                 ];
                 capabilities.extend(self.services.display.capabilities());
@@ -372,9 +416,37 @@ impl Core {
                     .snapshots
                     .migrate(&environment_id, &runtime_id)?
             ),
+            Action::ExportBackup {
+                environment_id,
+                path,
+            } => json!(
+                self.services
+                    .snapshots
+                    .export_backup(&environment_id, &path)?
+            ),
+            Action::ImportBackup { path, name } => {
+                json!(self.services.snapshots.import_backup(&path, &name)?)
+            }
+            Action::ListBackupTasks => json!(self.services.snapshots.backup_tasks()?),
+            Action::CancelBackupTask { task_id } => {
+                json!(self.services.snapshots.cancel_backup(&task_id)?)
+            }
             Action::ListSnapshotTasks => json!(self.services.snapshots.tasks()?),
             Action::CancelSnapshot { task_id } => json!(self.services.snapshots.cancel(&task_id)?),
             Action::ListComponents => json!(self.services.components.catalog()?),
+            Action::ListComponentStorage => json!(self.services.components.storage()?),
+            Action::RemoveComponent { key } => {
+                if self.services.process.has_active()
+                    || self.services.snapshots.has_active()
+                    || self.services.components.has_active()
+                {
+                    return Err(CellarError::new(
+                        "component_busy",
+                        "End active Wine environments and wait for component/snapshot tasks to finish before removing a component",
+                    ));
+                }
+                json!(self.services.components.remove(&key)?)
+            }
             Action::SelectDxvk {
                 environment_id,
                 key,

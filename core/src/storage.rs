@@ -128,6 +128,138 @@ pub fn validate_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
+pub(crate) fn validate_saved_launch(launch: &LaunchRequest) -> Result<()> {
+    launch.launch_settings.validate()?;
+    if launch.runtime_id.is_empty()
+        || launch.runtime_id.len() > 128
+        || launch.runtime_id.chars().any(char::is_control)
+        || launch.arguments.len() > 128
+        || launch
+            .arguments
+            .iter()
+            .any(|a| a.len() > 8192 || a.contains('\0'))
+        || launch
+            .wine_debug
+            .as_ref()
+            .is_some_and(|d| d.len() > 512 || d.contains('\0') || d.contains('\n'))
+    {
+        return Err(CellarError::new(
+            "invalid_arguments",
+            "Invalid saved launch configuration",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+impl JsonStorage {
+    pub(crate) fn portable_metadata(&self, id: &str) -> Result<(Environment, Vec<Application>)> {
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        let mut environment = catalog
+            .environments
+            .into_iter()
+            .find(|e| e.id == id)
+            .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
+        self.describe_binding(&mut environment)?;
+        catalog
+            .applications
+            .retain(|a| a.launch.environment_id == id);
+        Ok((environment, catalog.applications))
+    }
+    /// Publish a validated new environment, never exchange or overwrite an
+    /// existing directory. A catalog-save failure retains an orphan only if
+    /// the successful catalog publication cannot be ruled out.
+    pub(crate) fn publish_portable(
+        &self,
+        environment: Environment,
+        applications: Vec<Application>,
+        stage: &Path,
+        destination: &Path,
+    ) -> Result<()> {
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        if catalog
+            .environments
+            .iter()
+            .any(|e| e.id == environment.id || e.name.eq_ignore_ascii_case(&environment.name))
+        {
+            return Err(CellarError::new(
+                "duplicate_name",
+                "Choose a new environment name; existing environments are never overwritten",
+            ));
+        }
+        if applications
+            .iter()
+            .any(|a| catalog.applications.iter().any(|old| old.id == a.id))
+        {
+            return Err(CellarError::new(
+                "id_conflict",
+                "Retry importing environment",
+            ));
+        }
+        let expected = self
+            .root
+            .canonicalize()?
+            .join("environments")
+            .join(&environment.id);
+        if destination != expected || stage.parent().and_then(Path::parent) != destination.parent()
+        {
+            return Err(CellarError::new(
+                "invalid_backup",
+                "Unexpected staging or destination path",
+            ));
+        }
+        crate::snapshot_linux::rename_flags(stage, destination, libc::RENAME_NOREPLACE)?;
+        if let Err(err) = crate::snapshot_linux::sync_dir(destination.parent().unwrap()) {
+            let _ = crate::snapshot_linux::rename_flags(destination, stage, libc::RENAME_NOREPLACE);
+            return Err(err);
+        }
+        let id = environment.id.clone();
+        catalog.environments.push(environment);
+        catalog.applications.extend(applications);
+        if let Err(err) = self.save(&catalog) {
+            match self.load() {
+                Ok(published) if published.environments.iter().any(|e| e.id == id) => {
+                    // Catalog rename happened, but durability sync failed. The
+                    // new environment is retained; do not destroy its data.
+                    return Err(CellarError::new(
+                        "backup_publication_pending",
+                        format!(
+                            "Imported environment may already be present; inspect {id}: {}",
+                            err.message
+                        ),
+                    ));
+                }
+                Ok(_) => {
+                    if crate::snapshot_linux::rename_flags(
+                        destination,
+                        stage,
+                        libc::RENAME_NOREPLACE,
+                    )
+                    .is_err()
+                    {
+                        return Err(CellarError::new(
+                            "backup_publication_pending",
+                            format!("Catalog save failed; staged environment {id} retained"),
+                        ));
+                    }
+                }
+                Err(_) => {
+                    return Err(CellarError::new(
+                        "backup_publication_pending",
+                        format!(
+                            "Cannot verify catalog publication; imported directory {id} retained"
+                        ),
+                    ));
+                }
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
 impl StorageService for JsonStorage {
     fn list(&self) -> Result<Vec<Environment>> {
         let _guard = self.lock_catalog()?;
@@ -350,24 +482,7 @@ impl StorageService for JsonStorage {
                 "Select an existing absolute EXE path",
             ));
         }
-        if launch.runtime_id.is_empty()
-            || launch.runtime_id.len() > 128
-            || launch.runtime_id.chars().any(char::is_control)
-            || launch.arguments.len() > 128
-            || launch
-                .arguments
-                .iter()
-                .any(|a| a.len() > 8192 || a.contains('\0'))
-            || launch
-                .wine_debug
-                .as_ref()
-                .is_some_and(|d| d.len() > 512 || d.contains('\0') || d.contains('\n'))
-        {
-            return Err(CellarError::new(
-                "invalid_arguments",
-                "Invalid saved launch configuration",
-            ));
-        }
+        validate_saved_launch(&launch)?;
         if catalog.applications.iter().any(|a| {
             a.launch.environment_id == launch.environment_id && a.name.eq_ignore_ascii_case(name)
         }) {

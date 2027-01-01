@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #[cfg(unix)]
 pub mod component_store;
+#[cfg(target_os = "linux")]
+pub mod component_usage;
 pub mod components;
 pub mod contracts;
 #[cfg(target_os = "linux")]
@@ -16,6 +18,9 @@ pub mod launch_settings;
 pub mod native_tools;
 #[cfg(target_os = "linux")]
 pub mod platform_linux;
+pub mod portable;
+#[cfg(target_os = "linux")]
+pub mod portable_linux;
 #[cfg(target_os = "linux")]
 pub mod process_linux;
 pub mod protocol;

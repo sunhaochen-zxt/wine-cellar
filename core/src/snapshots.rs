@@ -74,6 +74,22 @@ pub trait SnapshotService: Send + Sync {
     fn cancel(&self, _task_id: &str) -> Result<SnapshotTask> {
         unsupported()
     }
+    fn export_backup(
+        &self,
+        _environment_id: &str,
+        _path: &str,
+    ) -> Result<crate::portable::BackupTask> {
+        crate::portable::unsupported()
+    }
+    fn import_backup(&self, _path: &str, _name: &str) -> Result<crate::portable::BackupTask> {
+        crate::portable::unsupported()
+    }
+    fn backup_tasks(&self) -> Result<Vec<crate::portable::BackupTask>> {
+        Ok(vec![])
+    }
+    fn cancel_backup(&self, _id: &str) -> Result<crate::portable::BackupTask> {
+        crate::portable::unsupported()
+    }
     fn has_active(&self) -> bool {
         false
     }

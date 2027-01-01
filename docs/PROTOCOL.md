@@ -185,6 +185,39 @@ directory, verifies and syncs its files before atomic rename under the store
 lock. Installation alone never executes or activates a component. DXVK and VKD3D-Proton have explicit, separate per-environment activation providers. Managed Wine runners have a separate Linux runtime provider. Component removal and dependency activation remain later work.
 
 
+## Component storage and explicit removal (Linux)
+
+```json
+{"api_version":1,"id":18,"method":"list_component_storage"}
+{"api_version":1,"id":19,"method":"remove_component","params":{"key":{"id":"dxvk","version":"3.1","os":"linux","arch":"x86_64","abi":"windows-pe"}}}
+```
+
+The size query scans installed version directories on demand and returns
+each manifest with `size.logical_bytes`, `size.allocated_bytes`, and
+`size.objects`. It uses unique inode accounting, does not follow symlinks,
+and rejects nested mounts or unexpected special files. Logical bytes include
+non-directory entries; allocated bytes include directory blocks and metadata.
+Values are measurements, not guarantees of free-space changes (e.g. hardlinks
+and filesystem sharing).
+
+Removal checks installed dependency relationships, catalog desired graphics,
+applied/transaction graphics state, runner bindings, unbound application
+shortcuts, all retained snapshot manifests and their actual applied graphics
+and runner state. Active or unresolved environments and in-flight tasks
+block deletion. Cross-process reference updates use a shared usage lock;
+removal checks it exclusively and holds existing environment session locks
+through the operation. All managers participating in the protocol must use
+these locks. Unreadable or unsafe reference metadata fails closed.
+
+Only the requested version directory is atomically detached from the
+installed store and cleaned up without following symlinks. The result
+contains `key`, its measured `size`, and nullable `cleanup_warning` if
+physical cleanup or directory sync failed after publication. The catalog
+manifest and any downloaded/source archive remain immutable, so the exact
+version can be reinstalled. No prefix or snapshot is deleted or created.
+An externally exported portable backup may require reinstalling its pinned
+components before import; arbitrary user backup paths are not scanned.
+
 ## Per-environment DXVK version lock and activation
 
 ```json
@@ -461,3 +494,51 @@ snapshot. Native configuration tools ignore program-specific/default custom
 working directories, DLL overrides and environment variables so they remain
 usable for recovery; they retain the selected display, graphics and
 prefix-wide synchronization policy.
+
+## Portable environment backups (Linux)
+
+Export/import is a separate explicit local-file operation, not a full
+snapshot or a restore over an existing environment. Both use background
+tasks and return a `BackupTask` (operation, phase, status, bytes_processed,
+environment_id, warnings, error, imported environment on success).
+
+```json
+{"api_version":1,"id":41,"method":"export_backup","params":{"environment_id":"env-...","path":"/home/user/Office.cellar"}}
+{"api_version":1,"id":42,"method":"import_backup","params":{"path":"/home/user/Office.cellar","name":"Office restored"}}
+{"api_version":1,"id":43,"method":"list_backup_tasks"}
+{"api_version":1,"id":44,"method":"cancel_backup_task","params":{"task_id":"backup-task-..."}}
+```
+
+Export requires an initialized, stopped prefix and takes the same exclusive
+prefix lock as snapshots, without creating a snapshot or duplicating the
+whole tree. It checks that wineserver is stopped, streams the guarded
+snapshot tree to a private temporary file alongside the destination,
+rechecks the tree/settings and publishes without overwriting any existing
+file. An import verifies a versioned archive's metadata SHA-256 and
+ownership-normalized tree digest in a private staging directory before
+registering a newly named environment. No executable is launched. Input
+must be a regular local file, never a symlink, socket or device. Absolute
+record paths, traversal, duplicates, forward or external hardlinks, writes
+through symlink parents, special files, unsupported attributes and trailing
+data are rejected. Limits: 64 GiB of file payload, 256 MiB metadata,
+1,000,000 objects, bounded depth (96 nested directories), 4 KiB paths,
+8 MiB metadata frames. Archive V1 is intentionally uncompressed and not
+an authenticated signature; only import archives you trust.
+
+The archive preserves Wine prefix content, managed runner binding,
+graphics selection/state, launch defaults, prefix-local application
+shortcuts, ordinary file modes, nanosecond file/directory modification
+times, user extended attributes, internal hardlinks and symlink target text.
+UID/GID normalize to the importing user; host-specific POSIX ACLs are
+rejected rather than silently assigning another user's rights. Special
+permission bits and real/bind-mounted nested filesystems are rejected.
+Symlink targets are never traversed to archive external data. Absolute
+internal symlinks and shortcut executable/working directory paths are
+rebased to the new prefix; external or missing application shortcuts are
+omitted and external working directories reset with warnings. External
+absolute and relative symlink mappings remain text, so inspect drive
+mappings before launching on another host. Wine registry content, opaque
+arguments/variables and embedded application paths are not rewritten.
+Runner and graphics packages are not included; install the recorded
+components if unavailable. Existing environments, files and snapshot
+records are never overwritten or imported as part of this archive.

@@ -69,6 +69,29 @@ pub struct ComponentEntry {
     pub host_compatible: bool,
     pub installed: bool,
 }
+/// On-demand measurement of the installed version directory (payload and
+/// metadata). Counts unique filesystem objects and never follows symlinks.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentSize {
+    pub logical_bytes: u64,
+    pub allocated_bytes: u64,
+    pub objects: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentStorageEntry {
+    pub manifest: ComponentManifest,
+    pub size: ComponentSize,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentRemoval {
+    pub key: ComponentKey,
+    /// Size measured before removal; filesystem free space can differ.
+    pub size: ComponentSize,
+    /// If physical cleanup failed after the atomic removal from the catalog's
+    /// installed store, the version is unavailable but residual files remain.
+    pub cleanup_warning: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstallRequest {
@@ -105,6 +128,17 @@ pub struct InstallTask {
 pub trait ComponentService: Send + Sync {
     fn catalog(&self) -> Result<Vec<ComponentEntry>> {
         Ok(vec![])
+    }
+    fn storage(&self) -> Result<Vec<ComponentStorageEntry>> {
+        unsupported()
+    }
+    fn remove(&self, _key: &ComponentKey) -> Result<ComponentRemoval> {
+        unsupported()
+    }
+    /// Hold shared component usage across planning and publishing a reference.
+    /// A provider may use a cross-process lock; no-op for non-Linux fixtures.
+    fn usage_guard(&self) -> Result<Box<dyn Send>> {
+        Ok(Box::new(()))
     }
     fn import(&self, _manifest_path: &str) -> Result<ComponentManifest> {
         unsupported()

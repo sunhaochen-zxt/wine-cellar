@@ -19,11 +19,11 @@ use std::{
 };
 use xattr::FileExt;
 
-const MAX_BYTES: u64 = 64 * 1024 * 1024 * 1024;
-const MAX_OBJECTS: u64 = 1_000_000;
-const MAX_DEPTH: usize = 96;
+pub(crate) const MAX_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+pub(crate) const MAX_OBJECTS: u64 = 1_000_000;
+pub(crate) const MAX_DEPTH: usize = 96;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TreeDigest {
     pub sha256: String,
     pub bytes: u64,
@@ -163,6 +163,54 @@ fn set_attributes(file: &File, attributes: &Attributes) -> Result<()> {
     Ok(())
 }
 
+/// Raw filename bytes preserve Linux filenames without lossy UTF-8 conversion.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PortableKind {
+    Directory,
+    File,
+    Symlink,
+    Hardlink,
+}
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PortableEntry {
+    pub path: Vec<u8>,
+    pub kind: PortableKind,
+    pub mode: u32,
+    pub mtime: Option<(i64, i64)>,
+    pub size: u64,
+    pub target: Option<Vec<u8>>,
+    pub attrs: Vec<(Vec<u8>, Vec<u8>)>,
+}
+pub(crate) trait TreeSink {
+    fn entry(&mut self, entry: &PortableEntry) -> Result<()>;
+    fn bytes(&mut self, bytes: &[u8]) -> Result<()>;
+}
+impl PortableEntry {
+    fn new(
+        path: &Path,
+        kind: PortableKind,
+        mode: u32,
+        mtime: Option<(i64, i64)>,
+        size: u64,
+        target: Option<&Path>,
+        attrs: &Attributes,
+    ) -> Self {
+        Self {
+            path: path.as_os_str().as_bytes().to_vec(),
+            kind,
+            mode,
+            mtime,
+            size,
+            target: target.map(|t| t.as_os_str().as_bytes().to_vec()),
+            attrs: attrs
+                .iter()
+                .map(|(n, v)| (n.as_bytes().to_vec(), v.clone()))
+                .collect(),
+        }
+    }
+}
 struct Walker<'a> {
     hash: Sha256,
     bytes: u64,
@@ -172,6 +220,8 @@ struct Walker<'a> {
     dest: Option<&'a Path>,
     progress: &'a mut dyn FnMut(u64) -> Result<()>,
     sync_source: bool,
+    portable: bool,
+    sink: Option<&'a mut dyn TreeSink>,
 }
 impl Walker<'_> {
     fn field(&mut self, bytes: &[u8]) {
@@ -186,6 +236,25 @@ impl Walker<'_> {
             self.hash.update(sec.to_le_bytes());
             self.hash.update(ns.to_le_bytes());
         }
+    }
+    fn portable_attributes(&self, values: &Attributes) -> Result<()> {
+        if self.portable
+            && values
+                .iter()
+                .any(|(name, _)| !name.as_bytes().starts_with(b"user."))
+        {
+            return Err(err(
+                "nonportable_acl",
+                "Portable backup cannot safely preserve host-specific POSIX ACL identities",
+            ));
+        }
+        Ok(())
+    }
+    fn emit(&mut self, entry: PortableEntry) -> Result<()> {
+        if let Some(sink) = &mut self.sink {
+            sink.entry(&entry)?;
+        }
+        Ok(())
     }
     fn attributes(&mut self, values: &Attributes) {
         self.hash.update((values.len() as u64).to_le_bytes());
@@ -254,8 +323,10 @@ impl Walker<'_> {
                     "Prefix contains data owned by another user",
                 ));
             }
-            self.hash.update(meta.uid().to_le_bytes());
-            self.hash.update(meta.gid().to_le_bytes());
+            if !self.portable {
+                self.hash.update(meta.uid().to_le_bytes());
+                self.hash.update(meta.gid().to_le_bytes());
+            }
             let mode = meta.mode() & 0o7777;
             let dst = self.dest.map(|root| root.join(&child_rel));
             if depth == 0
@@ -275,7 +346,19 @@ impl Walker<'_> {
                 }
                 self.record(&child_rel, b"link", 0, None);
                 self.field(target.as_os_str().as_bytes());
+                self.portable_attributes(&attrs)?;
                 self.attributes(&attrs);
+                if self.portable {
+                    self.emit(PortableEntry::new(
+                        &child_rel,
+                        PortableKind::Symlink,
+                        0,
+                        None,
+                        0,
+                        Some(&target),
+                        &attrs,
+                    ))?;
+                }
                 if let Some(dst) = dst {
                     symlink(target, &dst)?;
                     if fs::symlink_metadata(&dst)?.gid() != meta.gid() {
@@ -308,7 +391,19 @@ impl Walker<'_> {
                     Some((meta.mtime(), meta.mtime_nsec())),
                 );
                 let attrs = file_attributes(&opened)?;
+                self.portable_attributes(&attrs)?;
                 self.attributes(&attrs);
+                if self.portable {
+                    self.emit(PortableEntry::new(
+                        &child_rel,
+                        PortableKind::Directory,
+                        mode,
+                        Some((meta.mtime(), meta.mtime_nsec())),
+                        0,
+                        None,
+                        &attrs,
+                    ))?;
+                }
                 if let Some(dst) = &dst {
                     fs::create_dir(dst)?;
                 }
@@ -332,6 +427,17 @@ impl Walker<'_> {
                 if let Some(first) = self.links.get(&key).cloned() {
                     self.record(&child_rel, b"hardlink", mode, None);
                     self.field(first.as_os_str().as_bytes());
+                    if self.portable {
+                        self.emit(PortableEntry::new(
+                            &child_rel,
+                            PortableKind::Hardlink,
+                            mode,
+                            None,
+                            0,
+                            Some(&first),
+                            &vec![],
+                        ))?;
+                    }
                     if let (Some(root), Some(dst)) = (self.dest, dst) {
                         fs::hard_link(root.join(first), dst)?;
                     }
@@ -374,7 +480,19 @@ impl Walker<'_> {
                     Some((meta.mtime(), meta.mtime_nsec())),
                 );
                 let attrs = file_attributes(&input)?;
+                self.portable_attributes(&attrs)?;
                 self.attributes(&attrs);
+                if self.portable {
+                    self.emit(PortableEntry::new(
+                        &child_rel,
+                        PortableKind::File,
+                        mode,
+                        Some((meta.mtime(), meta.mtime_nsec())),
+                        meta.len(),
+                        None,
+                        &attrs,
+                    ))?;
+                }
                 self.hash.update(meta.len().to_le_bytes());
                 let mut content = Sha256::new();
                 let mut remaining = meta.len();
@@ -387,6 +505,9 @@ impl Walker<'_> {
                     }
                     if let Some(output) = &mut output {
                         output.write_all(&buf[..n])?;
+                    }
+                    if let Some(sink) = &mut self.sink {
+                        sink.bytes(&buf[..n])?;
                     }
                     content.update(&buf[..n]);
                     remaining -= n as u64;
@@ -448,12 +569,44 @@ pub fn walk_tree(
         dest,
         progress,
         sync_source,
+        portable: false,
+        sink: None,
     };
     walker.field(b"wine-cellar-prefix-tree-v1-xattrs");
     walker.walk(&dir, Path::new(OsStr::new("")), 0)?;
     if let Some(dest) = dest {
         open_dir(dest)?.sync_all()?;
     }
+    Ok(TreeDigest {
+        sha256: format!("{:x}", walker.hash.finalize()),
+        bytes: walker.bytes,
+        objects: walker.objects,
+    })
+}
+
+/// Same guarded, descriptor-relative traversal and bounds as snapshots, but
+/// ownership is normalized so the digest is portable to another local user.
+pub(crate) fn portable_tree<'a>(
+    root: &Path,
+    sink: Option<&'a mut dyn TreeSink>,
+    progress: &'a mut dyn FnMut(u64) -> Result<()>,
+) -> Result<TreeDigest> {
+    no_nested_mounts(root)?;
+    let dir = open_dir(root)?;
+    let mut walker = Walker {
+        hash: Sha256::new(),
+        bytes: 0,
+        objects: 0,
+        dev: dir.metadata()?.dev(),
+        links: HashMap::new(),
+        dest: None,
+        progress,
+        sync_source: false,
+        portable: true,
+        sink,
+    };
+    walker.field(b"wine-cellar-portable-tree-v1");
+    walker.walk(&dir, Path::new(OsStr::new("")), 0)?;
     Ok(TreeDigest {
         sha256: format!("{:x}", walker.hash.finalize()),
         bytes: walker.bytes,
