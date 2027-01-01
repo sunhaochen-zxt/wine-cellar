@@ -38,16 +38,19 @@ public final class WineArchive {
         verifyCopy(source,archive,n->{});
     }
     public static void verifyCopy(InputStream source,Path archive,LongConsumer progress) throws Exception {
+        verifyCopy(source,archive,progress,ARCHIVE_SIZE,SHA256);
+    }
+    static void verifyCopy(InputStream source,Path archive,LongConsumer progress,long expectedSize,String expectedSha) throws Exception {
         MessageDigest sha=MessageDigest.getInstance("SHA-256");long total=0, next=0;
         try(OutputStream out=Files.newOutputStream(archive,StandardOpenOption.CREATE_NEW)) {
             byte[] b=new byte[65536];for(int n;(n=source.read(b))!=-1;) {
-                total+=n;if(total>ARCHIVE_SIZE)throw new IOException("Unexpected archive size");
+                total+=n;if(total>expectedSize)throw new IOException("Unexpected archive size");
                 sha.update(b,0,n);out.write(b,0,n);
-                if(total>=next) {progress.accept(total);next=total+ARCHIVE_SIZE/10;}
+                if(total>=next) {progress.accept(total);next=total+expectedSize/10;}
             }
         }
         StringBuilder digest=new StringBuilder();for(byte b:sha.digest())digest.append(String.format(Locale.ROOT,"%02x",b&255));
-        if(total!=ARCHIVE_SIZE || !SHA256.equals(digest.toString()))throw new IOException("Wine archive SHA-256 mismatch");
+        if(total!=expectedSize || !expectedSha.equals(digest.toString()))throw new IOException("Wine archive SHA-256 mismatch");
         progress.accept(total);
     }
     /** Caller must first verifyCopy; target must be a freshly created private directory. */

@@ -26,8 +26,15 @@ public final class WineDownload {
     public static void fetch(Path archive,LongConsumer progress) throws Exception {
         fetch(archive,progress,uri->(HttpsURLConnection)uri.toURL().openConnection());
     }
+    public static void fetchBionic(Path archive,LongConsumer progress) throws Exception {
+        fetchPinned(archive,progress,uri->(HttpsURLConnection)uri.toURL().openConnection(),
+            WcpArchive.URL,WcpArchive.SIZE,WcpArchive.SHA256);
+    }
     static void fetch(Path archive,LongConsumer progress,ConnectionFactory factory) throws Exception {
-        URI uri=URI.create(URL);
+        fetchPinned(archive,progress,factory,URL,WineArchive.ARCHIVE_SIZE,WineArchive.SHA256);
+    }
+    static void fetchPinned(Path archive,LongConsumer progress,ConnectionFactory factory,String url,long expectedSize,String expectedSha) throws Exception {
+        URI uri=URI.create(url);
         for(int redirects=0;redirects<=5;redirects++) {
             if(!allowed(uri))throw new IOException("Unexpected download redirect host");
             HttpsURLConnection conn=factory.open(uri);
@@ -45,9 +52,9 @@ public final class WineDownload {
                 }
                 if(status!=200)throw new IOException("Download HTTP "+status);
                 long size=conn.getContentLengthLong();
-                if(size>=0&&size!=WineArchive.ARCHIVE_SIZE)throw new IOException("Unexpected download Content-Length");
+                if(size>=0&&size!=expectedSize)throw new IOException("Unexpected download Content-Length");
                 try(InputStream in=new BufferedInputStream(conn.getInputStream())) {
-                    WineArchive.verifyCopy(in,archive,progress);
+                    WineArchive.verifyCopy(in,archive,progress,expectedSize,expectedSha);
                 }
                 return;
             } finally {conn.disconnect();}

@@ -384,3 +384,19 @@ expected version and exit 0. The previous missing symbols no longer
 appear in these runs. Download, SHA-256 and import also passed again.
 The user-reported log was captured while the private prefix's wineboot
 was starting; prefix completion and PE execution are not yet verified.
+
+### Wine Probe 3 wineboot result / provider decision (2027-01-01)
+
+A later device log showed the actual Wine loader launching the x86-64
+wineserver through Box64's posix_spawn redirection (return 0). wineboot
+then timed out: glibc's sysconf page-size query was interpreted as a
+different Bionic constant, and nl_langinfo(CODESET) returned a day name.
+No prefix registry was created. This is a further libc ABI mismatch of
+desktop Wine, not proof of an Android page-size problem. The user
+requested that we adopt existing Android-specific runtimes instead of
+continuing ad-hoc desktop compatibility fixes.
+
+See [Android runner providers](ANDROID_RUNNERS.md) for the verified
+GameNative Bionic Proton WCP, separate ARM64EC route, and combined
+component-profile design. The existing test app now has an alternate
+Bionic diagnostic without changing the original Linux test data.
