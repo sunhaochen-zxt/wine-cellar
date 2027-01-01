@@ -618,6 +618,7 @@ dependencies = [
  "tar",
  "tempfile",
  "url",
+ "xattr",
  "xz2",
 ]
 

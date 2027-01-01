@@ -1,0 +1,536 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Linux stopped-prefix snapshots and atomic in-place restore. The original
+//! environment directory becomes a recovery snapshot through RENAME_EXCHANGE;
+//! no original data is discarded, even if the process dies after the swap.
+use crate::{
+    components::TaskStatus,
+    contracts::{RuntimeService, StorageService},
+    domain::{CellarError, Environment, Result},
+    dxvk_integrity::{read_json, write_json},
+    snapshot_tree::{TreeDigest, no_nested_mounts, walk_tree},
+    snapshots::{PrefixSnapshot, SnapshotOperation, SnapshotService, SnapshotTask},
+    storage::{JsonStorage, validate_name},
+};
+use std::{
+    ffi::CString,
+    fs::{self, File, OpenOptions},
+    io,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{SystemTime, UNIX_EPOCH},
+};
+const MAX_RECORDS: usize = 256;
+const MAX_TASKS: usize = 64;
+fn err(code: &str, message: impl Into<String>) -> CellarError {
+    CellarError::new(code, message)
+}
+fn nonce() -> Result<u128> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| err("clock_error", "System clock is before Unix epoch"))?
+        .as_nanos())
+}
+fn id(prefix: &str) -> Result<String> {
+    Ok(format!("{prefix}-{}-{}", std::process::id(), nonce()?))
+}
+fn valid_id(value: &str, prefix: &str) -> bool {
+    value.starts_with(prefix)
+        && value.len() <= 120
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+fn present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+fn plain_dir(path: &Path, create: bool) -> Result<()> {
+    if create {
+        match fs::create_dir(path) {
+            Ok(()) => fs::set_permissions(path, fs::Permissions::from_mode(0o700))?,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let m = fs::symlink_metadata(path)?;
+    if !m.is_dir() || m.file_type().is_symlink() || m.uid() != unsafe { libc::geteuid() } {
+        return Err(err(
+            "unsafe_snapshot",
+            "Snapshot storage path must be an owned directory",
+        ));
+    }
+    Ok(())
+}
+fn sync_dir(path: &Path) -> Result<()> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)?
+        .sync_all()?;
+    Ok(())
+}
+fn rename_flags(from: &Path, to: &Path, flags: u32) -> Result<()> {
+    let a =
+        CString::new(from.as_os_str().as_bytes()).map_err(|_| err("invalid_path", "NUL path"))?;
+    let b = CString::new(to.as_os_str().as_bytes()).map_err(|_| err("invalid_path", "NUL path"))?;
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            flags,
+        )
+    };
+    if result != 0 {
+        return Err(err(
+            "atomic_rename_failed",
+            format!(
+                "Atomic directory operation failed: {}",
+                io::Error::last_os_error()
+            ),
+        ));
+    }
+    Ok(())
+}
+fn env(storage: &JsonStorage, environment_id: &str) -> Result<Environment> {
+    if !valid_id(environment_id, "env-") {
+        return Err(err("invalid_environment", "Invalid environment ID"));
+    }
+    storage
+        .list()?
+        .into_iter()
+        .find(|e| e.id == environment_id)
+        .ok_or_else(|| err("environment_not_found", "Unknown environment"))
+}
+fn record_dir(root: &Path, environment_id: &str) -> Result<PathBuf> {
+    let storage = JsonStorage::new(root.to_path_buf());
+    env(&storage, environment_id)?;
+    let base = root.canonicalize()?.join("snapshots");
+    plain_dir(&base, true)?;
+    let path = base.join(environment_id);
+    plain_dir(&path, true)?;
+    Ok(path)
+}
+fn read_record(path: &Path, env_id: &str, snap_id: &str) -> Result<PrefixSnapshot> {
+    if !valid_id(snap_id, "snapshot-") {
+        return Err(err("invalid_snapshot", "Invalid snapshot ID"));
+    }
+    plain_dir(path, false)?;
+    let mut s: PrefixSnapshot = read_json(&path.join("snapshot.json"))?;
+    if s.schema_version != 1
+        || s.id != snap_id
+        || s.environment_id != env_id
+        || s.tree_sha256.len() != 64
+        || !s
+            .tree_sha256
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        || s.logical_bytes > 64 * 1024 * 1024 * 1024
+        || s.objects > 1_000_000
+    {
+        return Err(err("invalid_snapshot", "Snapshot metadata is invalid"));
+    }
+    validate_name(&s.name)?;
+    plain_dir(&path.join("data"), false)?;
+    s.pending_recovery = present(&path.join(".pending"))?;
+    Ok(s)
+}
+fn list_records(root: &Path, environment_id: &str) -> Result<Vec<PrefixSnapshot>> {
+    let dir = record_dir(root, environment_id)?;
+    let mut result = vec![];
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|n| valid_id(n, "snapshot-")) else {
+            continue;
+        };
+        result.push(read_record(&entry.path(), environment_id, name)?);
+        if result.len() > MAX_RECORDS {
+            return Err(err("snapshot_limit", "Too many snapshot records"));
+        }
+    }
+    result.sort_by(|a, b| {
+        b.created_unix_ms
+            .cmp(&a.created_unix_ms)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    Ok(result)
+}
+fn info(e: &Environment, name: String, digest: TreeDigest) -> Result<PrefixSnapshot> {
+    Ok(PrefixSnapshot {
+        schema_version: 1,
+        id: id("snapshot")?,
+        environment_id: e.id.clone(),
+        name,
+        created_unix_ms: (nonce()? / 1_000_000)
+            .try_into()
+            .map_err(|_| err("clock_error", "Clock overflow"))?,
+        managed_runtime_id: e.managed_runtime_id.clone(),
+        dxvk: e.dxvk.clone(),
+        tree_sha256: digest.sha256,
+        logical_bytes: digest.bytes,
+        objects: digest.objects,
+        pending_recovery: false,
+    })
+}
+fn matches(s: &PrefixSnapshot, d: &TreeDigest) -> bool {
+    s.tree_sha256 == d.sha256 && s.logical_bytes == d.bytes && s.objects == d.objects
+}
+fn quiescent(prefix: &Path) -> Result<()> {
+    let parent = prefix
+        .parent()
+        .ok_or_else(|| err("invalid_prefix", "Prefix has no parent"))?;
+    no_nested_mounts(parent)?;
+    if present(&parent.join(".session-active"))? || present(&parent.join(".dxvk/transaction"))? {
+        return Err(err(
+            "recovery_required",
+            "An interrupted session or graphics transaction must be resolved before snapshot operations",
+        ));
+    }
+    for name in ["system.reg", "user.reg"] {
+        let m = fs::symlink_metadata(prefix.join(name)).map_err(|_| {
+            err(
+                "prefix_not_initialized",
+                "Initialize this Wine prefix before taking a snapshot",
+            )
+        })?;
+        if !m.is_file() || m.file_type().is_symlink() {
+            return Err(err("unsafe_prefix", "Expected regular Wine registry files"));
+        }
+    }
+    Ok(())
+}
+struct Work {
+    state: Mutex<SnapshotTask>,
+    cancelled: AtomicBool,
+}
+impl Work {
+    fn check(&self) -> Result<()> {
+        if self.cancelled.load(Ordering::Acquire) {
+            Err(err("cancelled", "Snapshot operation cancelled"))
+        } else {
+            Ok(())
+        }
+    }
+    fn phase(&self, phase: &str) {
+        let mut s = self.state.lock().unwrap();
+        s.phase = phase.into();
+        s.bytes_processed = 0;
+    }
+    fn progress(&self, bytes: u64) -> Result<()> {
+        self.check()?;
+        let mut s = self.state.lock().unwrap();
+        s.bytes_processed = bytes;
+        Ok(())
+    }
+    fn tree(&self, root: &Path, dest: Option<&Path>, phase: &str) -> Result<TreeDigest> {
+        self.phase(phase);
+        walk_tree(root, dest, phase == "checking_original", &mut |b| {
+            self.progress(b)
+        })
+    }
+    fn complete(&self, result: Result<PrefixSnapshot>) {
+        let mut s = self.state.lock().unwrap();
+        match result {
+            Ok(info) => {
+                s.status = TaskStatus::Succeeded;
+                s.snapshot = Some(info);
+                s.phase = "complete".into();
+            }
+            Err(error) => {
+                s.status = if error.code == "cancelled" {
+                    TaskStatus::Cancelled
+                } else {
+                    TaskStatus::Failed
+                };
+                s.error = Some(error);
+                s.phase = "complete".into();
+            }
+        }
+    }
+}
+enum Request {
+    Create(String),
+    Restore(String),
+}
+
+fn perform(
+    root: &Path,
+    runtime: &dyn RuntimeService,
+    env_id: &str,
+    req: Request,
+    work: &Work,
+) -> Result<PrefixSnapshot> {
+    let storage = JsonStorage::new(root.to_path_buf());
+    let prefix = storage.prefix(env_id)?;
+    let parent = prefix.parent().unwrap();
+    let lock = crate::prefix_lock::acquire(&prefix)?;
+    quiescent(&prefix)?;
+    let environment = env(&storage, env_id)?;
+    work.phase("checking_stopped");
+    runtime.check_stopped(&prefix, environment.managed_runtime_id.as_deref())?;
+    work.check()?;
+    let records = record_dir(root, env_id)?;
+    if list_records(root, env_id)?.len() >= MAX_RECORDS {
+        return Err(err("snapshot_limit", "Snapshot limit reached"));
+    }
+    let stage = tempfile::Builder::new()
+        .prefix(".snapshot-stage-")
+        .tempdir_in(&records)?;
+    let data = stage.path().join("data");
+    plain_dir(&data, true)?;
+    match req {
+        Request::Create(name) => {
+            let digest = work.tree(parent, Some(&data), "copying_prefix")?;
+            if digest != work.tree(&data, None, "verifying_snapshot")?
+                || digest != work.tree(parent, None, "checking_source")?
+            {
+                return Err(err(
+                    "prefix_changed",
+                    "Prefix changed during snapshot, no snapshot published",
+                ));
+            }
+            quiescent(&prefix)?;
+            work.phase("checking_stopped");
+            runtime.check_stopped(&prefix, environment.managed_runtime_id.as_deref())?;
+            if env(&storage, env_id)? != environment {
+                return Err(err(
+                    "environment_changed",
+                    "Environment settings changed during snapshot",
+                ));
+            }
+            let snapshot = info(&environment, name, digest)?;
+            write_json(&stage.path().join("snapshot.json"), &snapshot)?;
+            sync_dir(stage.path())?;
+            let mut state = work.state.lock().unwrap();
+            work.check()?;
+            let dest = records.join(&snapshot.id);
+            rename_flags(stage.path(), &dest, libc::RENAME_NOREPLACE)?;
+            sync_dir(&records)?;
+            state.status = TaskStatus::Succeeded;
+            state.snapshot = Some(snapshot.clone());
+            state.phase = "complete".into();
+            Ok(snapshot)
+        }
+        Request::Restore(snap_id) => {
+            let source = records.join(&snap_id);
+            let snapshot = read_record(&source, env_id, &snap_id)?;
+            if snapshot.managed_runtime_id != environment.managed_runtime_id {
+                return Err(err(
+                    "runner_mismatch",
+                    "Snapshot is bound to a different Wine runner",
+                ));
+            }
+            if snapshot.dxvk != environment.dxvk {
+                return Err(err(
+                    "graphics_mismatch",
+                    "Select the DXVK version recorded in this snapshot before restoring",
+                ));
+            }
+            let copied = work.tree(&source.join("data"), Some(&data), "copying_snapshot")?;
+            if !matches(&snapshot, &copied)
+                || !matches(&snapshot, &work.tree(&data, None, "verifying_snapshot")?)
+            {
+                return Err(err(
+                    "snapshot_modified",
+                    "Snapshot checksum does not match, original prefix remains unchanged",
+                ));
+            }
+            quiescent(&data.join("prefix"))?;
+            if crate::runner_binding::read(&data)? != snapshot.managed_runtime_id {
+                return Err(err(
+                    "runner_mismatch",
+                    "Snapshot payload binding differs from its metadata",
+                ));
+            }
+            quiescent(&prefix)?;
+            work.phase("checking_stopped");
+            runtime.check_stopped(&prefix, environment.managed_runtime_id.as_deref())?;
+            let original = work.tree(parent, None, "checking_original")?;
+            quiescent(&prefix)?;
+            if env(&storage, env_id)? != environment {
+                return Err(err(
+                    "environment_changed",
+                    "Environment settings changed during restore",
+                ));
+            }
+            // Lock inode must survive the exchange. This also protects a
+            // manager that opened the lock just before the atomic swap.
+            fs::hard_link(parent.join(".session.lock"), data.join(".session.lock"))?;
+            let linked = fs::symlink_metadata(data.join(".session.lock"))?;
+            let held = lock.metadata()?;
+            if !linked.is_file() || linked.dev() != held.dev() || linked.ino() != held.ino() {
+                return Err(err("unsafe_prefix", "Session lock changed before restore"));
+            }
+            sync_dir(&data)?;
+            let mut recovery = info(
+                &environment,
+                format!("Before restore {}", snapshot.id),
+                original,
+            )?;
+            recovery.pending_recovery = true;
+            write_json(&stage.path().join("snapshot.json"), &recovery)?;
+            File::create(stage.path().join(".pending"))?.sync_all()?;
+            sync_dir(stage.path())?;
+            let mut state = work.state.lock().unwrap();
+            work.check()?;
+            state.phase = "publishing_recovery".into();
+            // Publish the recovery record before the exchange. If interrupted
+            // before the swap, its digest will not match the staged copy; if
+            // interrupted afterwards, it contains the intact original prefix.
+            let recovery_path = records.join(&recovery.id);
+            rename_flags(stage.path(), &recovery_path, libc::RENAME_NOREPLACE)?;
+            state.snapshot = Some(recovery.clone());
+            sync_dir(&records)?;
+            let backup = recovery_path.join("data");
+            // Keep the pending directory on every error after publication.
+            // TempDir still references the vanished staging name, never backup.
+            rename_flags(parent, &backup, libc::RENAME_EXCHANGE)?;
+            if let Err(e) = (|| -> Result<()> {
+                sync_dir(parent.parent().unwrap())?;
+                sync_dir(&recovery_path)?;
+                fs::remove_file(recovery_path.join(".pending"))?;
+                sync_dir(&recovery_path)?;
+                Ok(())
+            })() {
+                return Err(err(
+                    "restore_recovery_pending",
+                    format!(
+                        "Directory exchange succeeded; recovery {} is retained. Final sync failed: {}",
+                        recovery.id, e.message
+                    ),
+                ));
+            }
+            recovery.pending_recovery = false;
+            state.status = TaskStatus::Succeeded;
+            state.snapshot = Some(recovery.clone());
+            state.phase = "complete".into();
+            Ok(recovery)
+        }
+    }
+}
+pub struct LinuxSnapshots {
+    root: PathBuf,
+    runtime: Arc<dyn RuntimeService>,
+    tasks: Mutex<Vec<Arc<Work>>>,
+}
+impl LinuxSnapshots {
+    pub fn new(root: PathBuf, runtime: Arc<dyn RuntimeService>) -> Self {
+        Self {
+            root,
+            runtime,
+            tasks: Mutex::new(vec![]),
+        }
+    }
+    fn start(&self, environment_id: &str, request: Request) -> Result<SnapshotTask> {
+        env(&JsonStorage::new(self.root.clone()), environment_id)?;
+        let mut tasks = self.tasks.lock().unwrap();
+        if tasks
+            .iter()
+            .any(|t| !t.state.lock().unwrap().status.terminal())
+        {
+            return Err(err(
+                "snapshot_busy",
+                "A snapshot operation is already running",
+            ));
+        }
+        if tasks.len() >= MAX_TASKS {
+            tasks.remove(0);
+        }
+        let operation = match request {
+            Request::Create(_) => SnapshotOperation::Create,
+            Request::Restore(_) => SnapshotOperation::Restore,
+        };
+        let state = SnapshotTask {
+            id: id("snapshot-task")?,
+            environment_id: environment_id.into(),
+            operation,
+            status: TaskStatus::Running,
+            phase: "checking_stopped".into(),
+            bytes_processed: 0,
+            error: None,
+            snapshot: None,
+        };
+        let task = Arc::new(Work {
+            state: Mutex::new(state.clone()),
+            cancelled: AtomicBool::new(false),
+        });
+        let worker = task.clone();
+        let root = self.root.clone();
+        let runtime = self.runtime.clone();
+        let environment_id = environment_id.to_owned();
+        thread::Builder::new()
+            .name("cellar-snapshot".into())
+            .spawn(move || {
+                worker.complete(perform(
+                    &root,
+                    runtime.as_ref(),
+                    &environment_id,
+                    request,
+                    &worker,
+                ));
+            })?;
+        tasks.push(task);
+        Ok(state)
+    }
+}
+impl SnapshotService for LinuxSnapshots {
+    fn available(&self) -> bool {
+        true
+    }
+    fn list(&self, environment_id: &str) -> Result<Vec<PrefixSnapshot>> {
+        list_records(&self.root, environment_id)
+    }
+    fn create(&self, environment_id: &str, name: &str) -> Result<SnapshotTask> {
+        self.start(
+            environment_id,
+            Request::Create(validate_name(name)?.to_owned()),
+        )
+    }
+    fn restore(&self, environment_id: &str, snapshot_id: &str) -> Result<SnapshotTask> {
+        if !valid_id(snapshot_id, "snapshot-") {
+            return Err(err("invalid_snapshot", "Invalid snapshot ID"));
+        }
+        self.start(environment_id, Request::Restore(snapshot_id.to_owned()))
+    }
+    fn tasks(&self) -> Result<Vec<SnapshotTask>> {
+        Ok(self
+            .tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|t| t.state.lock().unwrap().clone())
+            .collect())
+    }
+    fn cancel(&self, task_id: &str) -> Result<SnapshotTask> {
+        let tasks = self.tasks.lock().unwrap();
+        let task = tasks
+            .iter()
+            .find(|t| t.state.lock().unwrap().id == task_id)
+            .ok_or_else(|| err("task_not_found", "Unknown snapshot task"))?;
+        let state = task.state.lock().unwrap();
+        if !state.status.terminal() {
+            task.cancelled.store(true, Ordering::Release);
+        }
+        Ok(state.clone())
+    }
+    fn has_active(&self) -> bool {
+        self.tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| !t.state.lock().unwrap().status.terminal())
+    }
+}

@@ -265,3 +265,57 @@ Run on a Linux desktop or an isolated Linux guest with a working Wine host
 library/display environment. This is real 32/64-bit console application and
 prefix lifecycle testing, not a managed-runner graphical-game, physical GPU,
 Android or macOS compatibility test.
+
+## M4 stopped-prefix snapshot and restore
+
+Local regression validation: 28 Rust tests and 10 Flutter tests passed,
+including actual stdio IPC, confirmed UI restoration, preservation of
+regular-file contents/mode/internal hardlinks/user attributes and external
+symbolic-link targets, DXVK state capture, retained recovery directories,
+verified pending recovery across restart, rejecting corrupt snapshots and
+incompatible runner/graphics settings, cancellation, special files,
+interrupted sessions and active managed or foreign wineservers. Rust Clippy,
+Dart analysis and the native Linux release build passed. The bundled core
+was byte-identical to the independently built production core, SHA-256:
+`54efbab841b9130664457c8b777d9071fd532d2be541b046a3673ba7b7f90d02`.
+
+Real validation used an isolated Debian 13 x86-64 QEMU guest with Xvfb and
+previously initialized managed Wine 10.0 and 11.0 WoW64 prefixes. The initial
+feature build captured the Wine 10.0 prefix (561,371,612 unique regular-file
+bytes, 1,863 objects), modified test data, restored the snapshot, compared
+the original registry bytes and confirmed the newer data remained in the
+recovery snapshot. Actual Wine cmd.exe read the restored file, printed
+`BEFORE_SNAPSHOT` and exited 0: `REAL_MANAGED_WINE_SNAPSHOT_RESTORE_PASS`,
+guest exit 0.
+
+The final core added owned-group metadata, supported extended attribute/ACL
+capture, data syncing before exchange and staged binding verification.
+Wine 11.0 successfully captured 563,522,966 bytes and 1,976 objects,
+including a test user extended attribute. Insufficient space in the guest
+caused restore to report `No space left on device (os error 28)` during
+copying, before publication or directory exchange. After reboot and
+expanding the isolated disk, `--resume` verified the original registry,
+newer file data, newly created file and newer attribute remained intact:
+`FAILED_RESTORE_ORIGINAL_DATA_INTACT`. The resumed restore completed copy
+and snapshot verification and reached the original-data check. The cloud
+test computer was subsequently reset before the final result could be
+retrieved; the full final Wine 11.0 restore/launch result is not claimed.
+The final core's successful restoration, xattr preservation and retained
+recovery are independently covered by the passing local IPC regression.
+No hosted workflows were triggered.
+
+To repeat in an isolated Linux guest with both managed runners installed and
+a previously initialized prefix from `linux_managed_runner_smoke`:
+
+```sh
+cd core
+cargo build --release --locked --examples --bin wine-cellar-core
+target/release/examples/linux_snapshot_smoke "$PWD/target/release/wine-cellar-core" /absolute/test-data-dir "Managed runner smoke 0"
+```
+
+Only in an isolated smoke fixture where snapshot creation succeeded but an
+attempted restore failed before the exchange, supply `--resume` to verify the
+modified test data are intact and retry restore. Allow free space for two
+additional full copies (snapshot and staged restoration). This validates
+local prefix data and lifecycle, not portable exports or automatic Wine
+version migration.

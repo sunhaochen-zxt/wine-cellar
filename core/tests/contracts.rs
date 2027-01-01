@@ -72,6 +72,7 @@ fn protocol_accepts_independent_provider_implementations() {
         runtime: Box::new(MockRuntime),
         components: Box::new(wine_cellar_core::components::NoComponents),
         storage: Box::new(MockStorage::default()),
+        snapshots: Box::new(wine_cellar_core::snapshots::NoSnapshots),
         display: Box::new(MockHost),
         input: Box::new(MockHost),
         audio: Box::new(MockHost),

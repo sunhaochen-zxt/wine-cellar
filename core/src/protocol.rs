@@ -20,6 +20,21 @@ pub enum Action {
         template: Template,
     },
     ListRuntimes,
+    ListSnapshots {
+        environment_id: String,
+    },
+    CreateSnapshot {
+        environment_id: String,
+        name: String,
+    },
+    RestoreSnapshot {
+        environment_id: String,
+        snapshot_id: String,
+    },
+    ListSnapshotTasks,
+    CancelSnapshot {
+        task_id: String,
+    },
     ListComponents,
     SelectDxvk {
         environment_id: String,
@@ -135,7 +150,9 @@ impl Core {
     }
 
     pub fn active_sessions(&self) -> bool {
-        self.services.process.has_active() || self.services.components.has_active()
+        self.services.process.has_active()
+            || self.services.components.has_active()
+            || self.services.snapshots.has_active()
     }
     fn launch(&self, request: LaunchRequest) -> Result<Value> {
         let prefix = self.services.storage.prefix(&request.environment_id)?;
@@ -197,6 +214,11 @@ impl Core {
                         "Discover host Wine and verified installed runner versions (not yet launched)",
                     ),
                     self.services.storage.prefix_capability(),
+                    Capability::new(
+                        Feature::Snapshots,
+                        self.services.snapshots.available(),
+                        "Stopped-prefix verified snapshots and retained recovery copies",
+                    ),
                 ];
                 capabilities.extend(self.services.display.capabilities());
                 capabilities.extend([
@@ -220,6 +242,23 @@ impl Core {
                 })
             }
             Action::ListRuntimes => json!(self.services.runtime.discover()?),
+            Action::ListSnapshots { environment_id } => {
+                json!(self.services.snapshots.list(&environment_id)?)
+            }
+            Action::CreateSnapshot {
+                environment_id,
+                name,
+            } => json!(self.services.snapshots.create(&environment_id, &name)?),
+            Action::RestoreSnapshot {
+                environment_id,
+                snapshot_id,
+            } => json!(
+                self.services
+                    .snapshots
+                    .restore(&environment_id, &snapshot_id)?
+            ),
+            Action::ListSnapshotTasks => json!(self.services.snapshots.tasks()?),
+            Action::CancelSnapshot { task_id } => json!(self.services.snapshots.cancel(&task_id)?),
             Action::ListComponents => json!(self.services.components.catalog()?),
             Action::SelectDxvk {
                 environment_id,

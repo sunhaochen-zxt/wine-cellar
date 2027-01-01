@@ -137,30 +137,7 @@ impl ProcessService for LinuxProcesses {
                 ));
             }
         }
-        let lock_path = plan
-            .prefix
-            .parent()
-            .ok_or_else(|| CellarError::new("invalid_prefix", "Prefix has no parent"))?
-            .join(".session.lock");
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(lock_path)?;
-        if !lock.metadata()?.is_file() {
-            return Err(CellarError::new(
-                "unsafe_prefix",
-                "Session lock is not a regular file",
-            ));
-        }
-        lock.try_lock().map_err(|_| {
-            CellarError::new(
-                "environment_busy",
-                "This environment already has an active session",
-            )
-        })?;
+        let lock = crate::prefix_lock::acquire(&plan.prefix)?;
         crate::runner_binding::bind(&plan.prefix, &request.runtime_id)?;
         let id = format!(
             "session-{}-{}",
@@ -221,8 +198,8 @@ impl ProcessService for LinuxProcesses {
                 // The session lock remains held until tracked commands have
                 // finished and any concurrent diagnostic operation is done.
                 let _operation = handle.operation.lock().unwrap();
-                handle.terminal(result);
                 drop(lock);
+                handle.terminal(result);
             })?;
         entries.push(Entry { shared, worker });
         Ok(session)
@@ -762,7 +739,7 @@ fn run_probe(spec: &CommandSpec) -> Result<Vec<u8>> {
     Ok(out.0.clone())
 }
 
-fn preflight(wait: &CommandSpec) -> Result<()> {
+pub(crate) fn preflight(wait: &CommandSpec) -> Result<()> {
     let mut child = build_command(wait)
         .stdout(Stdio::null())
         .stderr(Stdio::null())

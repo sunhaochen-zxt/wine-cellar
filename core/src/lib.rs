@@ -21,3 +21,12 @@ pub mod runner_binding;
 #[cfg(unix)]
 pub mod runner_integrity;
 pub mod storage;
+
+#[cfg(target_os = "linux")]
+pub mod prefix_lock;
+#[cfg(target_os = "linux")]
+pub mod snapshot_linux;
+pub mod snapshots;
+
+#[cfg(target_os = "linux")]
+pub mod snapshot_tree;

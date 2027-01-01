@@ -4,7 +4,7 @@ An open-source, cross-platform Wine environment manager for Android and Linux, b
 
 > Wine Cellar 是一个面向 Android 和 Linux 的跨平台 Wine 环境管理器。核心理念是像 Bottles 一样管理相互独立的 Windows 应用环境，而不是只做游戏启动器。
 
-**Status: M1 Linux development preview.** Linux supports private Wine prefixes, saved application shortcuts, launching EXEs, prefix-scoped sessions, local reconnect, bounded logs, Linux host command metrics and optional Windows process enumeration and identity-checked termination. The component catalog supports verified version staging via HTTPS or local archives, and per-environment DXVK selection with transactional version switch and restoration. Linux x86-64 glibc WoW64 Wine runners can also be installed and pinned to fresh prefixes; other component activation and Android support remain in progress. Wine compatibility depends on the installed runtime and display; see [validation](docs/DEVELOPMENT.md). No releases are available.
+**Status: Linux development preview.** Linux supports private Wine prefixes, saved application shortcuts, launching EXEs, prefix-scoped sessions, local reconnect, bounded logs, Linux host command metrics and optional Windows process enumeration and identity-checked termination. The component catalog supports verified version staging via HTTPS or local archives, and per-environment DXVK selection with transactional version switch and restoration. Linux x86-64 glibc WoW64 Wine runners can also be installed and pinned to fresh prefixes. Stopped-prefix snapshots and verified in-place restore retain the pre-restore state as a recovery copy; other component activation and Android support remain in progress. Wine compatibility depends on the installed runtime and display; see [validation](docs/DEVELOPMENT.md). No releases are available.
 
 ## Goals
 
@@ -40,8 +40,9 @@ Existing open-source projects (Wine, Box64, DXVK, VKD3D-Proton and others) may b
 - [x] Versioned component catalog, HTTPS/offline downloads, SHA-256 verification, bounded safe extraction and cancellable installation tasks
 - [x] Per-environment DXVK version lock, transactional DLL activation/switch/restore and crash-journal recovery
 - [x] Linux x86-64 managed Wine runner installation, compatibility preflight and fresh-prefix version binding
-- [ ] Safe prefix migration/snapshot and other component-specific activation providers
-- [ ] Dependency management, export/import and snapshots
+- [x] Stopped-prefix snapshots, verified atomic restore and retained recovery copies
+- [ ] Explicit Wine version migration and other component-specific activation providers
+- [ ] Dependency management, portable export/import and snapshot deduplication
 - [ ] Automated tests and device compatibility documentation
 
 ## Develop on Linux (x86-64)
@@ -92,3 +93,24 @@ See [the protocol](docs/PROTOCOL.md) for limits and [validation](docs/DEVELOPMEN
 
 DXVK is independently licensed under [Zlib](https://github.com/doitsujin/dxvk/blob/v3.1/LICENSE).
 Wine itself is licensed under the LGPL-2.1-or-later; its [Kron4ek builds](https://github.com/Kron4ek/Wine-Builds) also retain the licenses of included dependencies. The catalog contains upstream release metadata, not a redistributed runtime.
+
+
+### Prefix snapshots (Linux)
+
+Use **Snapshots** on a stopped, initialized environment. Give a snapshot a
+name; the background task copies and verifies its prefix, managed Wine binding,
+and graphics activation/backup state. It records the desired DXVK selection.
+Restoring requires the same binding and desired DXVK version, verifies the
+snapshot, and atomically exchanges the complete environment data directories.
+The old directory remains as a separate recovery snapshot. Both versions keep
+their file contents, ordinary modes, modification times, owned group metadata,
+internal hardlinks, supported user attributes and ACLs. External drive links
+are copied as links, never as the contents of the external target.
+
+No running or interrupted Wine session, external mount, special file, unsupported
+privileged attribute, or unknown environment-level object is silently backed up.
+Snapshots use full copies, so allow additional local disk space; there is no
+automatic deletion or compression yet. On system Wine, the OS package version
+is not pinned. Wine upgrades/downgrades of existing managed prefixes remain
+explicit future work; snapshots do not automatically migrate Wine, application
+shortcuts, or external drives. See [snapshot protocol and limitations](docs/PROTOCOL.md).

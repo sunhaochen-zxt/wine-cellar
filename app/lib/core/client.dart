@@ -36,5 +36,10 @@ abstract interface class CellarClient {
   });
   Future<List<ComponentTask>> listInstallTasks();
   Future<ComponentTask> cancelInstall(String taskId);
+  Future<List<PrefixSnapshot>> listSnapshots(String environmentId);
+  Future<SnapshotTask> createSnapshot(String environmentId, String name);
+  Future<SnapshotTask> restoreSnapshot(String environmentId, String snapshotId);
+  Future<List<SnapshotTask>> listSnapshotTasks();
+  Future<SnapshotTask> cancelSnapshot(String taskId);
   Future<void> close();
 }

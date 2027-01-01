@@ -251,6 +251,43 @@ class StdioCellarClient implements CellarClient {
   );
 
   @override
+  Future<List<PrefixSnapshot>> listSnapshots(String environmentId) async =>
+      (await _call('list_snapshots', {'environment_id': environmentId}) as List)
+          .map((e) => PrefixSnapshot.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false);
+  @override
+  Future<SnapshotTask> createSnapshot(
+    String environmentId,
+    String name,
+  ) async => SnapshotTask.fromJson(
+    await _call('create_snapshot', {
+      'environment_id': environmentId,
+      'name': name,
+    }) as Map<String, dynamic>,
+  );
+  @override
+  Future<SnapshotTask> restoreSnapshot(
+    String environmentId,
+    String snapshotId,
+  ) async => SnapshotTask.fromJson(
+    await _call('restore_snapshot', {
+      'environment_id': environmentId,
+      'snapshot_id': snapshotId,
+    }) as Map<String, dynamic>,
+  );
+  @override
+  Future<List<SnapshotTask>> listSnapshotTasks() async =>
+      (await _call('list_snapshot_tasks') as List)
+          .map((e) => SnapshotTask.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false);
+  @override
+  Future<SnapshotTask> cancelSnapshot(String taskId) async =>
+      SnapshotTask.fromJson(
+        await _call('cancel_snapshot', {'task_id': taskId})
+            as Map<String, dynamic>,
+      );
+
+  @override
   Future<List<ComponentEntry>> listComponents() async =>
       (await _call('list_components') as List)
           .map((e) => ComponentEntry.fromJson(e as Map<String, dynamic>))

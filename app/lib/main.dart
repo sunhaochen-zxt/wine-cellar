@@ -267,6 +267,15 @@ class _CellarHomeState extends State<CellarHome> {
     }
   }
 
+  Future<void> _snapshots(CellarEnvironment environment) async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) =>
+          _SnapshotDialog(client: widget.client, environment: environment),
+    );
+    if (mounted) await _refresh();
+  }
+
   Future<void> _create() async {
     final result = await showDialog<(String, EnvironmentTemplate)>(
       context: context,
@@ -655,6 +664,23 @@ class _CellarHomeState extends State<CellarHome> {
           trailing: Wrap(
             spacing: 8,
             children: [
+              if (_host?.capabilities.any(
+                    (c) => c.feature == 'snapshots' && c.available,
+                  ) ==
+                  true)
+                IconButton(
+                  tooltip: 'Snapshots',
+                  onPressed:
+                      _loading ||
+                          _sessions.any(
+                            (s) =>
+                                s.environmentId == environment.id &&
+                                !s.state.terminal,
+                          )
+                      ? null
+                      : () => _snapshots(environment),
+                  icon: const Icon(Icons.history),
+                ),
               IconButton(
                 tooltip: 'Graphics',
                 onPressed: _loading ? null : () => _selectGraphics(environment),
@@ -1351,4 +1377,220 @@ class _PathDialogState extends State<_PathDialog> {
 class _GraphicsChoice {
   const _GraphicsChoice(this.key);
   final ComponentKey? key;
+}
+
+class _SnapshotDialog extends StatefulWidget {
+  const _SnapshotDialog({required this.client, required this.environment});
+  final CellarClient client;
+  final CellarEnvironment environment;
+  @override
+  State<_SnapshotDialog> createState() => _SnapshotDialogState();
+}
+
+class _SnapshotDialogState extends State<_SnapshotDialog> {
+  final _name = TextEditingController();
+  Timer? _timer;
+  List<PrefixSnapshot> _snapshots = [];
+  List<SnapshotTask> _tasks = [];
+  bool _requesting = false, _refreshing = false, _initial = true;
+  String? _error;
+  bool get _busy => _requesting || _tasks.any((task) => !task.status.terminal);
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refresh());
+    _timer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => unawaited(_refresh()),
+    );
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    if (_refreshing) return;
+    _refreshing = true;
+    try {
+      final tasks = await widget.client.listSnapshotTasks();
+      final snapshots = await widget.client.listSnapshots(
+        widget.environment.id,
+      );
+      if (mounted) {
+        setState(() {
+          _tasks = tasks;
+          _snapshots = snapshots;
+          _initial = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _initial = false;
+          _error = e.toString();
+        });
+      }
+    } finally {
+      _refreshing = false;
+    }
+  }
+
+  Future<void> _submit(Future<SnapshotTask> Function() operation) async {
+    if (_busy) return;
+    setState(() {
+      _requesting = true;
+      _error = null;
+    });
+    try {
+      final task = await operation();
+      if (mounted) {
+        setState(() {
+          _tasks = [..._tasks, task];
+          if (task.operation == SnapshotOperation.create) {
+            _name.clear();
+          }
+        });
+      }
+      await _refresh();
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _requesting = false);
+    }
+  }
+
+  Future<void> _restore(PrefixSnapshot snapshot) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Restore ${snapshot.name}?'),
+        content: const Text(
+          'The stopped prefix is replaced only after verification. Its current contents are retained as a separate recovery snapshot. External drive targets are not restored.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Restore and keep recovery'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await _submit(
+        () => widget.client.restoreSnapshot(widget.environment.id, snapshot.id),
+      );
+    }
+  }
+
+  String _size(int bytes) =>
+      '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
+
+  @override
+  Widget build(BuildContext context) {
+    final tasks = _tasks
+        .where((task) => task.environmentId == widget.environment.id)
+        .toList();
+    return AlertDialog(
+      title: Text('Snapshots · ${widget.environment.name}'),
+      content: SizedBox(
+        width: 520,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Stop Wine and external programs using this prefix first. Snapshots keep prefix data, Wine binding and graphics state; external symlink targets are not copied. Restoring keeps the current data as a recovery copy.',
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: _name,
+                enabled: !_busy,
+                maxLength: 80,
+                decoration: const InputDecoration(labelText: 'Snapshot name'),
+              ),
+              FilledButton.icon(
+                onPressed: _busy || _initial
+                    ? null
+                    : () {
+                        final name = _name.text.trim();
+                        if (name.isEmpty) {
+                          setState(() => _error = 'Enter a snapshot name');
+                          return;
+                        }
+                        unawaited(
+                          _submit(
+                            () => widget.client.createSnapshot(
+                              widget.environment.id,
+                              name,
+                            ),
+                          ),
+                        );
+                      },
+                icon: const Icon(Icons.save_outlined),
+                label: const Text('Create snapshot'),
+              ),
+              if (_initial || _busy) const LinearProgressIndicator(),
+              if (_error != null)
+                Text(
+                  _error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              if (tasks.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '${tasks.last.operation.name} · ${tasks.last.status.name} · ${tasks.last.phase} · ${_size(tasks.last.bytesProcessed)}',
+                ),
+                if (tasks.last.error != null) Text(tasks.last.error!),
+                if (!tasks.last.status.terminal)
+                  TextButton(
+                    onPressed: () async {
+                      try {
+                        await widget.client.cancelSnapshot(tasks.last.id);
+                        await _refresh();
+                      } catch (e) {
+                        if (mounted) setState(() => _error = e.toString());
+                      }
+                    },
+                    child: const Text('Cancel operation'),
+                  ),
+              ],
+              const Divider(),
+              if (_snapshots.isEmpty && !_initial)
+                const Text('No snapshots yet.'),
+              for (final snapshot in _snapshots)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(snapshot.name),
+                  subtitle: Text(
+                    '${_size(snapshot.logicalBytes)} · ${DateTime.fromMillisecondsSinceEpoch(snapshot.createdUnixMs).toLocal()}\n'
+                    '${snapshot.dxvk == null ? 'Wine builtin' : 'DXVK ${snapshot.dxvk!.key.version}'}'
+                    '${snapshot.pendingRecovery ? ' · interrupted recovery, verify before use' : ''}',
+                  ),
+                  trailing: TextButton(
+                    onPressed: _busy ? null : () => _restore(snapshot),
+                    child: const Text('Restore'),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Close'),
+        ),
+      ],
+    );
+  }
 }

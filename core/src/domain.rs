@@ -9,6 +9,7 @@ pub const SCHEMA_VERSION: u32 = 3;
 pub enum Feature {
     RuntimeDiscovery,
     PrefixStorage,
+    Snapshots,
     Wayland,
     X11,
     Input,

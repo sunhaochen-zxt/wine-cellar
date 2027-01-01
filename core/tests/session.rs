@@ -138,7 +138,7 @@ esac
     executable(
         &bin.join("wineserver"),
         r#"#!/bin/sh
-case "$1" in -w) if [ -e "$WINEPREFIX/foreign" ]; then sleep 10; fi; exit 0;; -k) : > "$WINEPREFIX/stop";; *) exit 12;; esac
+case "$1" in -w) if [ -e "$WINEPREFIX/foreign" ]; then sleep 10; fi; if [ -e "$WINEPREFIX/snapshot_slow" ]; then sleep 0.3; fi; exit 0;; -k) : > "$WINEPREFIX/stop";; *) exit 12;; esac
 "#,
     );
     bin
@@ -389,5 +389,343 @@ fn preexisting_unmanaged_prefix_is_not_stopped_or_adopted() {
     assert!(
         !prefix.join("stop").exists(),
         "Pre-existing session must not be stopped"
+    );
+}
+
+fn wait_snapshot(c: &mut Client, id: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let tasks = c.ok("list_snapshot_tasks", Value::Null);
+        let t = tasks
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id)
+            .unwrap();
+        if ["succeeded", "failed", "cancelled"]
+            .iter()
+            .any(|s| t["status"] == *s)
+        {
+            return t.clone();
+        }
+        assert!(Instant::now() < deadline, "snapshot task timed out: {t}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+fn init_snapshot_fixture(
+    c: &mut Client,
+    root: &Path,
+    exe: &Path,
+    name: &str,
+) -> (String, std::path::PathBuf) {
+    let env = c.env(name);
+    let sid = result_id(&c.start(&env, exe, &[]));
+    assert_eq!(c.wait(&sid, &["exited", "failed"])["state"], "exited");
+    std::thread::sleep(Duration::from_millis(20));
+    let prefix = root.join("environments").join(&env).join("prefix");
+    (env, prefix)
+}
+#[test]
+fn snapshot_restore_preserves_links_modes_and_original_as_recovery() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let root = dir.path().join("data");
+    let exe = dir.path().join("App.exe");
+    fs::write(&exe, b"MZ fixture").unwrap();
+    let mut c = Client::new(&root, &bin);
+    let (env, prefix) = init_snapshot_fixture(&mut c, &root, &exe, "Snapshot");
+    fs::create_dir(prefix.join("drive_c")).unwrap();
+    for arch in ["system32", "syswow64"] {
+        fs::create_dir_all(prefix.join("drive_c/windows").join(arch)).unwrap();
+    }
+    let graphics = prefix.parent().unwrap().join(".dxvk");
+    fs::create_dir(&graphics).unwrap();
+    fs::write(
+        graphics.join("state.json"),
+        r#"{"serial":"before","active":null}"#,
+    )
+    .unwrap();
+    let file = prefix.join("drive_c/save.txt");
+    fs::write(&file, b"before").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    let attr_supported = match xattr::set(&file, "user.DOSATTRIB", b"before-attribute") {
+        Ok(()) => true,
+        Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) => false,
+        Err(e) => panic!("set fixture xattr: {e}"),
+    };
+    fs::hard_link(&file, prefix.join("drive_c/hard.txt")).unwrap();
+    let external = dir.path().join("outside.txt");
+    fs::write(&external, b"outside original").unwrap();
+    symlink(&external, prefix.join("drive_c/outside")).unwrap();
+    symlink("save.txt", prefix.join("drive_c/local-link")).unwrap();
+    let snapshot_task = c.ok(
+        "create_snapshot",
+        json!({"environment_id":env,"name":"Before change"}),
+    );
+    let created = wait_snapshot(&mut c, snapshot_task["id"].as_str().unwrap());
+    assert_eq!(created["status"], "succeeded", "{created}");
+    let snap = created["snapshot"]["id"].as_str().unwrap().to_owned();
+    let snapshot_path = root
+        .join("snapshots")
+        .join(&env)
+        .join(&snap)
+        .join("data/prefix");
+    assert_eq!(
+        fs::read_link(snapshot_path.join("drive_c/outside")).unwrap(),
+        external
+    );
+    assert_eq!(
+        fs::read(snapshot_path.join("drive_c/save.txt")).unwrap(),
+        b"before"
+    );
+    fs::write(&file, b"after").unwrap();
+    fs::write(
+        graphics.join("state.json"),
+        r#"{"serial":"after","active":null}"#,
+    )
+    .unwrap();
+    if attr_supported {
+        xattr::set(&file, "user.DOSATTRIB", b"after-attribute").unwrap();
+    }
+    fs::write(&external, b"outside changed").unwrap();
+    let old_inode = fs::metadata(prefix.parent().unwrap().join(".session.lock"))
+        .unwrap()
+        .ino();
+    let restore = c.ok(
+        "restore_snapshot",
+        json!({"environment_id":env,"snapshot_id":snap}),
+    );
+    let recovered = wait_snapshot(&mut c, restore["id"].as_str().unwrap());
+    assert_eq!(recovered["status"], "succeeded", "{recovered}");
+    assert_eq!(fs::read(&file).unwrap(), b"before");
+    assert_eq!(
+        fs::read_to_string(graphics.join("state.json")).unwrap(),
+        r#"{"serial":"before","active":null}"#
+    );
+    if attr_supported {
+        assert_eq!(
+            xattr::get(&file, "user.DOSATTRIB").unwrap().unwrap(),
+            b"before-attribute"
+        );
+    }
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    assert_eq!(
+        fs::metadata(&file).unwrap().ino(),
+        fs::metadata(prefix.join("drive_c/hard.txt")).unwrap().ino()
+    );
+    assert_eq!(
+        fs::read_link(prefix.join("drive_c/local-link")).unwrap(),
+        Path::new("save.txt")
+    );
+    assert_eq!(fs::read(&external).unwrap(), b"outside changed");
+    let recovery_id = recovered["snapshot"]["id"].as_str().unwrap();
+    let recovery_path = root
+        .join("snapshots")
+        .join(&env)
+        .join(recovery_id)
+        .join("data");
+    assert_eq!(
+        fs::read_to_string(recovery_path.join(".dxvk/state.json")).unwrap(),
+        r#"{"serial":"after","active":null}"#
+    );
+    assert_eq!(
+        fs::read(recovery_path.join("prefix/drive_c/save.txt")).unwrap(),
+        b"after"
+    );
+    assert_eq!(
+        old_inode,
+        fs::metadata(prefix.parent().unwrap().join(".session.lock"))
+            .unwrap()
+            .ino()
+    );
+    assert_eq!(
+        old_inode,
+        fs::metadata(recovery_path.join(".session.lock"))
+            .unwrap()
+            .ino()
+    );
+    // Simulated crash after the directory exchange but before clearing the
+    // pending marker: the recovery record remains readable and verifiable.
+    fs::write(recovery_path.parent().unwrap().join(".pending"), b"").unwrap();
+    let mut reopened = Client::new(&root, &bin);
+    let list = reopened.ok("list_snapshots", json!({"environment_id":env}));
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == recovery_id && s["pending_recovery"] == true)
+    );
+    let task = reopened.ok(
+        "restore_snapshot",
+        json!({"environment_id":env,"snapshot_id":recovery_id}),
+    );
+    assert_eq!(
+        wait_snapshot(&mut reopened, task["id"].as_str().unwrap())["status"],
+        "succeeded"
+    );
+    assert_eq!(fs::read(&file).unwrap(), b"after");
+    // Sessions still use the original lock inode and the restored prefix.
+    let sid = result_id(&reopened.start(&env, &exe, &[]));
+    assert_eq!(reopened.wait(&sid, &["exited", "failed"])["exit_code"], 0);
+}
+#[test]
+fn snapshots_refuse_active_corrupt_and_external_prefixes() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let root = dir.path().join("data");
+    let exe = dir.path().join("App.exe");
+    fs::write(&exe, b"MZ fixture").unwrap();
+    let mut c = Client::new(&root, &bin);
+    let (env, prefix) = init_snapshot_fixture(&mut c, &root, &exe, "Safety");
+    fs::write(prefix.join("save"), b"original").unwrap();
+    let sid = result_id(&c.start(&env, &exe, &["hold"]));
+    c.wait(&sid, &["running"]);
+    let task = c.ok(
+        "create_snapshot",
+        json!({"environment_id":env,"name":"Busy"}),
+    );
+    assert_eq!(
+        wait_snapshot(&mut c, task["id"].as_str().unwrap())["error"]["code"],
+        "environment_busy"
+    );
+    c.ok("stop_session", json!({"session_id":sid,"mode":"graceful"}));
+    c.wait(&sid, &["exited", "failed"]);
+    std::thread::sleep(Duration::from_millis(20));
+    let task = c.ok(
+        "create_snapshot",
+        json!({"environment_id":env,"name":"Valid"}),
+    );
+    let state = wait_snapshot(&mut c, task["id"].as_str().unwrap());
+    assert_eq!(state["status"], "succeeded", "{state}");
+    let snap = state["snapshot"]["id"].as_str().unwrap();
+    fs::write(prefix.join("save"), b"valuable new data").unwrap();
+    let data = root
+        .join("snapshots")
+        .join(&env)
+        .join(snap)
+        .join("data/prefix");
+    let manifest = data
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("snapshot.json");
+    let original_manifest = fs::read(&manifest).unwrap();
+    let mut record: Value = serde_json::from_slice(&original_manifest).unwrap();
+    record["managed_runtime_id"] = json!(format!("managed-{}", "a".repeat(64)));
+    fs::write(&manifest, serde_json::to_vec(&record).unwrap()).unwrap();
+    let task = c.ok(
+        "restore_snapshot",
+        json!({"environment_id":env,"snapshot_id":snap}),
+    );
+    assert_eq!(
+        wait_snapshot(&mut c, task["id"].as_str().unwrap())["error"]["code"],
+        "runner_mismatch"
+    );
+    record["managed_runtime_id"] = Value::Null;
+    record["dxvk"] = json!({"key":{"id":"dxvk","version":"3.1","os":"linux","arch":"x86_64","abi":"windows-pe"},"artifact_sha256":"a".repeat(64)});
+    fs::write(&manifest, serde_json::to_vec(&record).unwrap()).unwrap();
+    let task = c.ok(
+        "restore_snapshot",
+        json!({"environment_id":env,"snapshot_id":snap}),
+    );
+    assert_eq!(
+        wait_snapshot(&mut c, task["id"].as_str().unwrap())["error"]["code"],
+        "graphics_mismatch"
+    );
+    fs::write(&manifest, original_manifest).unwrap();
+    fs::write(data.join("save"), b"tampered").unwrap();
+    fs::write(
+        data.parent().unwrap().parent().unwrap().join(".pending"),
+        b"",
+    )
+    .unwrap();
+    let task = c.ok(
+        "restore_snapshot",
+        json!({"environment_id":env,"snapshot_id":snap}),
+    );
+    assert_eq!(
+        wait_snapshot(&mut c, task["id"].as_str().unwrap())["error"]["code"],
+        "snapshot_modified"
+    );
+    assert_eq!(fs::read(prefix.join("save")).unwrap(), b"valuable new data");
+    assert_eq!(
+        c.call(
+            "restore_snapshot",
+            json!({"environment_id":env,"snapshot_id":"../escape"})
+        )["error"]["code"],
+        "invalid_snapshot"
+    );
+    // A stale marker blocks a new snapshot without removing user data.
+    fs::write(prefix.parent().unwrap().join(".session-active"), b"").unwrap();
+    let task = c.ok(
+        "create_snapshot",
+        json!({"environment_id":env,"name":"Interrupted"}),
+    );
+    assert_eq!(
+        wait_snapshot(&mut c, task["id"].as_str().unwrap())["error"]["code"],
+        "recovery_required"
+    );
+    fs::remove_file(prefix.parent().unwrap().join(".session-active")).unwrap();
+    // An unmanaged existing wineserver cannot be stopped by a snapshot request.
+    fs::write(prefix.join("foreign"), b"").unwrap();
+    let task = c.ok(
+        "create_snapshot",
+        json!({"environment_id":env,"name":"Foreign"}),
+    );
+    assert_eq!(
+        wait_snapshot(&mut c, task["id"].as_str().unwrap())["error"]["code"],
+        "environment_busy"
+    );
+    assert!(!prefix.join("stop").exists());
+    assert_eq!(
+        c.ok("list_snapshots", json!({"environment_id":env}))
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn snapshot_cancel_and_special_file_fail_without_publishing() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let root = dir.path().join("data");
+    let exe = dir.path().join("App.exe");
+    fs::write(&exe, b"MZ fixture").unwrap();
+    let mut c = Client::new(&root, &bin);
+    let (env, prefix) = init_snapshot_fixture(&mut c, &root, &exe, "Cancel");
+    fs::write(prefix.join("snapshot_slow"), b"").unwrap();
+    let task = c.ok(
+        "create_snapshot",
+        json!({"environment_id":env,"name":"Cancel"}),
+    );
+    let id = task["id"].as_str().unwrap();
+    c.ok("cancel_snapshot", json!({"task_id":id}));
+    assert_eq!(wait_snapshot(&mut c, id)["status"], "cancelled");
+    assert_eq!(
+        c.ok("list_snapshots", json!({"environment_id":env})),
+        json!([])
+    );
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let path = CString::new(prefix.join("pipe").as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    let task = c.ok(
+        "create_snapshot",
+        json!({"environment_id":env,"name":"Special file"}),
+    );
+    assert_eq!(
+        wait_snapshot(&mut c, task["id"].as_str().unwrap())["error"]["code"],
+        "unsafe_snapshot"
+    );
+    assert_eq!(
+        c.ok("list_snapshots", json!({"environment_id":env})),
+        json!([])
     );
 }

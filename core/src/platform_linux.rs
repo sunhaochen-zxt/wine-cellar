@@ -18,24 +18,16 @@ use std::{
 struct LinuxRuntime {
     root: PathBuf,
 }
-impl RuntimeService for LinuxRuntime {
-    fn discover(&self) -> Result<Vec<Runtime>> {
-        let mut runtimes = system_runtimes();
-        runtimes.extend(
-            crate::component_store::ComponentManager::new(self.root.clone()).managed_runtimes()?,
-        );
-        Ok(runtimes)
-    }
-
-    fn plan(&self, request: &LaunchRequest, prefix: PathBuf) -> Result<SessionPlan> {
-        let managed = request.runtime_id.starts_with("managed-");
+impl LinuxRuntime {
+    fn resolve_pair(&self, runtime_id: &str) -> Result<(PathBuf, PathBuf)> {
+        let managed = runtime_id.starts_with("managed-");
         let runtime = if managed {
             crate::component_store::ComponentManager::new(self.root.clone())
-                .resolve_runner(&request.runtime_id)?
+                .resolve_runner(runtime_id)?
         } else {
             system_runtimes()
                 .into_iter()
-                .find(|r| r.id == request.runtime_id)
+                .find(|r| r.id == runtime_id)
                 .ok_or_else(|| {
                     CellarError::new("runtime_not_found", "Selected Wine runtime is not on PATH")
                 })?
@@ -59,6 +51,62 @@ impl RuntimeService for LinuxRuntime {
             probe_version(&wine)?;
             probe_version(&server)?;
         }
+        Ok((wine, server))
+    }
+}
+impl RuntimeService for LinuxRuntime {
+    fn discover(&self) -> Result<Vec<Runtime>> {
+        let mut runtimes = system_runtimes();
+        runtimes.extend(
+            crate::component_store::ComponentManager::new(self.root.clone()).managed_runtimes()?,
+        );
+        Ok(runtimes)
+    }
+
+    fn check_stopped(&self, prefix: &Path, managed_id: Option<&str>) -> Result<()> {
+        let chosen = match managed_id {
+            Some(id) => id.to_owned(),
+            None => system_runtimes()
+                .first()
+                .map(|r| r.id.clone())
+                .ok_or_else(|| {
+                    CellarError::new(
+                        "runtime_not_found",
+                        "System Wine is required to check this prefix",
+                    )
+                })?,
+        };
+        let (_, server) = self.resolve_pair(&chosen)?;
+        let spec = CommandSpec {
+            program: server,
+            args: vec!["-w".into()],
+            environment: BTreeMap::from([(
+                "WINEPREFIX".into(),
+                prefix
+                    .to_str()
+                    .ok_or_else(|| CellarError::new("invalid_prefix", "Prefix path must be UTF-8"))?
+                    .into(),
+            )]),
+            unset_environment: [
+                "WINELOADER",
+                "WINESERVER",
+                "WINEDLLPATH",
+                "WINEARCH",
+                "WINELOADERNOEXEC",
+                "LD_PRELOAD",
+                "LD_LIBRARY_PATH",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            working_directory: Some(prefix.to_path_buf()),
+        };
+        crate::process_linux::preflight(&spec)
+    }
+
+    fn plan(&self, request: &LaunchRequest, prefix: PathBuf) -> Result<SessionPlan> {
+        let managed = request.runtime_id.starts_with("managed-");
+        let (wine, server) = self.resolve_pair(&request.runtime_id)?;
         let executable = PathBuf::from(&request.executable);
         if !executable.is_absolute()
             || !executable.is_file()
@@ -395,6 +443,10 @@ pub fn services(root: PathBuf) -> Services {
     Services {
         runtime: Box::new(LinuxRuntime { root: root.clone() }),
         components: Box::new(crate::component_store::ComponentManager::new(root.clone())),
+        snapshots: Box::new(crate::snapshot_linux::LinuxSnapshots::new(
+            root.clone(),
+            std::sync::Arc::new(LinuxRuntime { root: root.clone() }),
+        )),
         storage: Box::new(JsonStorage::new(root)),
         display: Box::new(LinuxDisplay),
         input: Box::new(DeferredInput),

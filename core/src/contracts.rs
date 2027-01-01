@@ -6,6 +6,12 @@ use std::path::PathBuf;
 
 pub trait RuntimeService: Send + Sync {
     fn discover(&self) -> Result<Vec<Runtime>>;
+    fn check_stopped(&self, _prefix: &std::path::Path, _managed_id: Option<&str>) -> Result<()> {
+        Err(CellarError::new(
+            "unsupported",
+            "Cannot verify that Wine has stopped",
+        ))
+    }
     fn plan(&self, _request: &LaunchRequest, _prefix: PathBuf) -> Result<SessionPlan> {
         Err(CellarError::new(
             "unsupported",
@@ -118,6 +124,7 @@ pub struct Services {
     pub runtime: Box<dyn RuntimeService>,
     pub components: Box<dyn ComponentService>,
     pub storage: Box<dyn StorageService>,
+    pub snapshots: Box<dyn crate::snapshots::SnapshotService>,
     pub display: Box<dyn DisplayService>,
     pub input: Box<dyn InputService>,
     pub audio: Box<dyn AudioService>,

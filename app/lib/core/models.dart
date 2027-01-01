@@ -362,3 +362,68 @@ class LockedDxvk {
     json['artifact_sha256'] as String,
   );
 }
+
+class PrefixSnapshot {
+  const PrefixSnapshot({
+    required this.id,
+    required this.environmentId,
+    required this.name,
+    required this.createdUnixMs,
+    required this.logicalBytes,
+    required this.treeSha256,
+    this.managedRuntimeId,
+    this.dxvk,
+    this.pendingRecovery = false,
+  });
+  final String id, environmentId, name, treeSha256;
+  final int createdUnixMs, logicalBytes;
+  final String? managedRuntimeId;
+  final LockedDxvk? dxvk;
+  final bool pendingRecovery;
+  factory PrefixSnapshot.fromJson(Map<String, dynamic> json) => PrefixSnapshot(
+    id: json['id'] as String,
+    environmentId: json['environment_id'] as String,
+    name: json['name'] as String,
+    createdUnixMs: json['created_unix_ms'] as int,
+    logicalBytes: json['logical_bytes'] as int,
+    treeSha256: json['tree_sha256'] as String,
+    managedRuntimeId: json['managed_runtime_id'] as String?,
+    dxvk: json['dxvk'] == null
+        ? null
+        : LockedDxvk.fromJson(json['dxvk'] as Map<String, dynamic>),
+    pendingRecovery: json['pending_recovery'] == true,
+  );
+}
+
+enum SnapshotOperation { create, restore }
+
+class SnapshotTask {
+  const SnapshotTask({
+    required this.id,
+    required this.environmentId,
+    required this.operation,
+    required this.status,
+    required this.phase,
+    required this.bytesProcessed,
+    this.error,
+    this.snapshot,
+  });
+  final String id, environmentId, phase;
+  final SnapshotOperation operation;
+  final InstallStatus status;
+  final int bytesProcessed;
+  final String? error;
+  final PrefixSnapshot? snapshot;
+  factory SnapshotTask.fromJson(Map<String, dynamic> json) => SnapshotTask(
+    id: json['id'] as String,
+    environmentId: json['environment_id'] as String,
+    operation: SnapshotOperation.values.byName(json['operation'] as String),
+    status: InstallStatus.values.byName(json['status'] as String),
+    phase: json['phase'] as String,
+    bytesProcessed: json['bytes_processed'] as int,
+    error: (json['error'] as Map?)?['message'] as String?,
+    snapshot: json['snapshot'] == null
+        ? null
+        : PrefixSnapshot.fromJson(json['snapshot'] as Map<String, dynamic>),
+  );
+}

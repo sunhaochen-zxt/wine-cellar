@@ -228,3 +228,70 @@ automatic registry migration/downgrade, cloning or rollback is implemented.
 System-Wine-only prefixes keep their existing behavior. Only explicitly
 trusted runner archives and Windows programs should be executed; this is not
 a security sandbox.
+
+
+## Stopped-prefix snapshots (Linux)
+
+```json
+{"api_version":1,"id":22,"method":"list_snapshots","params":{"environment_id":"env-..."}}
+{"api_version":1,"id":23,"method":"create_snapshot","params":{"environment_id":"env-...","name":"Before update"}}
+{"api_version":1,"id":24,"method":"restore_snapshot","params":{"environment_id":"env-...","snapshot_id":"snapshot-..."}}
+{"api_version":1,"id":25,"method":"list_snapshot_tasks"}
+{"api_version":1,"id":26,"method":"cancel_snapshot","params":{"task_id":"snapshot-task-..."}}
+```
+
+The host advertises `snapshots` capability. Create and restore are background
+operations with typed phase, processed bytes, error, status, and result
+snapshot. One active snapshot task per manager; task history is bounded in
+memory, while completed snapshot records persist. Active tasks keep the
+daemon running if the UI disconnects. Cancellation is effective until the
+publication step; once publication starts the task reports its real outcome.
+
+An environment must have initialized regular registry files and no unfinished
+session or DXVK transaction marker. Both operations acquire the *same* advisory
+session lock as Wine launch, use the matching runner's `wineserver -w` preflight
+without stopping external processes, and repeat the stopped check before
+publication. Do not modify the prefix from tools outside Cellar during
+snapshot work: the session lock coordinates Cellar operations, not arbitrary
+external writers. A system Wine prefix uses the discovered system wineserver;
+its package version is not immutable as a managed runner is.
+
+The tracked environment data are the prefix, `.runner-binding.json` if present,
+and `.dxvk` including original DLL backups and applied state. The metadata
+records the desired DXVK version and immutable managed runner ID. Application
+shortcuts, current environment name/template, component installation caches,
+and external drive contents are not restored. Prefix-local caches are copied,
+not automatically excluded. A different managed binding or desired DXVK
+selection is rejected before restore (`runner_mismatch` or `graphics_mismatch`).
+User can select the recorded graphics setting separately before restoring.
+No automatic version migration/downgrade has been added.
+
+Snapshot copies walk owned directory descriptors without following symbolic
+links, preserve regular files, ordinary mode bits, modification times,
+owned group and internal hardlinks, and supported extended attributes
+(`user.*` and POSIX ACLs). Their deterministic full-tree SHA-256 covers
+relative names, topology, owned identity, mode/mtime, attributes, and file
+contents; links are hashed by their raw target. Symlink target data is not
+copied. Special permission bits, foreign ownership, unsupported visible
+privileged attributes, sockets/devices/FIFOs, real or bind-mounted descendants,
+and unknown environment-level objects fail closed. Sparse layout, symlink
+timestamps, invisible privileged attributes and environment-parent mode are not
+preserved. Full copies are limited to 64 GiB of unique regular-file bytes,
+1,000,000 objects, depth 96 and 256 snapshot records per environment. No
+compression, automatic deletion or portable archive importer is implemented.
+
+Creation checks the copied tree, verifies the original again, fsyncs the
+staged data and publishes only a complete snapshot. Restore first copies and
+independently verifies the selected snapshot, checks its binding, then hashes
+and syncs the current stopped environment before publication. A recovery
+record is published with a pending marker and the exact existing session-lock
+inode is hardlinked into the staged directory. Linux `RENAME_EXCHANGE` swaps
+the complete old and verified directories atomically on the same filesystem;
+the prior directory becomes the recovery snapshot. Parent directories are
+synced, and the pending marker is cleared on success. The original is not
+deleted. A crash before or after exchange can leave a pending record; the
+data are always verified against its recorded digest before use. Pending
+records of incomplete pre-exchange operations may fail verification but are
+not silently deleted. Unsupported atomic exchange, insufficient space or
+invalid metadata fails without replacing the original. Restoring requires
+space for an additional copy and may retain sizeable recovery data.

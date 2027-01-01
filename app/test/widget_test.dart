@@ -10,6 +10,7 @@ class MockCellar implements CellarClient {
   @override
   Future<HostInfo> hello() async => const HostInfo('mock', 'test', [
     Capability('runtime_discovery', true, 'Mock host capability'),
+    Capability('snapshots', true, 'Snapshot capability'),
   ]);
   @override
   Future<List<CellarEnvironment>> listEnvironments() async => [...environments];
@@ -155,6 +156,68 @@ class MockCellar implements CellarClient {
   @override
   Future<ComponentTask> cancelInstall(String taskId) async =>
       installTasks.single;
+  final snapshots = <PrefixSnapshot>[];
+  final snapshotTasks = <SnapshotTask>[];
+  @override
+  Future<List<PrefixSnapshot>> listSnapshots(String environmentId) async =>
+      snapshots.where((s) => s.environmentId == environmentId).toList();
+  @override
+  Future<SnapshotTask> createSnapshot(String environmentId, String name) async {
+    final record = PrefixSnapshot(
+      id: 'snapshot-${snapshots.length}',
+      environmentId: environmentId,
+      name: name,
+      createdUnixMs: 1,
+      logicalBytes: 1024,
+      treeSha256: '0' * 64,
+    );
+    snapshots.add(record);
+    final task = SnapshotTask(
+      id: 'task-${snapshotTasks.length}',
+      environmentId: environmentId,
+      operation: SnapshotOperation.create,
+      status: InstallStatus.succeeded,
+      phase: 'complete',
+      bytesProcessed: 1024,
+      snapshot: record,
+    );
+    snapshotTasks.add(task);
+    return task;
+  }
+
+  @override
+  Future<SnapshotTask> restoreSnapshot(
+    String environmentId,
+    String snapshotId,
+  ) async {
+    final record = PrefixSnapshot(
+      id: 'snapshot-${snapshots.length}',
+      environmentId: environmentId,
+      name: 'Recovery',
+      createdUnixMs: 2,
+      logicalBytes: 2048,
+      treeSha256: '1' * 64,
+    );
+    snapshots.add(record);
+    final task = SnapshotTask(
+      id: 'task-${snapshotTasks.length}',
+      environmentId: environmentId,
+      operation: SnapshotOperation.restore,
+      status: InstallStatus.succeeded,
+      phase: 'complete',
+      bytesProcessed: 2048,
+      snapshot: record,
+    );
+    snapshotTasks.add(task);
+    return task;
+  }
+
+  @override
+  Future<List<SnapshotTask>> listSnapshotTasks() async => [...snapshotTasks];
+  @override
+  Future<SnapshotTask> cancelSnapshot(String taskId) async =>
+      snapshotTasks.singleWhere((task) => task.id == taskId);
+
   @override
   Future<void> close() async {}
 }
@@ -327,6 +390,34 @@ void main() {
     await tester.tap(find.text('Launch'));
     await tester.pumpAndSettle();
     expect(mock.sessions.single.runtimeId, 'managed-b');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+  testWidgets('creates and confirms restoration of a prefix snapshot', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar();
+    await mock.createEnvironment('Office', EnvironmentTemplate.application);
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Snapshots'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Before upgrade');
+    await tester.tap(find.text('Create snapshot'));
+    await tester.pumpAndSettle();
+    expect(mock.snapshots.single.name, 'Before upgrade');
+    expect(find.text('Before upgrade'), findsOneWidget);
+    await tester.tap(find.text('Restore'));
+    await tester.pumpAndSettle();
+    expect(find.text('Restore and keep recovery'), findsOneWidget);
+    expect(mock.snapshotTasks.length, 1);
+    await tester.tap(find.text('Restore and keep recovery'));
+    await tester.pumpAndSettle();
+    expect(mock.snapshotTasks.last.operation, SnapshotOperation.restore);
+    expect(find.text('Recovery'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }
