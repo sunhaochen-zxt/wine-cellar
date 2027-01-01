@@ -372,3 +372,15 @@ symbol table. The new Wine diagnostic APK signed and aligned successfully,
 includes the new exact translator and glibc ABI guest, and requests
 only INTERNET. No hosted CI was used. Actual translated ABI and Wine
 execution remain pending on the physical device.
+
+
+### Wine Probe 3 physical-device startup results (2027-01-01)
+
+On the reported ARM64 API 37 device, all four ABI guest checks passed:
+C-locale ctype, real errno, thread-local errno, and assert symbol lookup.
+The guest exited 0. Both the Wine 10.0 launcher (including loading the
+actual x86-64 Unix ntdll and libgcc_s) and wineserver returned their
+expected version and exit 0. The previous missing symbols no longer
+appear in these runs. Download, SHA-256 and import also passed again.
+The user-reported log was captured while the private prefix's wineboot
+was starting; prefix completion and PE execution are not yet verified.
