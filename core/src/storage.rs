@@ -75,8 +75,7 @@ impl JsonStorage {
             Err(error) => return Err(error.into()),
         };
         let mut catalog: Catalog = serde_json::from_slice(&content)?;
-        if catalog.schema_version == 1 || catalog.schema_version == 2 || catalog.schema_version == 3
-        {
+        if (1..SCHEMA_VERSION).contains(&catalog.schema_version) {
             catalog.schema_version = SCHEMA_VERSION;
         }
         if catalog.schema_version != SCHEMA_VERSION {
@@ -277,6 +276,47 @@ impl StorageService for JsonStorage {
         self.describe_binding(&mut result)?;
         Ok(result)
     }
+    fn set_launch_settings(
+        &self,
+        environment_id: &str,
+        settings: crate::launch_settings::LaunchSettings,
+        sync: crate::launch_settings::SyncPreference,
+    ) -> Result<Environment> {
+        settings.validate()?;
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        let env = catalog
+            .environments
+            .iter_mut()
+            .find(|e| e.id == environment_id)
+            .ok_or_else(|| CellarError::new("environment_not_found", "Unknown environment"))?;
+        env.launch_settings = settings;
+        env.sync = sync;
+        let mut result = env.clone();
+        self.save(&catalog)?;
+        self.describe_binding(&mut result)?;
+        Ok(result)
+    }
+    fn update_application_settings(
+        &self,
+        application_id: &str,
+        settings: crate::launch_settings::LaunchSettings,
+    ) -> Result<Application> {
+        settings.validate()?;
+        let _guard = self.lock_catalog()?;
+        let mut catalog = self.load()?;
+        let app = catalog
+            .applications
+            .iter_mut()
+            .find(|a| a.id == application_id)
+            .ok_or_else(|| {
+                CellarError::new("application_not_found", "Unknown application shortcut")
+            })?;
+        app.launch.launch_settings = settings;
+        let result = app.clone();
+        self.save(&catalog)?;
+        Ok(result)
+    }
     fn applications(&self) -> Result<Vec<Application>> {
         let _guard = self.lock_catalog()?;
         Ok(self.load()?.applications)
@@ -284,6 +324,7 @@ impl StorageService for JsonStorage {
 
     fn register_application(&self, name: &str, launch: LaunchRequest) -> Result<Application> {
         let name = validate_name(name)?;
+        launch.launch_settings.validate()?;
         let _guard = self.lock_catalog()?;
         let mut catalog = self.load()?;
         if !catalog
@@ -387,6 +428,8 @@ impl StorageService for JsonStorage {
             template,
             dxvk: None,
             vkd3d: None,
+            launch_settings: Default::default(),
+            sync: Default::default(),
             managed_runtime_id: None,
         };
         catalog.environments.push(environment.clone());

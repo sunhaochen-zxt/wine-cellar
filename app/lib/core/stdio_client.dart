@@ -178,6 +178,12 @@ class StdioCellarClient implements CellarClient {
       );
 
   @override
+  Future<CellarSession> launchTool(NativeToolRequest request) async =>
+      CellarSession.fromJson(
+        await _call('launch_tool', request.toJson()) as Map<String, dynamic>,
+      );
+
+  @override
   Future<List<CellarSession>> listSessions() async =>
       (await _call('list_sessions') as List)
           .map((e) => CellarSession.fromJson(e as Map<String, dynamic>))
@@ -196,6 +202,29 @@ class StdioCellarClient implements CellarClient {
         await _call('stop_session', {'session_id': id, 'mode': mode.name})
             as Map<String, dynamic>,
       );
+
+  @override
+  Future<CellarEnvironment> setLaunchSettings(
+    String environmentId,
+    LaunchSettings settings,
+    SyncPreference sync,
+  ) async => CellarEnvironment.fromJson(
+    await _call('set_launch_settings', {
+      'environment_id': environmentId,
+      'settings': settings.toJson(),
+      'sync': sync.wire,
+    }) as Map<String, dynamic>,
+  );
+  @override
+  Future<CellarApplication> updateApplicationSettings(
+    String applicationId,
+    LaunchSettings settings,
+  ) async => CellarApplication.fromJson(
+    await _call('update_application_settings', {
+      'application_id': applicationId,
+      'settings': settings.toJson(),
+    }) as Map<String, dynamic>,
+  );
 
   @override
   Future<List<CellarApplication>> listApplications() async =>

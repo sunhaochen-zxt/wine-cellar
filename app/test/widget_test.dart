@@ -51,6 +51,20 @@ class MockCellar implements CellarClient {
     return session;
   }
 
+  NativeToolRequest? lastTool;
+  @override
+  Future<CellarSession> launchTool(NativeToolRequest request) async {
+    lastTool = request;
+    return startSession(
+      LaunchRequest(
+        environmentId: request.environmentId,
+        runtimeId: request.runtimeId,
+        executable: request.kind.label,
+        display: request.display,
+      ),
+    );
+  }
+
   @override
   Future<SessionLogs> sessionLogs(String id, {int after = 0}) async =>
       const SessionLogs([
@@ -59,6 +73,53 @@ class MockCellar implements CellarClient {
   @override
   Future<CellarSession> stopSession(String id, StopMode mode) async =>
       sessions.single;
+  @override
+  Future<CellarEnvironment> setLaunchSettings(
+    String environmentId,
+    LaunchSettings settings,
+    SyncPreference sync,
+  ) async {
+    final index = environments.indexWhere((env) => env.id == environmentId);
+    final old = environments[index];
+    final updated = CellarEnvironment(
+      old.id,
+      old.name,
+      old.template,
+      dxvk: old.dxvk,
+      vkd3d: old.vkd3d,
+      managedRuntimeId: old.managedRuntimeId,
+      launchSettings: settings,
+      sync: sync,
+    );
+    environments[index] = updated;
+    return updated;
+  }
+
+  @override
+  Future<CellarApplication> updateApplicationSettings(
+    String applicationId,
+    LaunchSettings settings,
+  ) async {
+    final index = applications.indexWhere((app) => app.id == applicationId);
+    final old = applications[index];
+    final launch = old.launch;
+    final updated = CellarApplication(
+      old.id,
+      old.name,
+      LaunchRequest(
+        environmentId: launch.environmentId,
+        runtimeId: launch.runtimeId,
+        executable: launch.executable,
+        arguments: launch.arguments,
+        wineDebug: launch.wineDebug,
+        display: launch.display,
+        launchSettings: settings,
+      ),
+    );
+    applications[index] = updated;
+    return updated;
+  }
+
   final applications = <CellarApplication>[];
   @override
   Future<List<CellarApplication>> listApplications() async => [...applications];
@@ -105,6 +166,8 @@ class MockCellar implements CellarClient {
       dxvk: key == null ? null : LockedDxvk(key, '0' * 64),
       vkd3d: old.vkd3d,
       managedRuntimeId: old.managedRuntimeId,
+      launchSettings: old.launchSettings,
+      sync: old.sync,
     );
     environments[i] = updated;
     return updated;
@@ -129,6 +192,8 @@ class MockCellar implements CellarClient {
       old.name,
       old.template,
       managedRuntimeId: old.managedRuntimeId,
+      launchSettings: old.launchSettings,
+      sync: old.sync,
       dxvk: dxvkKey == null ? null : LockedDxvk(dxvkKey, '0' * 64),
       vkd3d: vkKey == null ? null : LockedDxvk(vkKey, '1' * 64),
     );
@@ -145,6 +210,8 @@ class MockCellar implements CellarClient {
       old.name,
       old.template,
       managedRuntimeId: runtimeId,
+      launchSettings: old.launchSettings,
+      sync: old.sync,
       dxvk: old.dxvk,
       vkd3d: old.vkd3d,
     );
@@ -281,6 +348,8 @@ class MockCellar implements CellarClient {
       old.template,
       dxvk: old.dxvk,
       managedRuntimeId: runtimeId,
+      launchSettings: old.launchSettings,
+      sync: old.sync,
     );
     final task = SnapshotTask(
       id: 'task-${snapshotTasks.length}',
@@ -306,6 +375,55 @@ class MockCellar implements CellarClient {
 }
 
 void main() {
+  testWidgets('opens native Wine tools through the selected managed runner', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar()
+      ..runtimes.add(
+        const RuntimeInfo('managed-test', 'Managed Wine', '/runtime/bin/wine'),
+      )
+      ..environments.add(
+        const CellarEnvironment(
+          'tools',
+          'Native tools',
+          EnvironmentTemplate.custom,
+          managedRuntimeId: 'managed-test',
+        ),
+      );
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Wine tools'));
+    await tester.pumpAndSettle();
+    expect(find.text('Wine tools · Native tools'), findsOneWidget);
+    expect(find.text('Managed Wine'), findsWidgets);
+    expect(find.text('Wine configuration'), findsWidgets);
+    expect(find.textContaining('drive mappings'), findsOneWidget);
+    await tester.tap(find.text('Open tool'));
+    await tester.pumpAndSettle();
+    expect(mock.lastTool!.environmentId, 'tools');
+    expect(mock.lastTool!.runtimeId, 'managed-test');
+    expect(mock.lastTool!.kind, NativeToolKind.winecfg);
+    expect(find.textContaining('Fixture output'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('native tool request serializes only the relevant typed parameters', () {
+    const request = NativeToolRequest(
+      environmentId: 'env',
+      runtimeId: 'system-wine',
+      kind: NativeToolKind.msiInstall,
+      msiPath: '/tmp/installer with spaces.msi',
+    );
+    expect(request.toJson(), {
+      'environment_id': 'env',
+      'runtime_id': 'system-wine',
+      'display': 'auto',
+      'tool': {'kind': 'msi_install', 'path': '/tmp/installer with spaces.msi'},
+    });
+  });
+
   testWidgets('creates a profile via the typed client', (tester) async {
     final mock = MockCellar();
     await tester.pumpWidget(CellarApp(client: mock));
@@ -323,6 +441,69 @@ void main() {
     expect(mock.environments.single.name, 'Office');
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets(
+    'environment defaults and saved shortcut overrides are independent',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1400, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final mock = MockCellar();
+      final env = await mock.createEnvironment(
+        'Office',
+        EnvironmentTemplate.application,
+      );
+      await mock.registerApplication(
+        'Writer',
+        LaunchRequest(
+          environmentId: env.id,
+          runtimeId: 'wine',
+          executable: '/test/writer.exe',
+        ),
+      );
+      await tester.pumpWidget(CellarApp(client: mock));
+      await tester.pumpAndSettle();
+      // Environment settings are edited
+      // independently and do not change the shortcut's explicit overrides.
+      await tester.tap(find.text('Environments').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Launch defaults'));
+      await tester.pumpAndSettle();
+      final envField = find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField &&
+            widget.decoration?.labelText == 'Environment variables',
+      );
+      await tester.ensureVisible(envField);
+      await tester.enterText(envField, 'CELLAR_DEFAULT=value');
+      await tester.tap(find.text('Save settings'));
+      await tester.pumpAndSettle();
+      expect(
+        mock.environments.single.launchSettings.environment['CELLAR_DEFAULT'],
+        'value',
+      );
+      expect(
+        mock.applications.single.launch.launchSettings.environment,
+        isEmpty,
+      );
+      // Return to the saved application panel and edit an explicit unset.
+      await tester.tap(find.text('Library').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Launch overrides'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(envField);
+      await tester.enterText(envField, 'CELLAR_DEFAULT');
+      await tester.tap(find.text('Save settings'));
+      await tester.pumpAndSettle();
+      expect(mock.applications.single.launch.launchSettings.environment, {
+        'CELLAR_DEFAULT': null,
+      });
+      expect(
+        mock.environments.single.launchSettings.environment['CELLAR_DEFAULT'],
+        'value',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('displays runtime and capability data', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1200, 800));

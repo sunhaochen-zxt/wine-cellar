@@ -5,12 +5,15 @@ pub mod components;
 pub mod contracts;
 #[cfg(target_os = "linux")]
 pub mod daemon_linux;
+pub mod dependency;
 pub mod domain;
 #[cfg(unix)]
 pub mod dxvk_activation;
 #[cfg(unix)]
 pub mod dxvk_integrity;
 pub mod launch;
+pub mod launch_settings;
+pub mod native_tools;
 #[cfg(target_os = "linux")]
 pub mod platform_linux;
 #[cfg(target_os = "linux")]

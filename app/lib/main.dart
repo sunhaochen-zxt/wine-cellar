@@ -5,7 +5,9 @@ import 'package:material_ui/material_ui.dart';
 
 import 'core/client.dart';
 import 'core/models.dart';
+import 'launch_settings_dialog.dart';
 import 'core/stdio_client.dart';
+import 'native_tools_dialog.dart';
 
 void main() {
   runApp(CellarApp(client: StdioCellarClient()));
@@ -500,6 +502,66 @@ class _CellarHomeState extends State<CellarHome> {
         : 'Locked: ${matches.first.name}';
   }
 
+  Future<void> _editEnvironmentSettings(CellarEnvironment environment) async {
+    final selection = await showDialog<(LaunchSettings, SyncPreference?)>(
+      context: context,
+      builder: (_) => LaunchSettingsDialog(
+        title: 'Launch defaults · ${environment.name}',
+        settings: environment.launchSettings,
+        sync: environment.sync,
+      ),
+    );
+    if (!mounted || selection == null) return;
+    try {
+      final updated = await widget.client.setLaunchSettings(
+        environment.id,
+        selection.$1,
+        selection.$2!,
+      );
+      if (mounted) {
+        setState(
+          () => _environments = _environments
+              .map((item) => item.id == updated.id ? updated : item)
+              .toList(),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
+  Future<void> _editApplicationSettings(CellarApplication application) async {
+    final selection = await showDialog<(LaunchSettings, SyncPreference?)>(
+      context: context,
+      builder: (_) => LaunchSettingsDialog(
+        title: 'Launch overrides · ${application.name}',
+        settings: application.launch.launchSettings,
+      ),
+    );
+    if (!mounted || selection == null) return;
+    try {
+      final updated = await widget.client.updateApplicationSettings(
+        application.id,
+        selection.$1,
+      );
+      if (mounted) {
+        setState(
+          () => _applications = _applications
+              .map((item) => item.id == updated.id ? updated : item)
+              .toList(),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
   Future<void> _launch(CellarEnvironment environment) async {
     final runtimes = _availableRuntimes(environment);
     if (runtimes.isEmpty) return;
@@ -523,6 +585,27 @@ class _CellarHomeState extends State<CellarHome> {
       } else {
         await _openSession(await widget.client.startSession(selection.$1));
       }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _nativeTools(CellarEnvironment environment) async {
+    final runtimes = _availableRuntimes(environment);
+    if (runtimes.isEmpty) return;
+    final request = await showDialog<NativeToolRequest>(
+      context: context,
+      builder: (_) => NativeToolsDialog(environment, runtimes),
+    );
+    if (!mounted || request == null) return;
+    setState(() => _loading = true);
+    try {
+      await _openSession(await widget.client.launchTool(request));
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context)
@@ -608,7 +691,7 @@ class _CellarHomeState extends State<CellarHome> {
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('Force stop'),
+              child: const Text('Force-stop environment'),
             ),
           ],
         ),
@@ -753,6 +836,13 @@ class _CellarHomeState extends State<CellarHome> {
             spacing: 8,
             children: [
               IconButton(
+                tooltip: 'Launch overrides',
+                onPressed: _loading
+                    ? null
+                    : () => _editApplicationSettings(app),
+                icon: const Icon(Icons.settings),
+              ),
+              IconButton(
                 tooltip: 'Remove shortcut',
                 onPressed: () => _removeSaved(app),
                 icon: const Icon(Icons.delete_outline),
@@ -840,6 +930,13 @@ class _CellarHomeState extends State<CellarHome> {
                       : () => _switchWine(environment),
                 ),
               IconButton(
+                tooltip: 'Launch defaults',
+                onPressed: _loading
+                    ? null
+                    : () => _editEnvironmentSettings(environment),
+                icon: const Icon(Icons.settings),
+              ),
+              IconButton(
                 tooltip: 'DirectX 12',
                 icon: const Icon(Icons.gamepad_outlined),
                 onPressed: _loading ? null : () => _selectD3d12(environment),
@@ -848,6 +945,13 @@ class _CellarHomeState extends State<CellarHome> {
                 tooltip: 'Graphics',
                 onPressed: _loading ? null : () => _selectGraphics(environment),
                 icon: const Icon(Icons.tune),
+              ),
+              IconButton(
+                tooltip: 'Wine tools',
+                icon: const Icon(Icons.build_outlined),
+                onPressed: _loading || _availableRuntimes(environment).isEmpty
+                    ? null
+                    : () => _nativeTools(environment),
               ),
               FilledButton.tonalIcon(
                 onPressed:
@@ -1052,11 +1156,11 @@ class _CellarHomeState extends State<CellarHome> {
                   if (!session.state.terminal) ...[
                     TextButton(
                       onPressed: () => _stop(session, StopMode.graceful),
-                      child: const Text('End session'),
+                      child: const Text('End environment'),
                     ),
                     TextButton(
                       onPressed: () => _stop(session, StopMode.force),
-                      child: const Text('Force stop'),
+                      child: const Text('Force-stop environment'),
                     ),
                   ],
                 ],
@@ -1205,6 +1309,16 @@ class _LaunchDialogState extends State<_LaunchDialog> {
   final _shortcut = TextEditingController();
   late String _runtime = widget.runtimes.first.id;
   DisplayPreference _display = DisplayPreference.auto;
+  LaunchSettings _settings = const LaunchSettings();
+  Future<void> _advanced() async {
+    final selection = await showDialog<(LaunchSettings, SyncPreference?)>(
+      context: context,
+      builder: (_) =>
+          LaunchSettingsDialog(title: 'Launch overrides', settings: _settings),
+    );
+    if (mounted && selection != null) setState(() => _settings = selection.$1);
+  }
+
   @override
   void dispose() {
     _path.dispose();
@@ -1221,6 +1335,7 @@ class _LaunchDialogState extends State<_LaunchDialog> {
     arguments: _args.text.isEmpty ? [] : _args.text.split('\n'),
     wineDebug: _debug.text.isEmpty ? null : _debug.text,
     display: _display,
+    launchSettings: _settings,
   );
 
   @override
@@ -1305,6 +1420,12 @@ class _LaunchDialogState extends State<_LaunchDialog> {
                 decoration: const InputDecoration(
                   labelText: 'WINEDEBUG (optional)',
                 ),
+              ),
+              const SizedBox(height: 16),
+              OutlinedButton.icon(
+                onPressed: _advanced,
+                icon: const Icon(Icons.settings),
+                label: const Text('Advanced launch settings'),
               ),
               const SizedBox(height: 16),
               TextFormField(

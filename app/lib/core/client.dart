@@ -11,9 +11,19 @@ abstract interface class CellarClient {
   );
   Future<List<RuntimeInfo>> listRuntimes();
   Future<CellarSession> startSession(LaunchRequest request);
+  Future<CellarSession> launchTool(NativeToolRequest request);
   Future<List<CellarSession>> listSessions();
   Future<SessionLogs> sessionLogs(String id, {int after = 0});
   Future<CellarSession> stopSession(String id, StopMode mode);
+  Future<CellarEnvironment> setLaunchSettings(
+    String environmentId,
+    LaunchSettings settings,
+    SyncPreference sync,
+  );
+  Future<CellarApplication> updateApplicationSettings(
+    String applicationId,
+    LaunchSettings settings,
+  );
   Future<List<CellarApplication>> listApplications();
   Future<CellarApplication> registerApplication(
     String name,

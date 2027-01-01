@@ -38,9 +38,10 @@ Start a launch by selecting a discovered runtime and an existing environment.
 ```
 
 The launch call returns immediately with a session in `preparing`. The
-supervisor initializes a private prefix on its first run, starts Wine with
-literal arguments, and waits for the prefix's wineserver to terminate before
-releasing its advisory lock. Error details are included in the session.
+prefix coordinator initializes a private prefix once, then admits compatible
+launches with literal arguments and their own logs. It exclusively leases the
+prefix until every admitted launcher and the prefix wineserver have exited.
+A separate manager cannot join the coordinator or modify the prefix. Error details are included in the session.
 `display` is optional: auto prefers Wayland if present, otherwise X11 or
 headless; explicit `wayland` or `x11` requires a detected host session.
 This is not evidence of GPU compatibility. An explicit force-stop request
@@ -50,13 +51,47 @@ requests Wine's end-session command, and may require another explicit force
 request if applications refuse to exit.
 
 `session_logs` returns bounded, sequenced stdout/stderr/core chunks and
-`dropped_before`; poll with the last received sequence. The session process list tracks host commands started by the supervisor and includes CPU milliseconds/RSS when the captured Linux process start time still matches. It is separate from prefix-local Windows process enumeration. The manager does not auto-upload logs. One active session per
-prefix, at most eight concurrent sessions and 32 retained records. A normal UI disconnect leaves the private daemon alive while sessions run. Persistent logs/history across daemon exit and full crash/orphan reconciliation remain future work.
+`dropped_before`; poll with the last received sequence. The session process list tracks host commands started by the supervisor and includes CPU milliseconds/RSS when the captured Linux process start time still matches. It is separate from prefix-local Windows process enumeration. The manager does not auto-upload logs. Up to eight concurrent launch records
+across prefixes and 32 retained records; several records may share a prefix.
+An individual launcher can exit while another runs; the final launch record
+remains active while the coordinator drains detached Wine activity. Additional
+compatible launches can join while the server is draining. A running prefix
+rejects a new launch with different runtime, managed graphics locks or effective
+server synchronization flags. The selected settings can be saved for later,
+but no DLL activation, runner switch or snapshot runs while the prefix is live.
+`stop_session` deliberately stops the entire environment; individual Windows
+processes are terminated through the identity-checked process probe. A normal UI disconnect leaves the private daemon alive while sessions run. Persistent logs/history across daemon exit and full crash/orphan reconciliation remain future work.
 
+
+## Wine native tools
+
+Use a typed operation to run Wine's native Windows utility through the same
+runtime, initialization, graphics activation, session supervisor and logs as
+an application. A managed runner's binding is still enforced.
+
+```json
+{"api_version":1,"id":31,"method":"launch_tool","params":{"environment_id":"env-...","runtime_id":"system-wine","display":"x11","tool":{"kind":"winecfg"}}}
+{"api_version":1,"id":32,"method":"launch_tool","params":{"environment_id":"env-...","runtime_id":"system-wine","tool":{"kind":"msi_install","path":"/absolute/installer.msi"}}}
+{"api_version":1,"id":33,"method":"launch_tool","params":{"environment_id":"env-...","runtime_id":"system-wine","tool":{"kind":"virtual_desktop","width":1280,"height":720}}}
+```
+
+Other tool kinds are `regedit`, `console`, `uninstaller` and `explorer`.
+Use winecfg tabs for Windows version, DLLs, desktop defaults and drive mapping.
+The graphical console invokes wineconsole.exe with cmd.exe. The desktop
+operation uses the constant name Cellar and requires dimensions between
+320–7680 wide and 200–4320 high. The MSI path must be an existing absolute
+path with .msi extension and the compound-file header; that verifies the
+container format only, not whether the package is trusted or valid.
+MSI installation is interactive, not silent. The runner handles the
+actual tool availability and package processing. Arguments are fixed by
+the backend, with no shell expansion and no arbitrary caller command
+fragments; unknown tool kinds and fields are rejected. The normal
+start_session API still only accepts an existing absolute .exe path.
+The tools create no automatic snapshots.
 
 ## Application shortcuts (catalog schema 3)
 
-The core migrates schema 1, 2 and 3 environment catalogs on read, saving schema 4 on the next mutation. Schema 4 adds optional per-environment VKD3D-Proton version locks alongside the existing DXVK locks. The application list is local-only and contains the chosen absolute
+The core migrates schema 1 through 4 environment catalogs on read, saving schema 5 on the next mutation. Schema 5 adds optional launch defaults, application overrides and prefix synchronization preferences alongside existing DXVK/VKD3D locks. The application list is local-only and contains the chosen absolute
 path and launch parameters; removing an entry does not touch application files.
 
 ```json
@@ -372,3 +407,57 @@ pending flag; the user may select another installed runner and retry.
 Selecting the previous runner is not a restoration of registry or file
 changes made by Wine. Full snapshots and isolated migration remain
 explicit optional operations.
+
+## Advanced launch settings (Linux)
+
+Environment defaults and saved shortcut overrides are persisted independently
+in catalog schema 5. Ordinary edits do not create prefix snapshots or change
+Wine registry data. All settings are optional and schema 4 and earlier
+catalogs continue to launch with prior behavior.
+
+```json
+{"api_version":1,"id":31,"method":"set_launch_settings","params":{"environment_id":"env-...","sync":"runner_default","settings":{"working_directory":"/home/user/games","environment":{"DXVK_HUD":"fps","MANGOHUD":"1"},"dll_overrides":{"winhttp":"native_builtin"},"gpu":"mesa_discrete"}}}
+{"api_version":1,"id":32,"method":"update_application_settings","params":{"application_id":"app-...","settings":{"working_directory":"","environment":{"MANGOHUD":null},"dll_overrides":{"winhttp":null},"gpu":"default"}}}
+```
+
+The same `launch_settings` object may be supplied within a `start_session`
+or `register_application.launch` request. Non-null scalar fields override
+the environment's default. Omitted or null working directory inherits;
+an empty string explicitly uses the executable directory. A nonempty path
+must be an existing absolute directory on launch. Environment maps and
+case-insensitive DLL maps are merged by key, with null removing the inherited
+value/rule. DLL values are `native`, `builtin`, `native_builtin`,
+`builtin_native`, and `disabled`. Component-controlled DLLs cannot be
+overridden while that DXVK/VKD3D selection is active; other DLL rules append
+to, rather than replace, managed rules. Application overrides do not affect
+bootstrap, wineserver stop/wait or process probe commands. Raw variables
+controlling loader/prefix, sync, display, GPU offload and component log paths
+are reserved so they cannot override manager control settings.
+
+GPU preference is an explicit driver request: `mesa_discrete` sets
+DRI_PRIME=1; `nvidia_prime` sets NVIDIA PRIME GL/Vulkan offload variables;
+`default` clears those offload variables; omitted/null inherits. This is
+not GPU detection or a guarantee of hardware or driver compatibility.
+The prefix-wide `sync` setting is one of `runner_default`, `server`,
+`esync`, `fsync`, or `ntsync`; explicit modes apply WINEESYNC,
+WINEFSYNC, WINENTSYNC and WINE_DISABLE_FAST_SYNC consistently to the
+runtime and its control commands. These are runner-dependent requests,
+not a promise that a given Wine build implements or honors all the flags
+(upstream fast-sync can behave differently than third-party patches). The
+NTSync request additionally checks that /dev/ntsync can be opened. Synchronization
+is not a per-app override because applications sharing wineserver must
+agree. Windows version remains a Wine registry preference configurable
+through Winecfg, not an invented environment-variable override.
+
+
+## Dependency extension point
+
+Dependency installation remains manual via EXE launch or the typed MSI tool.
+The backend exports a `DependencyInstaller` trait and an installer plan enum
+with ordinary executable/native installer requests. Future extensions may
+prepare an explicitly requested package for the same supervisor, but there
+is no dependency catalog, resolver, installer automation, UI or implicit
+snapshot. Native configuration tools ignore program-specific/default custom
+working directories, DLL overrides and environment variables so they remain
+usable for recovery; they retain the selected display, graphics and
+prefix-wide synchronization policy.

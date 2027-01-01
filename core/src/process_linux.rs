@@ -7,13 +7,14 @@ use crate::{
     launch::{CommandSpec, SessionPlan},
 };
 use std::{
-    collections::VecDeque,
-    fs::OpenOptions,
+    collections::{HashMap, VecDeque},
+    fs::{File, OpenOptions},
     io::Read,
     os::unix::{fs::OpenOptionsExt, process::CommandExt},
+    path::PathBuf,
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicU8, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
@@ -29,9 +30,8 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 struct Shared {
     session: Mutex<Session>,
     logs: Mutex<LogBuffer>,
-    stop: AtomicU8, // none / graceful / force
+    group: Arc<PrefixGroup>,
     probe: Option<CommandSpec>,
-    operation: Mutex<()>,
 }
 struct LogBuffer {
     next: u64,
@@ -40,6 +40,9 @@ struct LogBuffer {
 impl Shared {
     fn snapshot(&self) -> Session {
         let mut snapshot = self.session.lock().unwrap().clone();
+        if !snapshot.state.terminal() && self.group.stop.load(Ordering::Acquire) != 0 {
+            snapshot.state = SessionState::Stopping;
+        }
         for process in &mut snapshot.processes {
             if let Some((start, cpu, rss)) = proc_metrics(process.pid)
                 && process.start_ticks == Some(start)
@@ -66,7 +69,7 @@ impl Shared {
     }
     fn phase(&self, state: SessionState) {
         let mut session = self.session.lock().unwrap();
-        session.state = if self.stop.load(Ordering::Acquire) > 0 {
+        session.state = if self.group.stop.load(Ordering::Acquire) > 0 {
             SessionState::Stopping
         } else {
             state
@@ -87,6 +90,116 @@ impl Shared {
         }
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupPhase {
+    Preparing,
+    Ready,
+    Closing,
+    Closed,
+}
+struct GroupState {
+    phase: GroupPhase,
+    members: usize,
+    failure: Option<CellarError>,
+}
+struct PrefixGroup {
+    state: Mutex<GroupState>,
+    changed: Condvar,
+    stop: AtomicU8,
+    operation: Mutex<()>,
+    runtime: String,
+    dxvk: Option<crate::components::LockedGraphics>,
+    vkd3d: Option<crate::components::LockedGraphics>,
+    sync: [Option<String>; 4],
+    server: PathBuf,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+impl PrefixGroup {
+    fn sync_keys(plan: &SessionPlan) -> [Option<String>; 4] {
+        [
+            "WINEESYNC",
+            "WINEFSYNC",
+            "WINENTSYNC",
+            "WINE_DISABLE_FAST_SYNC",
+        ]
+        .map(|key| plan.wait.environment.get(key).cloned())
+    }
+    fn new(request: &LaunchRequest, plan: &SessionPlan) -> Self {
+        Self {
+            state: Mutex::new(GroupState {
+                phase: GroupPhase::Preparing,
+                members: 1,
+                failure: None,
+            }),
+            changed: Condvar::new(),
+            stop: AtomicU8::new(0),
+            operation: Mutex::new(()),
+            runtime: request.runtime_id.clone(),
+            dxvk: plan.dxvk.as_ref().map(|b| b.locked.clone()),
+            vkd3d: plan.vkd3d.as_ref().map(|b| b.locked.clone()),
+            sync: Self::sync_keys(plan),
+            server: plan.wait.program.clone(),
+            worker: Mutex::new(None),
+        }
+    }
+    fn join(&self, request: &LaunchRequest, plan: &SessionPlan) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        if !matches!(state.phase, GroupPhase::Preparing | GroupPhase::Ready)
+            || self.stop.load(Ordering::Acquire) != 0
+        {
+            return Err(CellarError::new(
+                "environment_busy",
+                "This environment is stopping; retry after it exits",
+            ));
+        }
+        if self.runtime != request.runtime_id
+            || self.server != plan.wait.program
+            || self.dxvk != plan.dxvk.as_ref().map(|b| b.locked.clone())
+            || self.vkd3d != plan.vkd3d.as_ref().map(|b| b.locked.clone())
+            || self.sync != Self::sync_keys(plan)
+        {
+            return Err(CellarError::new(
+                "environment_busy",
+                "Stop this environment before changing shared runtime, graphics or synchronization settings",
+            ));
+        }
+        state.members += 1;
+        self.changed.notify_all();
+        Ok(())
+    }
+    fn ready(&self) -> Result<bool> {
+        let mut state = self.state.lock().unwrap();
+        while state.phase == GroupPhase::Preparing {
+            state = self.changed.wait(state).unwrap();
+        }
+        if let Some(error) = &state.failure {
+            return Err(error.clone());
+        }
+        Ok(state.phase == GroupPhase::Ready && self.stop.load(Ordering::Acquire) == 0)
+    }
+    // When the last launcher exits, retain its record and the prefix lock
+    // until the wineserver is quiet, or another launch joins the group.
+    fn leave(&self) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        state.members -= 1;
+        self.changed.notify_all();
+        while state.members == 0 && state.phase != GroupPhase::Closed {
+            state = self.changed.wait(state).unwrap();
+        }
+        match &state.failure {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+    fn undo_join(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.members -= 1;
+        self.changed.notify_all();
+    }
+    fn closed(&self) -> bool {
+        self.state.lock().unwrap().phase == GroupPhase::Closed
+    }
+}
 struct Entry {
     shared: Arc<Shared>,
     worker: JoinHandle<()>,
@@ -95,6 +208,7 @@ struct Entry {
 pub struct LinuxProcesses {
     entries: Mutex<Vec<Entry>>,
     next: AtomicU64,
+    groups: Mutex<HashMap<PathBuf, Arc<PrefixGroup>>>,
 }
 impl LinuxProcesses {
     fn find(&self, id: &str) -> Result<Arc<Shared>> {
@@ -111,7 +225,7 @@ impl ProcessService for LinuxProcesses {
         Capability::new(
             Feature::ProcessManagement,
             true,
-            "Owned host process metrics and prefix-scoped sessions; optional Windows probe lists and terminates identity-checked Windows processes",
+            "Independent launch sessions share one prefix-scoped Wine supervisor; optional Windows probe lists and terminates identity-checked Windows processes",
         )
     }
     fn start(&self, request: LaunchRequest, plan: SessionPlan) -> Result<Session> {
@@ -137,8 +251,18 @@ impl ProcessService for LinuxProcesses {
                 ));
             }
         }
-        let lock = crate::prefix_lock::acquire(&plan.prefix)?;
-        crate::runner_binding::bind(&plan.prefix, &request.runtime_id)?;
+        let mut groups = self.groups.lock().unwrap();
+        groups.retain(|_, group| !group.closed());
+        let (group, first_lock) = if let Some(group) = groups.get(&plan.prefix) {
+            group.join(&request, &plan)?;
+            (group.clone(), None)
+        } else {
+            let lock = crate::prefix_lock::acquire(&plan.prefix)?;
+            crate::runner_binding::bind(&plan.prefix, &request.runtime_id)?;
+            let group = Arc::new(PrefixGroup::new(&request, &plan));
+            groups.insert(plan.prefix.clone(), group.clone());
+            (group, Some(lock))
+        };
         let id = format!(
             "session-{}-{}",
             std::process::id(),
@@ -160,56 +284,54 @@ impl ProcessService for LinuxProcesses {
                 next: 1,
                 entries: VecDeque::new(),
             }),
-            stop: AtomicU8::new(0),
+            group: group.clone(),
             probe: plan.windows_probe.clone(),
-            operation: Mutex::new(()),
         });
+        if let Some(lock) = first_lock {
+            let coordinator = shared.clone();
+            let group_plan = plan.clone();
+            let worker = match thread::Builder::new()
+                .name("wine-prefix".into())
+                .spawn(move || {
+                    coordinate_prefix(coordinator, &group_plan, lock);
+                }) {
+                Ok(worker) => worker,
+                Err(error) => {
+                    groups.remove(&plan.prefix);
+                    return Err(error.into());
+                }
+            };
+            *group.worker.lock().unwrap() = Some(worker);
+        }
         let handle = shared.clone();
-        let worker = thread::Builder::new()
+        let worker = match thread::Builder::new()
             .name("wine-session".into())
             .spawn(move || {
-                // A leftover marker or initialized prefix may contain Wine
-                // activity from outside this core (including after a crash).
-                // Check without ever stopping that activity.
-                let marker = plan.prefix.parent().unwrap().join(".session-active");
-                let result = (|| -> Result<Option<i32>> {
-                    if marker.exists() || plan.prefix.join("system.reg").exists() {
-                        preflight(&plan.wait)?;
-                    }
-                    let mark = OpenOptions::new()
-                        .write(true)
-                        .create(true)
-                        .truncate(false)
-                        .custom_flags(libc::O_NOFOLLOW)
-                        .mode(0o600)
-                        .open(&marker)?;
-                    if !mark.metadata()?.is_file() {
-                        return Err(CellarError::new(
-                            "unsafe_prefix",
-                            "Unsafe session recovery marker",
-                        ));
-                    }
-                    let result = Supervisor::new(handle.clone(), &plan).run();
-                    if result.is_ok() {
-                        let _ = std::fs::remove_file(&marker);
-                    }
-                    result
-                })();
-                // The session lock remains held until tracked commands have
-                // finished and any concurrent diagnostic operation is done.
-                let _operation = handle.operation.lock().unwrap();
-                drop(lock);
-                handle.terminal(result);
-            })?;
+                let result = run_launch(handle.clone(), &plan);
+                let group_result = handle.group.leave();
+                handle.terminal(match (result, group_result) {
+                    (Err(error), _) | (_, Err(error)) => Err(error),
+                    (Ok(code), Ok(())) => Ok(code),
+                });
+            }) {
+            Ok(worker) => worker,
+            Err(error) => {
+                group.undo_join();
+                return Err(error.into());
+            }
+        };
         entries.push(Entry { shared, worker });
         Ok(session)
     }
     fn has_active(&self) -> bool {
-        self.entries
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| !e.shared.session.lock().unwrap().state.terminal())
+        let group_active = self.groups.lock().unwrap().values().any(|g| !g.closed());
+        group_active
+            || self
+                .entries
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| !e.shared.session.lock().unwrap().state.terminal())
     }
     fn list(&self) -> Result<Vec<Session>> {
         Ok(self
@@ -239,10 +361,10 @@ impl ProcessService for LinuxProcesses {
     }
     fn windows_processes(&self, id: &str) -> Result<Vec<WindowsProcess>> {
         let shared = self.find(id)?;
-        let _operation = shared
-            .operation
-            .try_lock()
-            .map_err(|_| CellarError::new("probe_busy", "Another process operation is running"))?;
+        let _operation =
+            shared.group.operation.try_lock().map_err(|_| {
+                CellarError::new("probe_busy", "Another process operation is running")
+            })?;
         let mut spec = probe_spec(&shared)?;
         spec.args.push("list".into());
         let output = run_probe(&spec)?;
@@ -268,10 +390,10 @@ impl ProcessService for LinuxProcesses {
             ));
         }
         let shared = self.find(id)?;
-        let _operation = shared
-            .operation
-            .try_lock()
-            .map_err(|_| CellarError::new("probe_busy", "Another process operation is running"))?;
+        let _operation =
+            shared.group.operation.try_lock().map_err(|_| {
+                CellarError::new("probe_busy", "Another process operation is running")
+            })?;
         let mut spec = probe_spec(&shared)?;
         spec.args
             .extend(["terminate".into(), pid.to_string(), creation.into()]);
@@ -291,13 +413,15 @@ impl ProcessService for LinuxProcesses {
     }
     fn stop(&self, id: &str, mode: StopMode) -> Result<Session> {
         let shared = self.find(id)?;
+        let _group_state = shared.group.state.lock().unwrap();
         let mut session = shared.session.lock().unwrap();
         if !session.state.terminal() {
             let level = match mode {
                 StopMode::Graceful => 1,
                 StopMode::Force => 2,
             };
-            shared.stop.fetch_max(level, Ordering::AcqRel);
+            shared.group.stop.fetch_max(level, Ordering::AcqRel);
+            shared.group.changed.notify_all();
             session.state = SessionState::Stopping;
         }
         Ok(session.clone())
@@ -309,6 +433,11 @@ impl Drop for LinuxProcesses {
         // core stays alive until its owned sessions finish; reconnect is M1+.
         for entry in self.entries.get_mut().unwrap().drain(..) {
             let _ = entry.worker.join();
+        }
+        for (_, group) in self.groups.get_mut().unwrap().drain() {
+            if let Some(worker) = group.worker.lock().unwrap().take() {
+                let _ = worker.join();
+            }
         }
     }
 }
@@ -451,24 +580,7 @@ impl<'a> Supervisor<'a> {
             forced_at: None,
         }
     }
-    fn run(&mut self) -> Result<Option<i32>> {
-        let result = self.run_inner();
-        // On an unexpected startup/transport failure, try to clean up the
-        // private prefix activity we just created. Never kill by process name.
-        if result.is_err() && self.handled_stop == 0 {
-            let cleanup = self.control(&self.plan.graceful_stop, "cleanup", 1);
-            if cleanup.is_err() {
-                self.shared.log(
-                    "cleanup",
-                    "core",
-                    "Prefix may still be active; manual recovery required".into(),
-                );
-            }
-        }
-        result
-    }
-    fn run_inner(&mut self) -> Result<Option<i32>> {
-        let mut exit_code = None;
+    fn prepare(&mut self) -> Result<()> {
         let mut initialized = false;
         let parent = self
             .plan
@@ -477,7 +589,7 @@ impl<'a> Supervisor<'a> {
             .ok_or_else(|| CellarError::new("invalid_prefix", "Prefix has no parent"))?;
         let pending = crate::runner_binding::pending_update(parent)?;
         if pending
-            && self.shared.stop.load(Ordering::Acquire) == 0
+            && self.shared.group.stop.load(Ordering::Acquire) == 0
             && self.plan.prefix.join("system.reg").is_file()
             && self.plan.prefix.join("user.reg").is_file()
         {
@@ -492,27 +604,27 @@ impl<'a> Supervisor<'a> {
             update.args = vec!["wineboot.exe".into(), "--update".into()];
             let status = self.stage(&update, "wine-update")?;
             initialized = status.success();
-            if !initialized && self.shared.stop.load(Ordering::Acquire) == 0 {
+            if !initialized && self.shared.group.stop.load(Ordering::Acquire) == 0 {
                 return Err(CellarError::new(
                     "runner_update_failed",
                     format!("wineboot update: {status}; you can switch back to the earlier runner"),
                 ));
             }
         }
-        if self.shared.stop.load(Ordering::Acquire) == 0
+        if self.shared.group.stop.load(Ordering::Acquire) == 0
             && let Some(init) = &self.plan.init
             && (!self.plan.prefix.join("system.reg").is_file()
                 || !self.plan.prefix.join("user.reg").is_file())
         {
             let status = self.stage(init, "wineboot")?;
             initialized = status.success();
-            if !status.success() && self.shared.stop.load(Ordering::Acquire) == 0 {
+            if !status.success() && self.shared.group.stop.load(Ordering::Acquire) == 0 {
                 return Err(CellarError::new(
                     "prefix_init_failed",
                     format!("wineboot: {status}"),
                 ));
             }
-            if self.shared.stop.load(Ordering::Acquire) == 0
+            if self.shared.group.stop.load(Ordering::Acquire) == 0
                 && (!self.plan.prefix.join("system.reg").is_file()
                     || !self.plan.prefix.join("user.reg").is_file())
             {
@@ -522,7 +634,7 @@ impl<'a> Supervisor<'a> {
                 ));
             }
         }
-        if pending && initialized && self.shared.stop.load(Ordering::Acquire) == 0 {
+        if pending && initialized && self.shared.group.stop.load(Ordering::Acquire) == 0 {
             let status = self.stage(&self.plan.wait, "runner-update-ready")?;
             if !status.success() {
                 return Err(CellarError::new(
@@ -538,74 +650,53 @@ impl<'a> Supervisor<'a> {
                     "Wine update did not leave an initialized prefix",
                 ));
             }
-            if self.shared.stop.load(Ordering::Acquire) == 0 {
+            if self.shared.group.stop.load(Ordering::Acquire) == 0 {
                 crate::runner_binding::mark_updated(parent)?;
                 initialized = false;
             }
         }
-        if self.shared.stop.load(Ordering::Acquire) == 0
+        if initialized && self.shared.group.stop.load(Ordering::Acquire) == 0 {
+            let status = self.stage(&self.plan.wait, "prefix-ready")?;
+            if !status.success() {
+                return Err(CellarError::new(
+                    "prefix_wait_failed",
+                    format!("Wine initialization wait: {status}"),
+                ));
+            }
+        }
+        if self.shared.group.stop.load(Ordering::Acquire) == 0
             && (crate::dxvk_activation::needed(&self.plan.prefix, self.plan.dxvk.as_ref())
                 || crate::dxvk_activation::vkd3d_needed(
                     &self.plan.prefix,
                     self.plan.vkd3d.as_ref(),
                 ))
+            && self.shared.group.stop.load(Ordering::Acquire) == 0
         {
-            if initialized {
-                let status = self.stage(&self.plan.wait, "prefix-ready")?;
-                if !status.success() {
-                    return Err(CellarError::new(
-                        "prefix_wait_failed",
-                        format!("Wine initialization wait: {status}"),
-                    ));
-                }
-            }
-            if self.shared.stop.load(Ordering::Acquire) == 0 {
-                crate::dxvk_activation::apply(&self.plan.prefix, self.plan.dxvk.as_ref())?;
-                crate::dxvk_activation::apply_vkd3d(&self.plan.prefix, self.plan.vkd3d.as_ref())?;
-                if let Some(bundle) = &self.plan.vkd3d {
-                    self.shared.log(
-                        "vkd3d",
-                        "core",
-                        format!(
-                            "Activated VKD3D-Proton {} ({})",
-                            bundle.locked.key.version, bundle.locked.artifact_sha256
-                        ),
-                    );
-                }
+            crate::dxvk_activation::apply(&self.plan.prefix, self.plan.dxvk.as_ref())?;
+            crate::dxvk_activation::apply_vkd3d(&self.plan.prefix, self.plan.vkd3d.as_ref())?;
+            if let Some(bundle) = &self.plan.vkd3d {
                 self.shared.log(
-                    "dxvk",
+                    "vkd3d",
                     "core",
-                    match &self.plan.dxvk {
-                        Some(bundle) => format!(
-                            "Activated DXVK {} ({})",
-                            bundle.locked.key.version, bundle.locked.artifact_sha256
-                        ),
-                        None => "Restored original Wine DLLs".into(),
-                    },
+                    format!(
+                        "Activated VKD3D-Proton {} ({})",
+                        bundle.locked.key.version, bundle.locked.artifact_sha256
+                    ),
                 );
             }
+            self.shared.log(
+                "dxvk",
+                "core",
+                match &self.plan.dxvk {
+                    Some(bundle) => format!(
+                        "Activated DXVK {} ({})",
+                        bundle.locked.key.version, bundle.locked.artifact_sha256
+                    ),
+                    None => "Restored original Wine DLLs".into(),
+                },
+            );
         }
-        if self.shared.stop.load(Ordering::Acquire) == 0 {
-            self.shared.phase(SessionState::Running);
-            let status = self.stage(&self.plan.launch, "wine")?;
-            exit_code = status.code();
-            if exit_code.is_none() && self.shared.stop.load(Ordering::Acquire) == 0 {
-                return Err(CellarError::new(
-                    "launch_failed",
-                    format!("Wine launcher terminated: {status}"),
-                ));
-            }
-        }
-        // Wine may start another Windows process and exit its initial loader.
-        // Keep the environment locked while its own server remains alive.
-        let status = self.stage(&self.plan.wait, "wineserver-wait")?;
-        if !status.success() {
-            return Err(CellarError::new(
-                "session_wait_failed",
-                format!("wineserver wait: {status}"),
-            ));
-        }
-        Ok(exit_code)
+        Ok(())
     }
     fn stage(&mut self, spec: &CommandSpec, role: &str) -> Result<ExitStatus> {
         let mut child = ManagedChild::spawn(spec, role, &self.shared)?;
@@ -613,7 +704,7 @@ impl<'a> Supervisor<'a> {
             if let Some(status) = child.poll()? {
                 return Ok(status);
             }
-            let stop = self.shared.stop.load(Ordering::Acquire);
+            let stop = self.shared.group.stop.load(Ordering::Acquire);
             if stop > self.handled_stop {
                 self.handled_stop = stop;
                 let (command, label) = if stop == 2 {
@@ -655,7 +746,8 @@ impl<'a> Supervisor<'a> {
                     Err(CellarError::new("stop_failed", format!("{role}: {status}")))
                 };
             }
-            if start.elapsed() > CONTROL_TIMEOUT || self.shared.stop.load(Ordering::Acquire) > level
+            if start.elapsed() > CONTROL_TIMEOUT
+                || self.shared.group.stop.load(Ordering::Acquire) > level
             {
                 child.kill_owned_group();
                 return Err(CellarError::new(
@@ -665,6 +757,148 @@ impl<'a> Supervisor<'a> {
             }
             thread::sleep(POLL);
         }
+    }
+}
+
+// One coordinator holds the exclusive lock, initializes the prefix and
+// controls its wineserver. Launcher workers never mutate a live prefix.
+fn coordinate_prefix(shared: Arc<Shared>, plan: &SessionPlan, lock: File) {
+    let group = shared.group.clone();
+    let marker = plan.prefix.parent().unwrap().join(".session-active");
+    let mut supervisor = Supervisor::new(shared.clone(), plan);
+    let mut marked = false;
+    let result = (|| -> Result<()> {
+        if marker.exists() || plan.prefix.join("system.reg").exists() {
+            preflight(&plan.wait)?;
+        }
+        let mark = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(libc::O_NOFOLLOW)
+            .mode(0o600)
+            .open(&marker)?;
+        if !mark.metadata()?.is_file() {
+            return Err(CellarError::new(
+                "unsafe_prefix",
+                "Unsafe session recovery marker",
+            ));
+        }
+        marked = true;
+        supervisor.prepare()?;
+        {
+            let mut state = group.state.lock().unwrap();
+            state.phase = GroupPhase::Ready;
+            group.changed.notify_all();
+        }
+        let mut waiter: Option<ManagedChild> = None;
+        loop {
+            let stop = group.stop.load(Ordering::Acquire);
+            if stop > supervisor.handled_stop {
+                supervisor.handled_stop = stop;
+                let (spec, role) = if stop == 2 {
+                    (&plan.force_stop, "force-stop")
+                } else {
+                    (&plan.graceful_stop, "graceful-stop")
+                };
+                if let Err(error) = supervisor.control(spec, role, stop) {
+                    shared.log(role, "core", error.message);
+                }
+                if stop == 2 {
+                    supervisor.forced_at = Some(Instant::now());
+                }
+            }
+            // A probe uses the same operation mutex; do not start the final
+            // drain or publish an idle prefix while it is still using Wine.
+            let _operation = group.operation.lock().unwrap();
+            let mut state = group.state.lock().unwrap();
+            if state.members == 0 && waiter.is_none() {
+                waiter = Some(ManagedChild::spawn(&plan.wait, "wineserver-wait", &shared)?);
+            }
+            if let Some(waiter_child) = &mut waiter {
+                if let Some(status) = waiter_child.poll()? {
+                    waiter = None;
+                    if !status.success() {
+                        return Err(CellarError::new(
+                            "session_wait_failed",
+                            format!("wineserver wait: {status}"),
+                        ));
+                    }
+                    if state.members == 0 {
+                        state.phase = GroupPhase::Closing;
+                        return Ok(());
+                    }
+                }
+                if supervisor
+                    .forced_at
+                    .is_some_and(|t| t.elapsed() > CONTROL_TIMEOUT)
+                {
+                    return Err(CellarError::new(
+                        "stop_failed",
+                        "Prefix did not finish after force-stop; verify its processes before restarting",
+                    ));
+                }
+            }
+            drop(state);
+            drop(_operation);
+            thread::sleep(POLL);
+        }
+    })();
+    // Failures before acquiring ownership must never stop a foreign server.
+    if result.is_err() && marked && supervisor.handled_stop == 0 {
+        let _ = supervisor.control(&plan.graceful_stop, "cleanup", 1);
+    }
+    {
+        let mut state = group.state.lock().unwrap();
+        state.phase = GroupPhase::Closing;
+        state.failure = result.as_ref().err().cloned();
+        group.changed.notify_all();
+        // On an error, wait for already admitted launchers to leave before
+        // releasing the exclusive lease.
+        while state.members != 0 {
+            state = group.changed.wait(state).unwrap();
+        }
+    }
+    let _operation = group.operation.lock().unwrap();
+    let mut state = group.state.lock().unwrap();
+    if result.is_ok() && marked {
+        let _ = std::fs::remove_file(&marker);
+    }
+    drop(lock);
+    state.phase = GroupPhase::Closed;
+    group.changed.notify_all();
+}
+fn run_launch(shared: Arc<Shared>, plan: &SessionPlan) -> Result<Option<i32>> {
+    if !shared.group.ready()? {
+        return Ok(None);
+    }
+    // Group preparation and compatibility checks have completed. A new
+    // launcher never runs wineboot or changes DLLs while another is active.
+    let mut child = {
+        let state = shared.group.state.lock().unwrap();
+        if state.phase != GroupPhase::Ready || shared.group.stop.load(Ordering::Acquire) != 0 {
+            return Ok(None);
+        }
+        let child = ManagedChild::spawn(&plan.launch, "wine", &shared)?;
+        shared.phase(SessionState::Running);
+        child
+    };
+    loop {
+        if let Some(status) = child.poll()? {
+            if status.code().is_none() && shared.group.stop.load(Ordering::Acquire) == 0 {
+                return Err(CellarError::new(
+                    "launch_failed",
+                    format!("Wine launcher terminated: {status}"),
+                ));
+            }
+            return Ok(status.code());
+        }
+        if shared.group.stop.load(Ordering::Acquire) == 2
+            || shared.group.state.lock().unwrap().failure.is_some()
+        {
+            child.kill_owned_group();
+        }
+        thread::sleep(POLL);
     }
 }
 
@@ -712,7 +946,14 @@ fn build_command(spec: &CommandSpec) -> Command {
 }
 
 fn probe_spec(shared: &Shared) -> Result<CommandSpec> {
-    if shared.snapshot().state != SessionState::Running || shared.stop.load(Ordering::Acquire) != 0
+    if shared.group.state.lock().unwrap().phase != GroupPhase::Ready {
+        return Err(CellarError::new(
+            "session_not_running",
+            "Wine environment is closing",
+        ));
+    }
+    if shared.snapshot().state != SessionState::Running
+        || shared.group.stop.load(Ordering::Acquire) != 0
     {
         return Err(CellarError::new(
             "session_not_running",

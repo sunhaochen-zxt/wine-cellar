@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Exercise typed native tools through the actual stdio protocol and the
+//! Linux supervisor. The fixture launcher stands in for Wine binaries.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    time::{Duration, Instant},
+};
+struct Client {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    id: u64,
+}
+impl Client {
+    fn new(root: &Path, bin: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_wine-cellar-core"))
+            .args(["--data-dir", root.to_str().unwrap()])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env_remove("WAYLAND_DISPLAY")
+            .env("DISPLAY", ":99")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        Self {
+            child,
+            input,
+            output,
+            id: 0,
+        }
+    }
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        writeln!(
+            self.input,
+            "{}",
+            json!({"api_version":1,"id":self.id,"method":method,"params":params})
+        )
+        .unwrap();
+        self.input.flush().unwrap();
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        let value: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["id"], self.id);
+        value
+    }
+    fn ok(&mut self, method: &str, params: Value) -> Value {
+        let response = self.call(method, params);
+        assert_eq!(response["status"], "ok", "{response}");
+        response["result"].clone()
+    }
+    fn env(&mut self) -> String {
+        let name = format!("Tool test {}", self.id);
+        self.ok(
+            "create_environment",
+            json!({"name":name,"template":"custom"}),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+    fn wait(&mut self, id: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let sessions = self.ok("list_sessions", Value::Null);
+            let session = sessions
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == id)
+                .unwrap();
+            if session["state"] == "exited" || session["state"] == "failed" {
+                return session.clone();
+            }
+            assert!(Instant::now() < deadline, "{session}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+fn fixture(path: &Path) -> std::path::PathBuf {
+    let bin = path.join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(
+        bin.join("wine"),
+        r#"#!/bin/sh
+if [ "$1" = wineboot.exe ]; then
+  [ "$2" != --init ] || { : > "$WINEPREFIX/system.reg"; : > "$WINEPREFIX/user.reg"; }
+  exit 0
+fi
+printf 'prefix=<%s>\nserver=<%s>\ndisplay=<%s>\ncwd=<%s>\n' "$WINEPREFIX" "$WINESERVER" "$DISPLAY" "$PWD"
+printf 'argc=<%s>\n' "$#"
+for arg; do printf 'arg=<%s>\n' "$arg"; done
+"#,
+    )
+    .unwrap();
+    fs::write(bin.join("wineserver"), "#!/bin/sh\nexit 0\n").unwrap();
+    for name in ["wine", "wineserver"] {
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    bin
+}
+fn request(env: &str, tool: Value) -> Value {
+    json!({"environment_id":env,"runtime_id":"system-wine","display":"x11","tool":tool})
+}
+#[test]
+fn tools_use_selected_prefix_runner_exact_arguments_and_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let data = dir.path().join("data");
+    let mut core = Client::new(&data, &bin);
+    let env = core.env();
+    let other = core.env();
+    let prefix = data.join("environments").join(&env).join("prefix");
+    let msi = dir.path().join("installer space; touch INJECTED.msi");
+    fs::write(&msi, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]).unwrap();
+    let msi_name = msi.file_name().unwrap().to_str().unwrap();
+    let commands = [
+        (json!({"kind":"winecfg"}), vec!["winecfg.exe"]),
+        (json!({"kind":"regedit"}), vec!["regedit.exe"]),
+        (
+            json!({"kind":"console"}),
+            vec!["wineconsole.exe", "cmd.exe"],
+        ),
+        (
+            json!({"kind":"msi_install","path":msi}),
+            vec!["msiexec.exe", "/i", msi_name],
+        ),
+        (json!({"kind":"uninstaller"}), vec!["uninstaller.exe"]),
+        (json!({"kind":"explorer"}), vec!["explorer.exe"]),
+        (
+            json!({"kind":"virtual_desktop","width":1280,"height":720}),
+            vec!["explorer.exe", "/desktop=Cellar,1280x720"],
+        ),
+    ];
+    for (tool, args) in commands {
+        let session = core.ok("launch_tool", request(&env, tool));
+        let id = session["id"].as_str().unwrap();
+        assert_eq!(session["environment_id"], env);
+        assert_eq!(session["runtime_id"], "system-wine");
+        let terminal = core.wait(id);
+        assert_eq!(terminal["state"], "exited", "{terminal}");
+        assert_eq!(terminal["exit_code"], 0);
+        let logs = core.ok("session_logs", json!({"session_id":id}));
+        let text = logs["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["stream"] == "stdout")
+            .filter_map(|e| e["text"].as_str())
+            .collect::<String>();
+        assert!(
+            text.contains(&format!("prefix=<{}>", prefix.display())),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("server=<{}>", bin.join("wineserver").display())),
+            "{text}"
+        );
+        assert!(text.contains("display=<:99>"), "{text}");
+        if args[0] == "msiexec.exe" {
+            assert!(
+                text.contains(&format!("cwd=<{}>", msi.parent().unwrap().display())),
+                "{text}"
+            );
+        }
+        assert!(text.contains(&format!("argc=<{}>", args.len())), "{text}");
+        for arg in args {
+            assert!(text.contains(&format!("arg=<{arg}>")), "{text}");
+        }
+    }
+    assert!(prefix.join("system.reg").is_file());
+    assert!(
+        !data
+            .join("environments")
+            .join(other)
+            .join("prefix/system.reg")
+            .is_file()
+    );
+    assert!(!dir.path().join("INJECTED.msi").exists());
+}
+
+#[test]
+fn rejects_untyped_commands_dimensions_invalid_msi_and_arbitrary_exe() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let data = dir.path().join("data");
+    let mut core = Client::new(&data, &bin);
+    let env = core.env();
+    let bad_msi = dir.path().join("invalid.msi");
+    fs::write(&bad_msi, b"not compound file").unwrap();
+    for (tool, expected) in [
+        (json!({"kind":"powershell"}), "invalid_request"),
+        (
+            json!({"kind":"winecfg","arguments":["--anything"]}),
+            "invalid_request",
+        ),
+        (
+            json!({"kind":"virtual_desktop","width":9,"height":720}),
+            "invalid_desktop_size",
+        ),
+        (
+            json!({"kind":"msi_install","path":"relative.msi"}),
+            "invalid_msi",
+        ),
+        (json!({"kind":"msi_install","path":bad_msi}), "invalid_msi"),
+    ] {
+        let response = core.call("launch_tool", request(&env, tool));
+        assert_eq!(response["status"], "error", "{response}");
+        assert_eq!(response["error"]["code"], expected, "{response}");
+    }
+    let normal = core.call(
+        "start_session",
+        json!({"environment_id":env,"runtime_id":"system-wine","executable":"winecfg.exe"}),
+    );
+    assert_eq!(normal["error"]["code"], "invalid_executable");
+    assert_eq!(core.ok("list_sessions", Value::Null), json!([]));
+    assert!(
+        !data
+            .join("environments")
+            .join(env)
+            .join("prefix/system.reg")
+            .exists()
+    );
+}

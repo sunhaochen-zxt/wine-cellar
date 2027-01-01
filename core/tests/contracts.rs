@@ -28,6 +28,8 @@ impl StorageService for MockStorage {
             template,
             dxvk: None,
             vkd3d: None,
+            launch_settings: Default::default(),
+            sync: Default::default(),
             managed_runtime_id: None,
         };
         records.push(env.clone());

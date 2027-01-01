@@ -19,6 +19,8 @@ class CellarEnvironment {
     this.dxvk,
     this.vkd3d,
     this.managedRuntimeId,
+    this.launchSettings = const LaunchSettings(),
+    this.sync = SyncPreference.runnerDefault,
   });
   final String id;
   final String name;
@@ -26,6 +28,8 @@ class CellarEnvironment {
   final LockedDxvk? dxvk;
   final LockedDxvk? vkd3d;
   final String? managedRuntimeId;
+  final LaunchSettings launchSettings;
+  final SyncPreference sync;
 
   factory CellarEnvironment.fromJson(Map<String, dynamic> json) =>
       CellarEnvironment(
@@ -33,6 +37,12 @@ class CellarEnvironment {
         json['name'] as String,
         EnvironmentTemplate.values.byName(json['template'] as String),
         managedRuntimeId: json['managed_runtime_id'] as String?,
+        launchSettings: LaunchSettings.fromJson(
+          (json['launch_settings'] as Map<String, dynamic>?) ?? {},
+        ),
+        sync: SyncPreference.fromWire(
+          json['sync'] as String? ?? 'runner_default',
+        ),
         vkd3d: json['vkd3d'] == null
             ? null
             : LockedDxvk.fromJson(json['vkd3d'] as Map<String, dynamic>),
@@ -105,6 +115,80 @@ enum StopMode { graceful, force }
 
 enum DisplayPreference { auto, wayland, x11 }
 
+enum DllMode {
+  native('native'),
+  builtin('builtin'),
+  nativeBuiltin('native_builtin'),
+  builtinNative('builtin_native'),
+  disabled('disabled');
+
+  const DllMode(this.wire);
+  final String wire;
+  static DllMode fromWire(String wire) =>
+      values.firstWhere((value) => value.wire == wire);
+}
+
+enum GpuPreference {
+  defaultGpu('default', 'Driver default'),
+  mesaDiscrete('mesa_discrete', 'Mesa · DRI_PRIME=1'),
+  nvidiaPrime('nvidia_prime', 'NVIDIA PRIME offload');
+
+  const GpuPreference(this.wire, this.label);
+  final String wire;
+  final String label;
+  static GpuPreference fromWire(String wire) =>
+      values.firstWhere((value) => value.wire == wire);
+}
+
+enum SyncPreference {
+  runnerDefault('runner_default', 'Runner default'),
+  server('server', 'Server / disable legacy fast sync (request)'),
+  esync('esync', 'ESync (request)'),
+  fsync('fsync', 'FSync (request)'),
+  ntsync('ntsync', 'NTSync (request)');
+
+  const SyncPreference(this.wire, this.label);
+  final String wire;
+  final String label;
+  static SyncPreference fromWire(String wire) =>
+      values.firstWhere((value) => value.wire == wire);
+}
+
+class LaunchSettings {
+  const LaunchSettings({
+    this.workingDirectory,
+    this.environment = const {},
+    this.dllOverrides = const {},
+    this.gpu,
+  });
+  final String? workingDirectory;
+  final Map<String, String?> environment;
+  final Map<String, DllMode?> dllOverrides;
+  final GpuPreference? gpu;
+  factory LaunchSettings.fromJson(Map<String, dynamic> json) => LaunchSettings(
+    workingDirectory: json['working_directory'] as String?,
+    environment: (json['environment'] as Map<String, dynamic>? ?? {})
+        .cast<String, String?>(),
+    dllOverrides: (json['dll_overrides'] as Map<String, dynamic>? ?? {}).map(
+      (name, mode) => MapEntry(
+        name,
+        mode == null ? null : DllMode.fromWire(mode as String),
+      ),
+    ),
+    gpu: json['gpu'] == null
+        ? null
+        : GpuPreference.fromWire(json['gpu'] as String),
+  );
+  Map<String, dynamic> toJson() => {
+    'working_directory': workingDirectory,
+    'environment': environment,
+    'dll_overrides': dllOverrides.map(
+      (name, mode) => MapEntry(name, mode?.wire),
+    ),
+    'gpu': gpu?.wire,
+  };
+}
+
 class LaunchRequest {
   const LaunchRequest({
     required this.environmentId,
@@ -113,6 +197,7 @@ class LaunchRequest {
     this.arguments = const [],
     this.wineDebug,
     this.display = DisplayPreference.auto,
+    this.launchSettings = const LaunchSettings(),
   });
   final String environmentId;
   final String runtimeId;
@@ -120,12 +205,16 @@ class LaunchRequest {
   final List<String> arguments;
   final String? wineDebug;
   final DisplayPreference display;
+  final LaunchSettings launchSettings;
   factory LaunchRequest.fromJson(Map<String, dynamic> json) => LaunchRequest(
     environmentId: json['environment_id'] as String,
     runtimeId: json['runtime_id'] as String,
     executable: json['executable'] as String,
     arguments: (json['arguments'] as List? ?? []).cast<String>(),
     wineDebug: json['wine_debug'] as String?,
+    launchSettings: LaunchSettings.fromJson(
+      (json['launch_settings'] as Map<String, dynamic>?) ?? {},
+    ),
     display: DisplayPreference.values.byName(
       json['display'] as String? ?? 'auto',
     ),
@@ -137,6 +226,81 @@ class LaunchRequest {
     'arguments': arguments,
     'wine_debug': ?wineDebug,
     'display': display.name,
+    'launch_settings': launchSettings.toJson(),
+  };
+}
+
+enum NativeToolKind {
+  winecfg(
+    'Wine configuration',
+    'Change Windows version, libraries, graphics, virtual desktop and drive mappings in Wine’s configuration tabs.',
+    'winecfg',
+  ),
+  regedit(
+    'Registry editor',
+    'Inspect or edit this environment’s Windows registry.',
+    'regedit',
+  ),
+  console(
+    'Command prompt',
+    'Open an interactive Windows command prompt in Wine’s graphical console.',
+    'console',
+  ),
+  msiInstall(
+    'Install MSI',
+    'Run the selected trusted local MSI interactively using Wine Windows Installer.',
+    'msi_install',
+  ),
+  uninstaller(
+    'Uninstall programs',
+    'Open Wine’s native Add/Remove Programs tool.',
+    'uninstaller',
+  ),
+  explorer(
+    'File explorer',
+    'Browse files and mapped drives inside Wine’s native Explorer.',
+    'explorer',
+  ),
+  virtualDesktop(
+    'Virtual desktop',
+    'Open an isolated Wine desktop window with a chosen resolution. Display support depends on the Wine runner; X11 is often the compatible option.',
+    'virtual_desktop',
+  );
+
+  const NativeToolKind(this.label, this.description, this.wireName);
+  final String label, description, wireName;
+}
+
+class NativeToolRequest {
+  const NativeToolRequest({
+    required this.environmentId,
+    required this.runtimeId,
+    required this.kind,
+    this.display = DisplayPreference.auto,
+    this.wineDebug,
+    this.msiPath,
+    this.width,
+    this.height,
+  });
+  final String environmentId, runtimeId;
+  final NativeToolKind kind;
+  final DisplayPreference display;
+  final String? wineDebug, msiPath;
+  final int? width, height;
+
+  Map<String, dynamic> toJson() => {
+    'environment_id': environmentId,
+    'runtime_id': runtimeId,
+    'display': display.name,
+    'wine_debug': ?wineDebug,
+    'tool': {
+      'kind': kind.wireName,
+      if (kind == NativeToolKind.msiInstall) 'path': msiPath,
+      if (kind == NativeToolKind.virtualDesktop) ...{
+        'width': width,
+        'height': height,
+      },
+    },
   };
 }
 

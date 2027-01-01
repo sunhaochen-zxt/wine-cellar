@@ -128,17 +128,18 @@ case "${1:-}" in
   printf 'display=%s wayland=%s\n' "${DISPLAY:-unset}" "${WAYLAND_DISPLAY:-unset}"
   case "${1:-}" in
    hold) i=0; while [ "$i" -lt 70 ] && [ ! -e "$WINEPREFIX/stop" ]; do i=$((i+1)); sleep 0.1; done;;
+   detached) : > "$WINEPREFIX/linger"; (sleep 2; rm -f "$WINEPREFIX/linger") </dev/null >/dev/null 2>&1 & ;;
    fail) exit 42;;
    flood) i=0; while [ "$i" -lt 300 ]; do printf '%4095s\n' "$i"; i=$((i+1)); done;;
   esac
-  rm -f "$WINEPREFIX/stop";;
+  ;;
 esac
 "#,
     );
     executable(
         &bin.join("wineserver"),
         r#"#!/bin/sh
-case "$1" in -w) if [ -e "$WINEPREFIX/foreign" ]; then sleep 10; fi; if [ -e "$WINEPREFIX/snapshot_slow" ]; then sleep 0.3; fi; exit 0;; -k) : > "$WINEPREFIX/stop";; *) exit 12;; esac
+case "$1" in -w) if [ -e "$WINEPREFIX/foreign" ]; then sleep 10; fi; if [ -e "$WINEPREFIX/snapshot_slow" ]; then sleep 0.3; fi; while [ -e "$WINEPREFIX/linger" ] && [ ! -e "$WINEPREFIX/stop" ]; do sleep 0.05; done; rm -f "$WINEPREFIX/stop"; exit 0;; -k) : > "$WINEPREFIX/stop";; *) exit 12;; esac
 "#,
     );
     bin
@@ -179,7 +180,7 @@ fn launch_log_exit_and_reuse_prefix() {
     assert!(!logs["entries"].to_string().contains("initialized"));
 }
 #[test]
-fn exclusive_prefix_and_scoped_stop() {
+fn multiple_launches_share_prefix_but_other_manager_and_mutations_are_excluded() {
     let dir = tempfile::tempdir().unwrap();
     let bin = fixture(dir.path());
     let data = dir.path().join("data");
@@ -192,10 +193,37 @@ fn exclusive_prefix_and_scoped_stop() {
     let id2 = result_id(&c.start(&env2, &exe, &["hold"]));
     c.wait(&id1, &["running"]);
     c.wait(&id2, &["running"]);
+    // A second program can exit independently while the first is still running.
+    let quick = result_id(&c.start(&env1, &exe, &["same prefix quick"]));
+    let quick_state = c.wait(&quick, &["exited", "failed"]);
+    assert_eq!(quick_state["state"], "exited");
+    assert_eq!(quick_state["exit_code"], 0);
+    let logs = c.ok("session_logs", json!({"session_id":quick}));
+    assert!(logs.to_string().contains("same prefix quick"));
+    assert!(!logs.to_string().contains("initialized"));
+    assert_eq!(c.wait(&id1, &["running"])["state"], "running");
+    let task = c.ok(
+        "create_snapshot",
+        json!({"environment_id":env1,"name":"While running"}),
+    );
+    assert_eq!(
+        wait_snapshot(&mut c, task["id"].as_str().unwrap())["error"]["code"],
+        "environment_busy"
+    );
+    c.ok(
+        "set_launch_settings",
+        json!({"environment_id":env1,"settings":{},"sync":"server"}),
+    );
     assert_eq!(
         c.start(&env1, &exe, &[])["error"]["code"],
         "environment_busy"
     );
+    c.ok(
+        "set_launch_settings",
+        json!({"environment_id":env1,"settings":{},"sync":"runner_default"}),
+    );
+    let third = result_id(&c.start(&env1, &exe, &["hold"]));
+    c.wait(&third, &["running"]);
     let mut second = Client::new(&data, &bin);
     assert_eq!(
         second.start(&env1, &exe, &[])["error"]["code"],
@@ -204,11 +232,52 @@ fn exclusive_prefix_and_scoped_stop() {
     c.ok("stop_session", json!({"session_id":id1,"mode":"graceful"}));
     let first = c.wait(&id1, &["exited", "failed"]);
     assert_eq!(first["state"], "exited", "{first}");
+    let third_result = c.wait(&third, &["exited", "failed"]);
+    assert_eq!(third_result["state"], "exited", "{third_result}");
     assert_eq!(c.wait(&id2, &["running"])["state"], "running");
     c.ok("stop_session", json!({"session_id":id2,"mode":"force"}));
     let second = c.wait(&id2, &["exited", "failed"]);
     assert_eq!(second["state"], "exited", "{second}");
     assert_eq!(second["processes"], json!([]));
+}
+
+#[test]
+fn concurrent_first_launch_initializes_once_and_drains_detached_activity() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let data = dir.path().join("data");
+    let exe = dir.path().join("Test.exe");
+    fs::write(&exe, b"MZ fixture").unwrap();
+    let mut c = Client::new(&data, &bin);
+    let env = c.env("Queued");
+    let detached = result_id(&c.start(&env, &exe, &["detached"]));
+    let quick = result_id(&c.start(&env, &exe, &["queued"]));
+    let path = data.join("environments").join(&env);
+    // Let the launcher return while its Wine server still has activity.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !path.join("prefix/linger").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(path.join("prefix/linger").exists());
+    assert!(path.join(".session-active").exists());
+    let third = result_id(&c.start(&env, &exe, &["joined while draining"]));
+    let third_state = c.wait(&third, &["exited", "failed"]);
+    assert_eq!(third_state["state"], "exited", "{third_state}");
+    let logs = c
+        .ok("session_logs", json!({"session_id":third}))
+        .to_string();
+    assert!(logs.contains("joined while draining"));
+    assert!(!logs.contains("initialized"));
+    c.wait(&detached, &["exited", "failed"]);
+    c.wait(&quick, &["exited", "failed"]);
+    let first_logs = c
+        .ok("session_logs", json!({"session_id":detached}))
+        .to_string();
+    let second_logs = c
+        .ok("session_logs", json!({"session_id":quick}))
+        .to_string();
+    assert!(first_logs.contains("initialized") ^ second_logs.contains("initialized"));
+    assert!(!path.join(".session-active").exists());
 }
 #[test]
 fn validates_inputs_and_bounds_log_buffer() {
@@ -301,7 +370,7 @@ fn saved_application_migrates_v1_and_runs_without_deleting_exe() {
     );
     let persisted: Value =
         serde_json::from_slice(&fs::read(data.join("environments.json")).unwrap()).unwrap();
-    assert_eq!(persisted["schema_version"], 4);
+    assert_eq!(persisted["schema_version"], 5);
     let mut reopened = Client::new(&data, &bin);
     assert_eq!(
         reopened.ok("list_applications", Value::Null)[0]["id"],

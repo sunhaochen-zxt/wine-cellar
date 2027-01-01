@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use crate::{components::*, contracts::Services, domain::*};
+use crate::{
+    components::*,
+    contracts::Services,
+    domain::*,
+    native_tools::{NativeTool, NativeToolRequest},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -66,6 +71,15 @@ pub enum Action {
     CancelInstall {
         task_id: String,
     },
+    SetLaunchSettings {
+        environment_id: String,
+        settings: crate::launch_settings::LaunchSettings,
+        sync: crate::launch_settings::SyncPreference,
+    },
+    UpdateApplicationSettings {
+        application_id: String,
+        settings: crate::launch_settings::LaunchSettings,
+    },
     ListApplications,
     RegisterApplication {
         name: String,
@@ -86,6 +100,7 @@ pub enum Action {
         creation_time: String,
     },
     StartSession(LaunchRequest),
+    LaunchTool(NativeToolRequest),
     ListSessions,
     SessionLogs {
         session_id: String,
@@ -172,6 +187,12 @@ impl Core {
             || self.services.snapshots.has_active()
     }
     fn launch(&self, request: LaunchRequest) -> Result<Value> {
+        self.launch_internal(request, None)
+    }
+    fn launch_tool(&self, request: NativeToolRequest) -> Result<Value> {
+        self.launch_internal(request.session_request(), Some(&request.tool))
+    }
+    fn launch_internal(&self, request: LaunchRequest, tool: Option<&NativeTool>) -> Result<Value> {
         let prefix = self.services.storage.prefix(&request.environment_id)?;
         let environment = self
             .services
@@ -189,10 +210,14 @@ impl Core {
         {
             return Err(CellarError::new(
                 "runner_locked",
-                "This prefix is bound to another managed Wine version; create a new environment to use a different runner",
+                "This prefix is bound to another managed Wine version; explicitly switch its runner first",
             ));
         }
-        let mut plan = self.services.runtime.plan(&request, prefix)?;
+        let mut plan = if let Some(tool) = tool {
+            self.services.runtime.plan_tool(&request, tool, prefix)?
+        } else {
+            self.services.runtime.plan(&request, prefix)?
+        };
         self.services
             .display
             .configure(request.display, &mut plan)?;
@@ -245,6 +270,21 @@ impl Core {
             plan.launch.unset_environment.push("VKD3D_LOG_FILE".into());
             plan.vkd3d = Some(bundle);
         }
+        // Configuration/recovery tools must remain usable even if a custom
+        // application directory or DLL rule is no longer valid. Keep the
+        // prefix-wide synchronization and managed graphics selection.
+        let tool_defaults = crate::launch_settings::LaunchSettings::default();
+        let defaults = if tool.is_some() {
+            &tool_defaults
+        } else {
+            &environment.launch_settings
+        };
+        crate::launch_settings::apply(
+            &mut plan,
+            defaults,
+            &request.launch_settings,
+            environment.sync,
+        )?;
         Ok(json!(self.services.process.start(request, plan)?))
     }
     fn dispatch(&self, action: Action) -> Result<Value> {
@@ -382,6 +422,24 @@ impl Core {
             Action::ListInstallTasks => json!(self.services.components.tasks()?),
             Action::CancelInstall { task_id } => json!(self.services.components.cancel(&task_id)?),
             Action::StartSession(request) => self.launch(request)?,
+            Action::SetLaunchSettings {
+                environment_id,
+                settings,
+                sync,
+            } => json!(self.services.storage.set_launch_settings(
+                &environment_id,
+                settings,
+                sync
+            )?),
+            Action::UpdateApplicationSettings {
+                application_id,
+                settings,
+            } => json!(
+                self.services
+                    .storage
+                    .update_application_settings(&application_id, settings)?
+            ),
+            Action::LaunchTool(request) => self.launch_tool(request)?,
             Action::ListApplications => json!(self.services.storage.applications()?),
             Action::RegisterApplication { name, launch } => {
                 json!(self.services.storage.register_application(&name, launch)?)

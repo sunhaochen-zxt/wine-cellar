@@ -4,7 +4,7 @@ An open-source, cross-platform Wine environment manager for Android and Linux, b
 
 > Wine Cellar 是一个面向 Android 和 Linux 的跨平台 Wine 环境管理器。核心理念是像 Bottles 一样管理相互独立的 Windows 应用环境，而不是只做游戏启动器。
 
-**Status: Linux development preview.** Linux supports private Wine prefixes, saved application shortcuts, launching EXEs, prefix-scoped sessions, local reconnect, bounded logs, Linux host command metrics and optional Windows process enumeration and identity-checked termination. The component catalog supports verified version staging via HTTPS or local archives, and per-environment DXVK and VKD3D-Proton selection with transactional DLL switching and restoration. Linux x86-64 glibc WoW64 Wine runners can also be installed and pinned to fresh prefixes. Stopped-prefix snapshots and verified atomic restore retain the pre-restore state. Managed Wine runners can switch directly without snapshots; optional isolated migration retains the old runner/prefix for rollback. Dependency management and Android support remain in progress. Wine compatibility depends on the installed runtime and display; see [validation](docs/DEVELOPMENT.md). No releases are available.
+**Status: Linux development preview.** Linux supports private Wine prefixes, saved application shortcuts, launching EXEs, concurrent per-program launches in each prefix, local reconnect, bounded logs, Linux host command metrics and optional Windows process enumeration and identity-checked termination. The component catalog supports verified version staging via HTTPS or local archives, and per-environment DXVK and VKD3D-Proton selection with transactional DLL switching and restoration. Linux x86-64 glibc WoW64 Wine runners can also be installed and pinned to fresh prefixes. Stopped-prefix snapshots and verified atomic restore retain the pre-restore state. Managed Wine runners can switch directly without snapshots; optional isolated migration retains the old runner/prefix for rollback. Environment defaults and program-specific overrides are available, alongside typed Wine native tools. Dependency installation remains manual, with a backend extension contract only; Android support is deferred until Linux is stable. Wine compatibility depends on the installed runtime and display; see [validation](docs/DEVELOPMENT.md). No releases are available.
 
 ## Goals
 
@@ -71,9 +71,23 @@ to a trusted executable and select the runtime/display. Arguments are provided
 one per line (no shell expansion). The first launch initializes the prefix.
 Auto display prefers native Wayland when detected; explicit X11 is available for compatibility. Native Wine Wayland window creation was verified locally with Weston headless/Pixman and no X11/XWayland; GPU acceleration remains unverified. The Sessions screen lists owned Linux command PIDs and their cumulative CPU time/working set, exit status and logs. With the optional probe it also lists Windows PIDs within the selected prefix and allows explicit identity-checked termination of non-protected processes. The Windows app opens its own native window. Use **Save shortcut** to register a reusable launch entry without running it; deleting the entry never deletes the EXE or prefix.
 
+The **Wine tools** button on each environment opens Wine's own configuration
+(winecfg includes Windows version, library overrides, drive mappings and virtual
+desktop settings), Registry Editor, graphical Command Prompt, MSI installer,
+Uninstaller, File Explorer, or a named virtual desktop with explicit dimensions.
+They use the selected environment and runner through the same session/log
+supervisor. Virtual desktop and graphical tool behavior depend on the Wine
+runner and display backend; try X11 if needed. MSI accepts trusted local
+packages only. No dependency manager or automatic full-prefix snapshot is used
+for these actions.
+
 **Isolation and lifecycle:** a Wine prefix is not a security sandbox. Run
-trusted applications only. The manager allows one active session per prefix
-and uses Wine's prefix-scoped shutdown or explicit force stop. Closing the management UI does not force-stop the application. A per-user local daemon owns live sessions, allowing the management UI to reconnect while a session remains active. It exits after 30 seconds with no active sessions or clients. Logs and completed session history are bounded in daemon memory, not persisted/exported automatically. This does not reattach after a daemon crash, but startup checks initialized prefixes for an existing wineserver and refuses to adopt or stop unmanaged activity.
+trusted applications only. The manager supports multiple simultaneous programs in each prefix under one
+exclusive prefix supervisor. Each launch has its own logs and exit status;
+Windows process enumeration and identity-checked termination are prefix-local.
+End environment and Force-stop environment affect the entire prefix; use the
+Windows process panel to terminate an individual Windows process. Shared runner,
+graphics layer and synchronization changes take effect only when the prefix is idle. Closing the management UI does not force-stop the application. A per-user local daemon owns live sessions, allowing the management UI to reconnect while a session remains active. It exits after 30 seconds with no active sessions or clients. Logs and completed session history are bounded in daemon memory, not persisted/exported automatically. This does not reattach after a daemon crash, but startup checks initialized prefixes for an existing wineserver and refuses to adopt or stop unmanaged activity.
 
 ## License
 

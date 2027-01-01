@@ -34,6 +34,17 @@ pub trait RuntimeService: Send + Sync {
         ))
     }
     fn discover(&self) -> Result<Vec<Runtime>>;
+    fn plan_tool(
+        &self,
+        _request: &LaunchRequest,
+        _tool: &crate::native_tools::NativeTool,
+        _prefix: PathBuf,
+    ) -> Result<SessionPlan> {
+        Err(CellarError::new(
+            "unsupported",
+            "Wine native tools are unsupported",
+        ))
+    }
     fn check_stopped(&self, _prefix: &std::path::Path, _managed_id: Option<&str>) -> Result<()> {
         Err(CellarError::new(
             "unsupported",
@@ -79,6 +90,27 @@ pub trait StorageService: Send + Sync {
         Err(CellarError::new(
             "unsupported",
             "VKD3D-Proton selection is not supported",
+        ))
+    }
+    fn set_launch_settings(
+        &self,
+        _environment_id: &str,
+        _settings: crate::launch_settings::LaunchSettings,
+        _sync: crate::launch_settings::SyncPreference,
+    ) -> Result<Environment> {
+        Err(CellarError::new(
+            "unsupported",
+            "Environment launch settings are unsupported",
+        ))
+    }
+    fn update_application_settings(
+        &self,
+        _application_id: &str,
+        _settings: crate::launch_settings::LaunchSettings,
+    ) -> Result<Application> {
+        Err(CellarError::new(
+            "unsupported",
+            "Application launch settings are unsupported",
         ))
     }
     fn applications(&self) -> Result<Vec<Application>> {

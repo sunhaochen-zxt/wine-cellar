@@ -177,8 +177,6 @@ impl RuntimeService for LinuxRuntime {
     }
 
     fn plan(&self, request: &LaunchRequest, prefix: PathBuf) -> Result<SessionPlan> {
-        let managed = request.runtime_id.starts_with("managed-");
-        let (wine, server) = self.resolve_pair(&request.runtime_id)?;
         let executable = PathBuf::from(&request.executable);
         if !executable.is_absolute()
             || !executable.is_file()
@@ -214,6 +212,36 @@ impl RuntimeService for LinuxRuntime {
                 "Argument limit exceeded or NUL encountered",
             ));
         }
+        let exe = executable.to_str().ok_or_else(|| {
+            CellarError::new("invalid_executable", "Executable path must be UTF-8")
+        })?;
+        let mut arguments = vec![exe.to_owned()];
+        arguments.extend(request.arguments.clone());
+        let cwd = executable.parent().map(Path::to_path_buf);
+        self.plan_command(request, prefix, arguments, cwd)
+    }
+
+    fn plan_tool(
+        &self,
+        request: &LaunchRequest,
+        tool: &crate::native_tools::NativeTool,
+        prefix: PathBuf,
+    ) -> Result<SessionPlan> {
+        let (arguments, cwd) = tool.command(&prefix)?;
+        self.plan_command(request, prefix, arguments, Some(cwd))
+    }
+}
+
+impl LinuxRuntime {
+    fn plan_command(
+        &self,
+        request: &LaunchRequest,
+        prefix: PathBuf,
+        arguments: Vec<String>,
+        cwd: Option<PathBuf>,
+    ) -> Result<SessionPlan> {
+        let managed = request.runtime_id.starts_with("managed-");
+        let (wine, server) = self.resolve_pair(&request.runtime_id)?;
         if request
             .wine_debug
             .as_ref()
@@ -288,11 +316,6 @@ impl RuntimeService for LinuxRuntime {
             unset_environment: unset_environment.clone(),
             working_directory: Some(prefix.clone()),
         };
-        let exe = executable.to_str().ok_or_else(|| {
-            CellarError::new("invalid_executable", "Executable path must be UTF-8")
-        })?;
-        let mut arguments = vec![exe.to_owned()];
-        arguments.extend(request.arguments.clone());
         // Initialization is selected again by the supervisor after acquiring
         // the prefix lock, rather than trusting a stale registry check.
         let probe = if std::env::consts::ARCH == "x86_64" {
@@ -318,11 +341,7 @@ impl RuntimeService for LinuxRuntime {
             dxvk: None,
             vkd3d: None,
             init: Some(init),
-            launch: build(
-                wine.clone(),
-                arguments,
-                executable.parent().map(Path::to_path_buf),
-            ),
+            launch: build(wine.clone(), arguments, cwd),
             wait: build(server.clone(), vec!["-w".into()], Some(prefix.clone())),
             graceful_stop: build(
                 wine,

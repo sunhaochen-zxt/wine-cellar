@@ -423,3 +423,67 @@ target/release/examples/linux_vkd3d_smoke "$PWD/target/release/wine-cellar-core"
   ../catalog/vkd3d-proton-3.0.1-linux-x86_64.json /absolute/vkd3d-proton-3.0.1.tar.zst \
   ../catalog/vkd3d-proton-3.2-linux-x86_64.json /absolute/vkd3d-proton-3.2.tar.zst
 ```
+
+## Concurrent Wine sessions, advanced settings and native tools
+
+Linux now coordinates a single prefix lease across compatible launchers,
+rather than acquiring a separate exclusive lease for every application's
+lifetime. Concurrent launchers have independent output and exit status;
+the coordinator prepares the prefix once, retains the lock while detached
+Wine activity drains, and refuses conflicting shared runner/graphics/sync
+settings or operations from another manager. Environment stop is explicit
+and prefix-wide; individual Windows processes use the existing identity-
+checked probe.
+
+Local regression passed **40 Rust tests and 16 Flutter tests** (56 total),
+all-target Clippy, Dart analysis and a native Linux release. Coverage
+includes concurrent first launch, independent short and long launchers,
+new launch during detached-server drain, snapshot and other manager
+exclusion, shared synchronization mismatch, backward-compatible settings
+serialization, typed launcher environment/cwd/DLL/GPU flags, protected
+graphics overrides, seven native tool request variants and UI dialogs.
+Independent and bundled release core SHA-256:
+`465e3f91c1fa1b88c9c6cb0409240ebb22e73c9710ea935405ab3d41fe1ddc3d`.
+
+Real local testing used a disposable Debian 13 x86-64 QEMU guest
+(Linux 6.12, Xvfb), with the pinned Wine 10.0 WoW64 archive verified and
+installed via the real component protocol. A fresh managed prefix launched
+two long-running PE64 processes and one short PE64 process concurrently.
+The short process exited 0 and printed its per-program environment
+override and `Z:\home\cellar\run-dir` working directory while both long
+processes were still running. A synchronization change was saved but a
+new launch with conflicting server mode was refused. The probe identified
+both long-running Windows executables and terminated one by PID and
+creation time; its launcher exited while the other remained running.
+Explicit force-stop then shut down the remaining prefix.
+`REAL_MULTI_SESSION_SETTINGS_TERMINATION_PASS`.
+
+The same prefix launched the actual Winecfg and Wineconsole/cmd.exe
+tools. Each was observed in the live Windows process enumeration and
+the explicit environment force-stop completed with wineserver wait exit
+0. `REAL_NATIVE_TOOLS_PASS`, `MULTI_SESSION_GUEST_EXIT=0`.
+The guest logged virtual-disk I/O errors during powerdown, after all
+assertions and the guest exit marker; these tests are not a storage
+durability certification. Other native utility requests were exercised
+with controlled runner IPC fixtures, not full GUI interactions; real
+GPU offload, NTSync/ESync/FSync performance and additional Wine builds
+remain to be validated. No GitHub Actions ran.
+
+To repeat, install the pinned Wine 10.0 runner into a disposable data
+directory, put the built Win32 probe next to the release core, and compile
+the project-owned PE fixture:
+
+```sh
+cd core
+cargo build --release --locked --examples --bin wine-cellar-core
+x86_64-w64-mingw32-gcc -O2 tests/fixtures/multi_launch.c -o /absolute/pe/cellar-hold-a.exe
+cp /absolute/pe/cellar-hold-a.exe /absolute/pe/cellar-hold-b.exe
+cp /absolute/pe/cellar-hold-a.exe /absolute/pe/cellar-quick.exe
+mkdir -p /absolute/run-dir
+target/release/examples/linux_multi_session_smoke "$PWD/target/release/wine-cellar-core" /absolute/test-data /absolute/pe /absolute/run-dir
+target/release/examples/linux_native_tools_smoke "$PWD/target/release/wine-cellar-core" /absolute/test-data "Multi-session smoke" <managed-wine-10-runtime-id>
+```
+
+The last command expects a disposable prefix and a functioning X11 display.
+Both examples explicitly stop fixture programs; do not point them at a
+prefix that contains running personal applications.
