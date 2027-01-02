@@ -34,7 +34,7 @@ cp -r "$stage/assets/preflight-nls" "$out/apk/assets/"
 "$root/scripts/build-android-core.sh" "$out/apk/lib" "$ndk"
 "$llvm/llvm-strip" --strip-unneeded "$out/apk/lib/arm64-v8a/libwine_cellar_core.so"
 java -jar "$ecj" -1.8 -proc:none -bootclasspath "$platform" -classpath "$buildtools/core-lambda-stubs.jar" \
-    -d "$out/classes" "$bridge" $(find "$src/java" -name '*.java' -type f|sort)
+    -d "$out/classes" "$bridge" "$(dirname "$bridge")/SurfaceProvider.java" $(find "$src/java" -name '*.java' -type f|sort)
 "$buildtools/d8" --lib "$platform" --min-api 36 --output "$out/dex" $(find "$out/classes" -name '*.class' -type f|sort)
 cp "$out/dex/classes.dex" "$out/apk/"
 printf 'Hangover builder: https://github.com/piperella/Piperella-Hangover-Bionic/releases/tag/hangover-bionic-11.9-build19\nWine/Hangover: https://github.com/AndreRH/hangover\nTermux package sources: https://github.com/termux/termux-packages\n' > "$out/apk/assets/licenses/HANGOVER-SOURCE.txt"

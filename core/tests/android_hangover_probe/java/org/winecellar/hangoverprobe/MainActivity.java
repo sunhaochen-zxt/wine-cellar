@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit;
 public final class MainActivity extends Activity implements SurfaceHolder.Callback {
     private final Handler main=new Handler(Looper.getMainLooper());
     private TextView status;
-    private SurfaceView view;
+    private GuestInputView view;
     private Button start;
     private final StringBuilder transcript=new StringBuilder();
     private volatile Process wineProcess;
@@ -27,14 +27,15 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
-        TextView title=new TextView(this);title.setText("Wine Cellar · Hangover Wayland");title.setTextSize(22);root.addView(title);
-        status=new TextView(this);status.setTextIsSelectable(true);status.setText("先运行原生版本检查，再下载官方 Bionic 包约 340 MB。");root.addView(status);
+        TextView title=new TextView(this);title.setText("Wine Cellar · Wayland Input V4");title.setTextSize(22);root.addView(title);
+        status=new TextView(this);status.setTextIsSelectable(true);status.setMaxLines(5);status.setMinLines(5);status.setText("先运行原生版本检查，再下载官方 Bionic 包约 340 MB。");root.addView(status);
         LinearLayout controls=new LinearLayout(this);
         start=new Button(this);start.setText("下载并启动");start.setOnClickListener(v->launch());controls.addView(start,new LinearLayout.LayoutParams(0,-2,1));
         Button copy=new Button(this);copy.setText("复制结果");copy.setOnClickListener(v->getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Wine Wayland",transcript.toString())));controls.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
         Button sample=new Button(this);sample.setText("测画面");sample.setOnClickListener(v->sample());controls.addView(sample,new LinearLayout.LayoutParams(0,-2,1));
+        Button keyboard=new Button(this);keyboard.setText("键盘");keyboard.setOnClickListener(v->view.showKeyboard());controls.addView(keyboard,new LinearLayout.LayoutParams(0,-2,1));
         root.addView(controls);
-        view=new SurfaceView(this);view.getHolder().addCallback(this);root.addView(view,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
+        view=new GuestInputView(this);view.getHolder().addCallback(this);root.addView(view,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
     }
     private void log(String line){
         if(destroyed)return;
@@ -56,8 +57,8 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             }catch(Exception|LinkageError e){log("COMPOSITOR_FAIL="+e);}
         }
     }
-    @Override public void surfaceChanged(SurfaceHolder h,int f,int w,int height){if(CompositorEngine.running())CompositorEngine.surfaceChanged(w,height);}
-    @Override public void surfaceDestroyed(SurfaceHolder h){surfaceAvailable=false;if(CompositorEngine.running()){CompositorEngine.surfaceDestroyed();log("SURFACE_DESTROYED");}}
+    @Override public void surfaceChanged(SurfaceHolder h,int f,int w,int height){view.renderSize(w,height);if(CompositorEngine.running())CompositorEngine.surfaceChanged(w,height);}
+    @Override public void surfaceDestroyed(SurfaceHolder h){view.release();surfaceAvailable=false;if(CompositorEngine.running()){CompositorEngine.surfaceDestroyed();log("SURFACE_DESTROYED");}}
     private Map<String,String> environment(File root,File prefix)throws IOException{
         File usr=new File(root,"usr"),wine=new File(usr,"opt/hangover-wine"),tmp=new File(getFilesDir(),"wine-tmp");
         Files.createDirectories(tmp.toPath());
@@ -120,16 +121,18 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                     throw new IOException("Native launcher preflight failed; no archive downloaded");
                 File root=HangoverInstall.prepare(this,this::post);
                 if(canceled)return;
-                if(!new File(newPrefix,"system.reg").isFile()){
+                File initialized=new File(newPrefix,".cellar-initialized");
+                if(!initialized.isFile()||!new File(newPrefix,"system.reg").isFile()){
                     if(!newPrefix.exists()){post("PREFIX_SEED=START");post(HangoverInstall.nativeSeedPrefix(root.getAbsolutePath(),newPrefix.getAbsolutePath()));}
                     if(stage(root,newPrefix,"WINEBOOT","wine",240,"wineboot","--init")!=0||!new File(newPrefix,"system.reg").isFile())
                         throw new IOException("Wine prefix did not initialize");
+                    Files.write(initialized.toPath(),new byte[]{1});
                 }
                 if(stage(root,newPrefix,"WAYLAND_REG","wine",45,"reg","add","HKCU\\Software\\Wine\\Drivers","/v","Graphics","/d","wayland","/f")!=0)
                     throw new IOException("Wayland driver registry setup failed");
                 post("NOTEPAD=LAUNCH");
                 main.postDelayed(this::sample,5000);
-                stage(root,newPrefix,"NOTEPAD","wine",300,"notepad");
+                stage(root,newPrefix,"NOTEPAD","wine",1800,"notepad");
             }catch(Exception|LinkageError e){post("FAIL="+e);}
             finally{main.post(()->{busy=false;if(!destroyed)start.setEnabled(true);});}
         },"hangover-runner").start();
@@ -146,5 +149,6 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
             }b.recycle();
         },main);}catch(IllegalArgumentException e){b.recycle();log("PIXELCOPY_SURFACE_UNAVAILABLE");}
     }
+    @Override public void onWindowFocusChanged(boolean focused){if(!focused&&view!=null)view.release();super.onWindowFocusChanged(focused);}
     @Override protected void onDestroy(){destroyed=true;canceled=true;Process p=wineProcess;if(p!=null)p.destroy();if(CompositorEngine.running())CompositorEngine.stop();super.onDestroy();}
 }

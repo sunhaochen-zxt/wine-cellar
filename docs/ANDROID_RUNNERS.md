@@ -364,3 +364,53 @@ native compositor and Rust core compiled; version code 3, same signing
 certificate and package identity verified. APK SHA-256:
 `73ca4d7a6989fb0deff452769a650c23b3d6618abf35e85e0a7e3324df026586`.
 Physical Wineboot/Notepad verification remains pending.
+
+### Physical Wine Wayland result and input diagnostic 0.4 (2027-01-02)
+
+On the Xiaomi 13 (Android API 37, 4 KiB pages), the 0.3 diagnostic
+reused its verified download and seeded 1,670 prefix files
+(2,227,045,282 bytes). Wineboot displayed its actual configuration
+progress dialog, then Wine's builtin Notepad rendered a complete window.
+The compositor reported `app_id=notepad.exe`, title
+`Untitled - Notepad`, size 1080x1286, and a nonzero PixelCopy sample.
+This establishes real Wine/Wayland SHM graphical output, not merely a
+synthetic client or successful protocol callback. Optional clipboard and
+window-icon protocols remain absent; EGL lacks
+`EGL_KHR_client_get_all_proc_addresses` and OLE/RpcSs errors remain.
+Hardware 3D, audio, x86/x64 GUI compatibility and input are not yet
+device-validated.
+
+The 0.4 input diagnostic uses Piperella's existing primitive JNI inputs
+and wl_pointer/wl_keyboard seat implementation, not X11 or a second
+compositor. The pinned [Piperella Notepad++ example](https://github.com/Piperella/Piperella-Wayland-Compositor/tree/df06380a7c3ec890baf8f8385de8237ce84541ed/examples/android-notepad++)
+demonstrates touch-as-mouse/trackpad and a raw IME/evdev keyboard bridge.
+Further design references are the [Winlator touchpad](https://github.com/brunodev85/winlator-app/blob/6179f856dc9b16f6c632e4d9ca2691180af0d181/app/src/main/java/com/winlator/widget/TouchpadView.java)
+(coordinate transforms, held-button cleanup and pointer capture)
+and [GameNative touchpad](https://github.com/utkarshdalal/GameNative/blob/7d1aa3683c2f35ab7b9060b7af9a0ea972d78ddb/app/src/main/java/com/winlator/widget/TouchpadView.java)
+(gesture cancellation/multitouch arbitration). Those X11 implementations
+are architectural references only: Wine Cellar forwards through the
+existing Wayland seat.
+
+The new view translates local coordinates to render-buffer coordinates,
+implements tap/long-press/drag, forwards mouse hover/button/wheel,
+cancels in-flight gestures on multitouch and releases pressed keys/buttons
+on focus loss or surface destruction. A keyboard button requests the
+Android IME. Raw key events and committed characters representable by the
+US keymap use evdev; arbitrary Unicode/IME composition and configurable
+trackpad mode require further implementation. Wine's prefix is marked
+initialized only after a successful wineboot, rather than treating a
+partial system.reg as proof. The diagnostic retains its bounded logs.
+
+The V4 APK repack verified all 174 native/asset entries against the
+physical-tested V3, the three exact compositor JNI exports, 44 independent
+host evdev mapping checks, ZIP integrity, signature, 16 KiB alignment and
+manifest. It has a separate diagnostic application ID
+(`org.winecellar.hangoverinput`) because the previous temporary signer
+was lost in a workspace reset; V3 app data is untouched, but this separate
+app must install its own copy of the publisher runtime. No production
+signer or Linux branch change.
+
+APK SHA-256:
+`9d76ddc73aa8ee016b70b6886bf6f07c2857b2d8813ac01ec5eb9471c2dc8753`.
+Real touch navigation, keystrokes, modifiers and text selection await
+device test.

@@ -6,7 +6,7 @@ import android.os.Looper;
 import android.view.Choreographer;
 import android.view.Surface;
 
-/** Thin, display-only JNI host for the pinned Piperella native implementation. */
+/** Thin display/input JNI host for the pinned Piperella native implementation. */
 public final class CompositorEngine {
     static { System.loadLibrary("piperella_compositor"); }
     private static final Handler main = new Handler(Looper.getMainLooper());
@@ -49,6 +49,15 @@ public final class CompositorEngine {
         Choreographer.getInstance().removeFrameCallback(frame);
         long old=handle;handle=0;
         if(old!=0)nativeStop(old);
+    }
+    public static void pointer(int action,float x,float y,int buttons,long ns) {
+        if(handle!=0 && surfaceReady) SurfaceProvider.nativeDispatchMotion(handle,0x2002,action,0,x,y,buttons,ns);
+    }
+    public static void key(int evdev,boolean down,long ns) {
+        if(handle!=0) SurfaceProvider.nativeDispatchKey(handle,evdev,down?0:1,ns);
+    }
+    public static void scroll(float dx,float dy,long ns) {
+        if(handle!=0 && surfaceReady) SurfaceProvider.nativeDispatchScroll(handle,dx,dy,ns);
     }
     public static String windows() { return handle==0?"[]":nativeGetWindowList(handle); }
     private static native long nativeStart(Surface s,String socketDir,String dataDir,int w,int h,int refreshMhz);
