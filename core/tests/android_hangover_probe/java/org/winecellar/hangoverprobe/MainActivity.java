@@ -27,7 +27,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
-        TextView title=new TextView(this);title.setText("Wine Cellar · Wayland Input V5");title.setTextSize(22);root.addView(title);
+        TextView title=new TextView(this);title.setText("Wine Cellar · Wayland Input V6");title.setTextSize(22);root.addView(title);
         status=new TextView(this);status.setTextIsSelectable(true);status.setMaxLines(5);status.setMinLines(5);status.setText("先运行原生版本检查，再下载官方 Bionic 包约 340 MB。");root.addView(status);
         LinearLayout controls=new LinearLayout(this);
         start=new Button(this);start.setText("下载并启动");start.setOnClickListener(v->launch());controls.addView(start,new LinearLayout.LayoutParams(0,-2,1));

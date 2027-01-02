@@ -59,6 +59,14 @@ public final class CompositorEngine {
     public static void scroll(float dx,float dy,long ns) {
         if(handle!=0 && surfaceReady) SurfaceProvider.nativeDispatchScroll(handle,dx,dy,ns);
     }
+    public static long imeEpoch() {
+        return handle==0||!surfaceReady?0:nativeImeEpoch(handle);
+    }
+    public static int commitUtf8(byte[] text,long expected) {
+        return handle==0||!surfaceReady?(expected!=0?-1:0):nativeCommitUtf8(handle,text,expected);
+    }
+    private static native long nativeImeEpoch(long h);
+    private static native int nativeCommitUtf8(long h,byte[] text,long expected);
     public static String windows() { return handle==0?"[]":nativeGetWindowList(handle); }
     private static native long nativeStart(Surface s,String socketDir,String dataDir,int w,int h,int refreshMhz);
     private static native void nativeStop(long h);

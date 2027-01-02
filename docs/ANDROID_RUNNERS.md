@@ -439,3 +439,52 @@ Same V4 app ID/signing certificate, code 5; APK signature and 16 KiB
 zipalignment verified. SHA-256:
 `957af31d06367b357e5f7bdcbde49e0ca8acb4ca0199a1b791b318ca5b0b4882`.
 Fresh initialization with V5 remains to be device-validated.
+
+#### V6: Android IME via Wayland text-input-v3
+
+Inspection of the exact V5 APK confirmed Piperella exports its legacy
+IME JNI method and Hangover's actual winewayland driver contains
+text-input-v3 initialization, enter, enable, commit and done handlers.
+However, the pinned compositor previously sent text-input enter only
+after enable, while Wine 11.9 sends enable only after enter. The
+compositor also permitted an unrelated client's text-input object to
+refer to the current focus surface. A simple Java JNI call would
+therefore be neither reliable nor suitable for multiple windows.
+
+The focused text-input patch sends enter/leave with real keyboard
+focus (including late binding), validates the resource's owning client,
+applies enable/disable only at the client's commit, allows only one
+enabled recipient, and clears stale surface references on destruction.
+IME protocol events are marshalled through the existing dispatch queue.
+A focus epoch rejects delayed compositions after focus/enable changes,
+while the done serial is the client's commit count. The new JNI method
+accepts standard UTF-8 bytes instead of JNI modified UTF-8, preserving
+supplementary characters. No clipboard workaround or fake text events.
+
+Android's text-mode InputConnection keeps interim composition local;
+only committed candidates go to Wine. Cancellation, composition
+replacement, focus token, and deletion bookkeeping are covered by five
+host checks. Hardware and control keys retain evdev; ASCII commit fallback
+is used only when no text-input recipient exists, never for stale text.
+Guest preedit display, full surrounding-text editing, independent guest
+window activity, configurable keyboard layouts and Chinese font
+rendering remain separate tasks.
+
+The host regression invokes the actual patched text-input request
+handlers using two real libwayland client connections and asserts
+the outgoing wire events: enter-before-enable, late bind, buffered
+enable/disable, exclusive recipient, Chinese and supplementary UTF-8,
+client serial, cross-client focus transitions, queued and captured
+stale-epoch rejection, and surface/resource destruction. It passed
+both normal and address/undefined behavior sanitizer runs (cloud
+LeakSanitizer unavailable; leak checks not claimed). Native ARM64
+compositor build succeeded with both existing display patches intact;
+its DT_NEEDED list is identical to V5.
+
+The APK retains the V4/V5 package and signer; 173 runner/asset entries
+are byte-identical, with only the compositor native library replaced.
+Signature, ZIP integrity, JNI exports and 16 KiB alignment passed.
+SHA-256:
+`2e39dff688170d3dd59a4e914806df6b7e1daa2e1ae1787d9f8a95139295e69c`.
+Physical Pinyin candidate commit and cancellation remain pending, as
+does V5 fresh-prefix recovery on device.

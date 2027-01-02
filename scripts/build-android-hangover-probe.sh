@@ -19,7 +19,7 @@ rm -f "$out/apk/lib/arm64-v8a/libcellar_wl_probe.so"
 patched="$out/piperella-patched"
 mkdir -p "$patched" "$out/empty-aidl"
 git -C "$piperella" archive HEAD | tar -x -C "$patched"
-(cd "$patched" && git apply "$root/core/tests/android_wayland_probe/patches/piperella-context-recreation.patch" && git apply "$src/viewport-pending-buffer.patch")
+(cd "$patched" && git apply "$root/core/tests/android_wayland_probe/patches/piperella-context-recreation.patch" && git apply "$src/viewport-pending-buffer.patch" && git apply "$src/text-input-focus.patch")
 cmake="$sdk/cmake/3.22.1/bin"
 "$cmake/cmake" -S "$patched/android/src/main/cpp" -B "$out/piperella-build" -G Ninja -DCMAKE_MAKE_PROGRAM="$cmake/ninja"     -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a     -DANDROID_PLATFORM=android-35 -DANDROID_STL=c++_shared -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON     -DCMAKE_BUILD_TYPE=Release -Daidl_source_output_dir="$out/empty-aidl"
 "$cmake/cmake" --build "$out/piperella-build" -j 5

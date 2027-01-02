@@ -1,0 +1,408 @@
+diff --git a/android/src/main/cpp/activation.cpp b/android/src/main/cpp/activation.cpp
+index e4b3866..5612d3c 100644
+--- a/android/src/main/cpp/activation.cpp
++++ b/android/src/main/cpp/activation.cpp
+@@ -90,17 +90,20 @@ static void act_activate(wl_client* client, wl_resource*, const char* token, wl_
+             uint32_t serial = wl_display_next_serial(st->display);
+             if (st->seat.kbd.focus) {
+                 for (auto* kres : st->seat.kbd.resources)
+-                    wl_keyboard_send_leave(kres, serial, st->seat.kbd.focus->resource);
++                    if (wl_resource_get_client(kres) == wl_resource_get_client(st->seat.kbd.focus->resource))
++                        wl_keyboard_send_leave(kres, serial, st->seat.kbd.focus->resource);
+             }
+             for (auto& t : st->toplevels) {
+                 if (t->surface == st->seat.kbd.focus) t->focused = false;
+             }
+             st->seat.kbd.focus = s;
++            text_input_focus_changed(st, s);
+             st->seat.kbd.enter_serial = serial;
+             wl_array keys;
+             wl_array_init(&keys);
+             for (auto* kres : st->seat.kbd.resources)
+-                wl_keyboard_send_enter(kres, serial, s->resource, &keys);
++                if (wl_resource_get_client(kres) == wl_resource_get_client(s->resource))
++                    wl_keyboard_send_enter(kres, serial, s->resource, &keys);
+             wl_array_release(&keys);
+         }
+         LOGI("xdg_activation: focused surface %p (token=%s)", static_cast<void*>(s), token);
+diff --git a/android/src/main/cpp/jni_bridge.cpp b/android/src/main/cpp/jni_bridge.cpp
+index 2c4d7db..6c0c3f8 100644
+--- a/android/src/main/cpp/jni_bridge.cpp
++++ b/android/src/main/cpp/jni_bridge.cpp
+@@ -358,6 +358,25 @@ Java_com_piperella_compositor_TextInputBridge_nativeIMECommit(
+     }
+ }
+ 
++// Wine Cellar's bridge passes standard UTF-8 bytes, not JNI Modified UTF-8.
++extern "C" JNIEXPORT jint JNICALL
++Java_com_piperella_compositor_CompositorEngine_nativeCommitUtf8(
++        JNIEnv* env, jclass, jlong handle, jbyteArray bytes, jlong expected) {
++    if (!handle || !bytes) return JNI_FALSE;
++    jsize len = env->GetArrayLength(bytes);
++    if (len <= 0 || len > 4000) return JNI_FALSE;
++    std::string text(static_cast<size_t>(len), '\0');
++    env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte*>(text.data()));
++    if (env->ExceptionCheck() || text.find('\0') != std::string::npos) return JNI_FALSE;
++    return compositor_ime_commit_text_for_epoch(reinterpret_cast<CompositorHandle*>(handle), text.c_str(), static_cast<uint64_t>(expected));
++}
++
++extern "C" JNIEXPORT jlong JNICALL
++Java_com_piperella_compositor_CompositorEngine_nativeImeEpoch(
++        JNIEnv*, jclass, jlong handle) {
++    return static_cast<jlong>(compositor_ime_focus_epoch(reinterpret_cast<CompositorHandle*>(handle)));
++}
++
+ // Called from text_input.cpp when a Wayland client enables/disables the IME.
+ extern "C" void droiddeck_jni_request_soft_keyboard(bool show) {
+     if (!g_jvm || !g_ime_bridge || !g_mid_request_ime) return;
+diff --git a/android/src/main/cpp/labwc.h b/android/src/main/cpp/labwc.h
+index 7772267..63c449e 100644
+--- a/android/src/main/cpp/labwc.h
++++ b/android/src/main/cpp/labwc.h
+@@ -114,6 +114,9 @@ void compositor_ime_set_preedit_string(struct CompositorHandle* h,
+                                        int32_t cursor_begin,
+                                        int32_t cursor_end);
+ void compositor_ime_commit_text(struct CompositorHandle* h, const char* utf8);
++int compositor_ime_commit_text_if_ready(struct CompositorHandle* h, const char* utf8);
++uint64_t compositor_ime_focus_epoch(struct CompositorHandle* h);
++int compositor_ime_commit_text_for_epoch(struct CompositorHandle* h, const char* utf8, uint64_t expected);
+ 
+ // HDR — toggle HDR output mode. enabled=true sets BT.2020 PQ color space
+ // on the EGL surface and ANativeWindow; false reverts to sRGB. Returns true
+@@ -474,6 +477,7 @@ struct Seat {
+     TouchState    touch;
+     std::vector<wl_resource*> bound_seats;   // wl_seat resources
+     std::vector<TextInput>    text_inputs;
++    uint64_t                 ime_epoch = 0; // invalidates queued text on focus change
+ };
+ 
+ struct DataDevice {
+@@ -676,6 +680,9 @@ bool data_device_globals_register(State* st);
+ bool viewporter_globals_register(State* st);
+ bool decoration_globals_register(State* st);
+ bool text_input_globals_register(State* st);
++// Dispatch thread, with scene_mutex held.
++void text_input_focus_changed(State* st, Surface* focus);
++void text_input_surface_destroyed(State* st, Surface* surface);
+ bool xdg_output_globals_register(State* st);
+ // Re-send xdg_output state to all bound resources (called on resize).
+ void xdg_output_update_all(State* st);
+diff --git a/android/src/main/cpp/seat.cpp b/android/src/main/cpp/seat.cpp
+index cf58f67..e8466ec 100644
+--- a/android/src/main/cpp/seat.cpp
++++ b/android/src/main/cpp/seat.cpp
+@@ -742,6 +742,7 @@ void compositor_clear_keyboard_focus(State* st) {
+             wl_keyboard_send_leave(kres, serial, st->seat.kbd.focus->resource);
+         }
+     }
++    text_input_focus_changed(st, nullptr);
+     st->seat.kbd.focus = nullptr;
+     for (auto& t : st->toplevels) t->focused = false;
+     st->focused_toplevel = nullptr;
+@@ -789,6 +790,7 @@ static void set_keyboard_focus(State* st, Toplevel* tl) {
+         }
+         wl_array_release(&keys);
+         st->seat.kbd.focus = tl->surface;
++        text_input_focus_changed(st, tl->surface);
+         st->seat.kbd.enter_serial = serial;
+ 
+         // Fix 1: Per spec, wl_keyboard.modifiers MUST follow wl_keyboard.enter.
+diff --git a/android/src/main/cpp/surface.cpp b/android/src/main/cpp/surface.cpp
+index c7dce31..1076351 100644
+--- a/android/src/main/cpp/surface.cpp
++++ b/android/src/main/cpp/surface.cpp
+@@ -1153,6 +1153,7 @@ void surface_destroy_state(State* st, Surface* s) {
+     // kbd.focus->resource); a client destroying a focused surface — which Wine
+     // does constantly — would otherwise leave a dangling pointer that the next
+     // input event turns into a use-after-free.
++    text_input_surface_destroyed(st, s);
+     if (st->seat.kbd.focus == s)                    st->seat.kbd.focus = nullptr;
+     if (st->seat.ptr.focus == s)                    st->seat.ptr.focus = nullptr;
+     if (st->seat.ptr.focused_surface == s->resource) st->seat.ptr.focused_surface = nullptr;
+diff --git a/android/src/main/cpp/text_input.cpp b/android/src/main/cpp/text_input.cpp
+index f4dd3e6..61a4d50 100644
+--- a/android/src/main/cpp/text_input.cpp
++++ b/android/src/main/cpp/text_input.cpp
+@@ -5,18 +5,9 @@
+ // calls compositor_ime_commit_text() which forwards via this protocol's
+ // commit_string + done sequence.
+ //
+-// Protocol conformance fixes (C10):
+-//  C10-01/02: enable/disable set pending_enabled (double-buffered); the state
+-//    is applied on commit(), matching the zwp_text_input_v3 spec pattern where
+-//    all state is triple-buffered and only takes effect after commit.
+-//  C10-03/04: enter/leave events are sent from commit() based on the enable
+-//    state transition and current keyboard focus — NOT from enable()/disable().
+-//  C10-05: duplicate enable() calls (pending_enabled already true) are no-ops.
+-//  C10-07: compositor_ime_commit_text / set_preedit_string filter to the
+-//    text_input whose focus surface matches the current keyboard focus, rather
+-//    than broadcasting to all enabled text inputs.
+-//  C10-A1: serial is incremented BEFORE sending zwp_text_input_v3.done so
+-//    that done.serial matches the client's commit count (spec §3.6).
++// Focus follows the keyboard seat. Enter precedes enable; text and
++// serial go only to one enabled, same-client focused text-input object.
++// UI-thread commits are marshalled to the dispatch thread.
+ 
+ #include "labwc.h"
+ 
+@@ -49,29 +40,34 @@ TextInput* find_for_resource(State* st, wl_resource* r) {
+     return nullptr;
+ }
+ 
++// Resource ownership is essential: a wl_surface ID is meaningful only
++// within its owning client. Callers hold scene_mutex on the dispatch thread.
++bool owns_focus(const TextInput& ti, Surface* focus) {
++    return focus && focus->resource && ti.resource &&
++           wl_resource_get_client(ti.resource) == wl_resource_get_client(focus->resource);
++}
++TextInput* active_input(State* st) {
++    for (auto& ti : st->seat.text_inputs)
++        if (ti.enabled && ti.focus == st->seat.kbd.focus &&
++            owns_focus(ti, ti.focus)) return &ti;
++    return nullptr;
++}
++
+ void ti_destroy(wl_client*, wl_resource* r) { wl_resource_destroy(r); }
+ 
+ void ti_enable(wl_client*, wl_resource* r) {
+     auto* st = g_state;
+     if (!st) return;
+-    if (auto* ti = find_for_resource(st, r)) {
+-        if (ti->pending_enabled) return;   // C10-05: no-op on duplicate enable
+-        ti->pending_enabled = true;        // C10-01: buffered; applied on commit
+-        // NOTE: do NOT send enter here; enter is sent from ti_commit once the
+-        // double-buffered state is applied (C10-03).
+-    }
+-    droiddeck_jni_request_soft_keyboard(true);
++    std::lock_guard<std::mutex> lock(st->scene_mutex);
++    if (auto* ti = find_for_resource(st, r))
++        ti->pending_enabled = ti->focus == st->seat.kbd.focus && owns_focus(*ti, ti->focus);
+ }
+ 
+ void ti_disable(wl_client*, wl_resource* r) {
+     auto* st = g_state;
+     if (!st) return;
+-    if (auto* ti = find_for_resource(st, r)) {
+-        ti->pending_enabled = false;       // C10-02: buffered; applied on commit
+-        // NOTE: do NOT send leave here; leave is sent from ti_commit once the
+-        // double-buffered state is applied (C10-04).
+-    }
+-    droiddeck_jni_request_soft_keyboard(false);
++    std::lock_guard<std::mutex> lock(st->scene_mutex);
++    if (auto* ti = find_for_resource(st, r)) ti->pending_enabled = false;
+ }
+ 
+ void ti_set_surrounding_text(wl_client*, wl_resource*, const char*, int32_t, int32_t) {}
+@@ -82,28 +78,19 @@ void ti_set_cursor_rectangle(wl_client*, wl_resource*, int32_t, int32_t, int32_t
+ void ti_commit(wl_client*, wl_resource* r) {
+     auto* st = g_state;
+     if (!st) return;
++    std::lock_guard<std::mutex> lock(st->scene_mutex);
+     if (auto* ti = find_for_resource(st, r)) {
+-        // C10-01/02: apply double-buffered enable state.
+         bool was_enabled = ti->enabled;
+-        ti->enabled = ti->pending_enabled;
+-
+-        // C10-03: send enter when transitioning from disabled→enabled and there
+-        // is a focused surface.
+-        if (ti->enabled && !was_enabled && st->seat.kbd.focus) {
+-            ti->focus = st->seat.kbd.focus;
+-            zwp_text_input_v3_send_enter(r, ti->focus->resource);
++        auto* active = active_input(st);
++        // Enable follows enter (not vice versa) and takes effect on commit.
++        ti->enabled = ti->pending_enabled && ti->focus == st->seat.kbd.focus &&
++                      owns_focus(*ti, ti->focus) && (!active || active == ti);
++        if (!ti->enabled) ti->pending_enabled = false;
++        ++ti->serial;
++        if (ti->enabled != was_enabled) {
++            ++st->seat.ime_epoch;
++            droiddeck_jni_request_soft_keyboard(ti->enabled);
+         }
+-        // C10-04: send leave when transitioning from enabled→disabled.
+-        else if (!ti->enabled && was_enabled && ti->focus) {
+-            zwp_text_input_v3_send_leave(r, ti->focus->resource);
+-            ti->focus = nullptr;
+-        }
+-
+-        // C10-A1: increment serial BEFORE sending done so that done.serial
+-        // equals the client's commit count (spec §3.6: "The serial is the
+-        // same as the serial from the last commit request").
+-        ti->serial++;
+-        zwp_text_input_v3_send_done(r, ti->serial);
+     }
+ }
+ 
+@@ -121,21 +108,34 @@ const struct zwp_text_input_v3_interface ti_impl = {
+ void ti_resource_destroy(wl_resource* r) {
+     auto* st = g_state;
+     if (!st) return;
++    std::lock_guard<std::mutex> lock(st->scene_mutex);
+     auto& v = st->seat.text_inputs;
++    if (auto* ti = find_for_resource(st, r); ti && ti->enabled) {
++        ++st->seat.ime_epoch;
++        droiddeck_jni_request_soft_keyboard(false);
++    }
+     v.erase(std::remove_if(v.begin(), v.end(),
+-        [&](const TextInput& t){ return t.resource == r; }),
+-        v.end());
++        [&](const TextInput& t){ return t.resource == r; }), v.end());
+ }
+ 
+ void mgr_destroy(wl_client*, wl_resource* r) { wl_resource_destroy(r); }
+-void mgr_get_text_input(wl_client* c, wl_resource* /*mgr*/, uint32_t id,
+-                        wl_resource* /*seat*/) {
++void mgr_get_text_input(wl_client* c, wl_resource* mgr, uint32_t id,
++                        wl_resource* seat) {
++    auto* st = g_state;
++    if (!st || !seat || wl_resource_get_client(seat) != c) return;
+     wl_resource* r = wl_resource_create(c, &zwp_text_input_v3_interface,
+                                         TI_VERSION, id);
+     if (!r) { wl_client_post_no_memory(c); return; }
+     wl_resource_set_implementation(r, &ti_impl, nullptr, ti_resource_destroy);
+-    auto* st = g_state;
+-    if (st) st->seat.text_inputs.push_back(TextInput{ r, nullptr, false, false, 0 });
++    std::lock_guard<std::mutex> lock(st->scene_mutex);
++    st->seat.text_inputs.push_back(TextInput{ r, nullptr, false, false, 0 });
++    // Late bind can occur after keyboard focus has already been established.
++    auto& ti = st->seat.text_inputs.back();
++    if (owns_focus(ti, st->seat.kbd.focus)) {
++        ti.focus = st->seat.kbd.focus;
++        zwp_text_input_v3_send_enter(r, ti.focus->resource);
++    }
++    (void)mgr;
+ }
+ const struct zwp_text_input_manager_v3_interface mgr_impl = {
+     mgr_destroy,
+@@ -159,6 +159,36 @@ bool text_input_globals_register(State* st) {
+     return st->g_text_input != nullptr;
+ }
+ 
++void text_input_focus_changed(State* st, Surface* focus) {
++    bool disabled = false;
++    for (auto& ti : st->seat.text_inputs) {
++        Surface* next = owns_focus(ti, focus) ? focus : nullptr;
++        if (ti.focus == next) continue;
++        if (owns_focus(ti, ti.focus))
++            zwp_text_input_v3_send_leave(ti.resource, ti.focus->resource);
++        disabled |= ti.enabled;
++        ti.enabled = ti.pending_enabled = false;
++        ti.focus = next;
++        if (next) zwp_text_input_v3_send_enter(ti.resource, next->resource);
++    }
++    ++st->seat.ime_epoch;
++    if (disabled) droiddeck_jni_request_soft_keyboard(false);
++}
++
++void text_input_surface_destroyed(State* st, Surface* surface) {
++    // The resource is already being destroyed: never send its ID in leave.
++    bool disabled = false, changed = false;
++    for (auto& ti : st->seat.text_inputs) {
++        if (ti.focus != surface) continue;
++        changed = true;
++        disabled |= ti.enabled;
++        ti.enabled = ti.pending_enabled = false;
++        ti.focus = nullptr;
++    }
++    if (changed) ++st->seat.ime_epoch;
++    if (disabled) droiddeck_jni_request_soft_keyboard(false);
++}
++
+ extern "C" void compositor_ime_set_active(CompositorHandle* h, int active) {
+     auto* st = reinterpret_cast<State*>(h);
+     if (!st) return;
+@@ -172,33 +202,56 @@ extern "C" void compositor_ime_set_preedit_string(CompositorHandle* h,
+                                                   int32_t cursor_end) {
+     auto* st = reinterpret_cast<State*>(h);
+     if (!st || !preedit_text) return;
+-    std::lock_guard<std::mutex> g(st->scene_mutex);
+-    for (auto& ti : st->seat.text_inputs) {
+-        if (!ti.enabled || !ti.resource || !ti.focus) continue;
+-        // C10-07: only deliver to the text_input whose focus surface is the
+-        // current keyboard focus surface (not all enabled text inputs).
+-        if (ti.focus != st->seat.kbd.focus) continue;
+-        // Per zwp_text_input_v3 spec: send preedit_string to show
+-        // composition preview, then done to commit the state.
+-        zwp_text_input_v3_send_preedit_string(ti.resource, preedit_text,
+-                                              cursor_begin, cursor_end);
+-        zwp_text_input_v3_send_done(ti.resource, ti.serial);
++    uint64_t epoch;
++    {
++        std::lock_guard<std::mutex> g(st->scene_mutex);
++        if (!active_input(st)) return;
++        epoch = st->seat.ime_epoch;
+     }
++    post_to_dispatch(st, [st, epoch, text=std::string(preedit_text), cursor_begin, cursor_end]() {
++        std::lock_guard<std::mutex> g(st->scene_mutex);
++        if (epoch != st->seat.ime_epoch) return;
++        if (auto* ti = active_input(st)) {
++            zwp_text_input_v3_send_preedit_string(ti->resource, text.c_str(), cursor_begin, cursor_end);
++            zwp_text_input_v3_send_done(ti->resource, ti->serial);
++        }
++    });
+ }
+ 
+-extern "C" void compositor_ime_commit_text(CompositorHandle* h, const char* utf8) {
++extern "C" uint64_t compositor_ime_focus_epoch(CompositorHandle* h) {
+     auto* st = reinterpret_cast<State*>(h);
+-    if (!st || !utf8) return;
++    if (!st) return 0;
+     std::lock_guard<std::mutex> g(st->scene_mutex);
+-    for (auto& ti : st->seat.text_inputs) {
+-        if (!ti.enabled || !ti.resource || !ti.focus) continue;
+-        // C10-07: only send to text_input whose focus surface is the current
+-        // keyboard focus surface.
+-        if (ti.focus != st->seat.kbd.focus) continue;
+-        zwp_text_input_v3_send_commit_string(ti.resource, utf8);
+-        // serial is NOT incremented here: it must match the client's commit
+-        // count.  It is only incremented in ti_commit() when the client sends
+-        // commit.
+-        zwp_text_input_v3_send_done(ti.resource, ti.serial);
++    return active_input(st) ? st->seat.ime_epoch : 0;
++}
++extern "C" int compositor_ime_commit_text_for_epoch(CompositorHandle* h, const char* utf8, uint64_t expected) {
++    auto* st = reinterpret_cast<State*>(h);
++    if (!st || !utf8 || !*utf8 || std::char_traits<char>::length(utf8) > 4000) return 0;
++    uint64_t epoch;
++    {
++        std::lock_guard<std::mutex> g(st->scene_mutex);
++        if (expected && expected != st->seat.ime_epoch) return -1;
++        if (!active_input(st)) return expected ? -1 : 0;
++        epoch = st->seat.ime_epoch;
+     }
++    // Like pointer/key events, all protocol output belongs to the dispatch
++    // thread. Freeze the focus generation, dropping stale composition rather
++    // than sending it to whichever client happens to gain focus next.
++    post_to_dispatch(st, [st, epoch, text=std::string(utf8)]() {
++        std::lock_guard<std::mutex> g(st->scene_mutex);
++        if (epoch != st->seat.ime_epoch) return;
++        if (auto* ti = active_input(st)) {
++            zwp_text_input_v3_send_commit_string(ti->resource, text.c_str());
++            zwp_text_input_v3_send_done(ti->resource, ti->serial);
++        }
++    });
++    return 1;
++}
++
++extern "C" int compositor_ime_commit_text_if_ready(CompositorHandle* h, const char* utf8) {
++    return compositor_ime_commit_text_for_epoch(h, utf8, 0);
++}
++
++extern "C" void compositor_ime_commit_text(CompositorHandle* h, const char* utf8) {
++    (void)compositor_ime_commit_text_if_ready(h, utf8);
+ }
+diff --git a/android/src/main/cpp/xdg_shell.cpp b/android/src/main/cpp/xdg_shell.cpp
+index ac670f6..6281c2d 100644
+--- a/android/src/main/cpp/xdg_shell.cpp
++++ b/android/src/main/cpp/xdg_shell.cpp
+@@ -235,7 +235,10 @@ void toplevel_resource_destroy(wl_resource* r) {
+         LOGI("Focused toplevel destroyed (pid=%d app_id=\"%s\" title=\"%s\")",
+              t->client_pid, t->app_id.c_str(), t->title.c_str());
+     }
+-    if (st->seat.kbd.focus == t->surface) st->seat.kbd.focus = nullptr;
++    if (st->seat.kbd.focus == t->surface) {
++        text_input_focus_changed(st, nullptr);
++        st->seat.kbd.focus = nullptr;
++    }
+     // C04-A3: prevent decoration callbacks from dereferencing freed Toplevel*.
+     // The deco_resource_destroy callback will clear t->decoration when the
+     // decoration resource is later destroyed by the client or display teardown.
