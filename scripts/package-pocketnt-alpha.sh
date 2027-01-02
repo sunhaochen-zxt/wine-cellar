@@ -40,10 +40,19 @@ mv "$old" "$temp/$name";d="$temp/$name"
 cp "$aot" "$d/lib/libapp.so"
 cp app/assets/l10n/zh_CN.json "$d/data/flutter_assets/assets/l10n/zh_CN.json"
 cp app/assets/fonts/CellarHanUI-Regular.otf "$d/data/flutter_assets/assets/fonts/CellarHanUI-Regular.otf"
+# Use current Flutter-generated manifests and copy the exact local icon assets.
+# The original base bundle did not contain the Solar vectors.
+assets=app/build/unit_test_assets
+test -s "$assets/FontManifest.json"
+test -s "$assets/AssetManifest.bin"
+diff -qr app/assets/icons "$assets/assets/icons"
+cp "$assets/FontManifest.json" "$assets/AssetManifest.bin" "$d/data/flutter_assets/"
+mkdir -p "$d/data/flutter_assets/assets/icons"
+cp -a app/assets/icons/. "$d/data/flutter_assets/assets/icons/"
 if [[ -n "$native" ]]; then
   cp "$native/wine_cellar" "$d/wine_cellar"
   cp "$native/lib/libdynamic_color_plugin.so" "$d/lib/libdynamic_color_plugin.so"
-  cp "$native/NOTICES.Z" "$d/data/flutter_assets/NOTICES.Z"
+  cp "$assets/NOTICES.Z" "$d/data/flutter_assets/NOTICES.Z"
 fi
 cp core/target/release/wine-cellar-core "$d/wine-cellar-core"
 cp "$sdk/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf" "$d/data/flutter_assets/fonts/MaterialIcons-Regular.otf"

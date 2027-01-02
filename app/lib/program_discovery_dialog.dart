@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'cellar_icons.dart';
+
 import 'cellar_localizations.dart';
 
 import 'core/client.dart';
@@ -177,7 +179,7 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
               children: [
                 OutlinedButton.icon(
                   onPressed: _busy ? null : () => _operation(() async {}),
-                  icon: const Icon(Icons.refresh),
+                  icon: const CellarIcon(CellarIcons.refresh),
                   label: Text(context.tr("Refresh Start Menu")),
                 ),
                 const SizedBox(width: 12),
@@ -231,7 +233,7 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
                           (p) => _showIgnored || !p.ignored,
                         ))
                           ListTile(
-                            leading: const Icon(Icons.apps_outlined),
+                            leading: const CellarIcon(CellarIcons.appsOutlined),
                             title: Text(candidate.name),
                             subtitle: SelectableText(
                               context.tr("{0}\n{1}\nArgs: {2}{3}{4}{5}", [

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:wine_cellar/core/models.dart';
 import 'package:wine_cellar/core/pocketnt_client.dart';
 import 'package:wine_cellar/main.dart';
+import 'package:wine_cellar/pocketnt_panel.dart';
 
 import 'widget_test.dart' show MockCellar, openBottle;
 
@@ -119,6 +120,25 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('resizing keeps the PocketNT provider instance', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = DualEngineMock();
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('PocketNT · Alpha'));
+    await tester.pumpAndSettle();
+    final provider = tester.state(find.byType(PocketNtPanel));
+    await tester.binding.setSurfaceSize(const Size(390, 900));
+    await tester.pumpAndSettle();
+    expect(tester.state(find.byType(PocketNtPanel)), same(provider));
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    await tester.pumpAndSettle();
+    expect(tester.state(find.byType(PocketNtPanel)), same(provider));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('PocketNT is hidden with an older core', (tester) async {
     final mock = DualEngineMock()..pocketSupported = false;

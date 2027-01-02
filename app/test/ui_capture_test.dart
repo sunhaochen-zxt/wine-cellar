@@ -5,6 +5,8 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import 'package:wine_cellar/cellar_icons.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -39,6 +41,15 @@ void main() {
       final icons = FontLoader('MaterialIcons')
         ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
       await icons.load();
+      // Pre-decode all local vector assets so captures never catch a placeholder.
+      for (final icon in CellarIcons.values) {
+        for (final bold in [false, true]) {
+          await SvgAssetLoader(
+            icon.asset(bold: bold),
+            assetBundle: rootBundle,
+          ).loadBytes(null);
+        }
+      }
     });
     await tester.binding.setSurfaceSize(const Size(1320, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -97,6 +108,9 @@ void main() {
     await tester.pumpAndSettle();
 
     Future<void> capture(String name) async {
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      });
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       await tester.runAsync(() async {
@@ -133,11 +147,15 @@ void main() {
     await tester.tap(find.text('Bottles').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Wine'));
+    await tester.pumpAndSettle();
+    await openBottle(tester, office.id);
     await capture('06-dark');
     tester.binding.platformDispatcher.platformBrightnessTestValue =
         Brightness.light;
     await tester.binding.setSurfaceSize(const Size(390, 900));
-    await capture('07-compact');
+    await capture('07-compact-detail');
+    await tester.tap(find.byTooltip('所有 Bottles'));
+    await capture('08-compact-list');
     await tester.pumpWidget(const SizedBox.shrink());
   }, skip: output == null);
 }

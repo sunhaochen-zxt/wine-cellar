@@ -94,6 +94,26 @@ def verify_payload(bundle: Path):
         if not (bundle / path).is_file():
             raise ValueError(f"Missing package file: {path}")
 
+    font_manifest = bundle / "data/flutter_assets/FontManifest.json"
+    if font_manifest.is_file():
+        families = json.loads(font_manifest.read_text())
+        for family in families:
+            for font in family.get("fonts", []):
+                asset = font.get("asset", "")
+                if not asset or not (bundle / "data/flutter_assets" / asset).is_file():
+                    raise ValueError(f"Missing font asset: {asset}")
+    icons = bundle / "data/flutter_assets/assets/icons"
+    if icons.is_dir():
+        for filename in ("SOLAR-ATTRIBUTION.txt", "CC-BY-4.0.txt"):
+            if not (icons / filename).is_file():
+                raise ValueError(f"Missing Solar attribution or license: {filename}")
+        vectors = list((icons / "solar").glob("*.svg"))
+        if not vectors:
+            raise ValueError("Missing Solar icon vectors")
+        for icon in vectors:
+            if not icon.read_text().startswith("<svg "):
+                raise ValueError(f"Invalid SVG asset: {icon}")
+
 
 def ipc_once(core: Path, data: Path, requests: list[dict]) -> list[dict]:
     contents = "".join(

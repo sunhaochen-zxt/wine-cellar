@@ -1744,8 +1744,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(mock.environments.single.defaultRuntimeId, 'managed-default');
       expect(mock.environments.single.managedRuntimeId, isNull);
-      expect(find.textContaining('Default: Preferred Wine'), findsOneWidget);
+      expect(find.text('Default: Preferred Wine'), findsOneWidget);
       await tester.ensureVisible(find.text('Run EXE'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Run EXE'));
       await tester.pumpAndSettle();
       expect(find.text('Preferred Wine'), findsOneWidget);
@@ -1827,7 +1828,7 @@ void main() {
       await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
       expect(mock.environments.single.id, env.id);
-      expect(find.text('Renamed environment'), findsOneWidget);
+      expect(find.text('Renamed environment'), findsWidgets);
       await tester.tap(find.text('Library'));
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Edit shortcut'));

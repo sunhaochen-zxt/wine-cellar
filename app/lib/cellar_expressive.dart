@@ -2,6 +2,8 @@
 import 'package:material_3_expressive/material_3_expressive.dart' as m3e;
 import 'package:material_ui/material_ui.dart';
 
+import 'cellar_icons.dart';
+
 /// UI-only adapters. Expressive controls derive their palette and type scale
 /// from Cellar's Material theme; no platform dynamic-colour call is made here.
 /// Keeping these at the widget boundary avoids coupling runtime APIs to a UI kit.
@@ -12,11 +14,12 @@ class CellarExpressiveAction extends StatelessWidget {
     required this.icon,
     required this.label,
     this.tonal = false,
+    this.prominent = false,
   });
 
   final VoidCallback? onPressed;
   final Widget icon, label;
-  final bool tonal;
+  final bool tonal, prominent;
 
   @override
   Widget build(BuildContext context) => m3e.M3EButton.icon(
@@ -24,8 +27,8 @@ class CellarExpressiveAction extends StatelessWidget {
     icon: icon,
     label: label,
     style: tonal ? m3e.M3EButtonStyle.tonal : m3e.M3EButtonStyle.filled,
-    size: m3e.M3EButtonSize.sm,
-    shape: m3e.M3EButtonShape.square,
+    size: prominent ? m3e.M3EButtonSize.md : m3e.M3EButtonSize.sm,
+    shape: m3e.M3EButtonShape.round,
     // The semantic and keyboard target remain provided by the M3E control.
     enableFeedback: true,
   );
@@ -41,7 +44,7 @@ class CellarExpressiveNavigation extends StatelessWidget {
     required this.rail,
     this.expanded = false,
   });
-  final List<(IconData, String)> destinations;
+  final List<(CellarIcons, String)> destinations;
   final int selectedIndex;
   final ValueChanged<int> onSelected;
   final bool rail, expanded;
@@ -66,16 +69,22 @@ class CellarExpressiveNavigation extends StatelessWidget {
               ? m3e.M3ENavigationRailType.alwaysExpand
               : m3e.M3ENavigationRailType.alwaysCollapse,
           expandedWidth: 220,
+          // The rail is a separate pane. Do not observe horizontal scroll
+          // notifications from text editors in sibling panes during layout.
+          scrollUnder: false,
           background: colors.surfaceContainerLow,
           selectedIndex: selectedIndex,
           onDestinationSelected: onSelected,
           sections: [
             m3e.M3ENavigationRailSection(
               destinations: [
-                for (final d in destinations)
+                for (var i = 0; i < destinations.length; i++)
                   m3e.M3ENavigationRailDestination(
-                    icon: Icon(d.$1),
-                    label: d.$2,
+                    icon: CellarIcon(
+                      destinations[i].$1,
+                      bold: i == selectedIndex,
+                    ),
+                    label: destinations[i].$2,
                   ),
               ],
             ),
@@ -85,14 +94,17 @@ class CellarExpressiveNavigation extends StatelessWidget {
     }
     return m3e.M3ENavigationBar(
       autoLayout: false,
-      size: m3e.M3ENavBarSize.small,
-      density: m3e.M3ENavBarDensity.compact,
-      backgroundColor: colors.surfaceContainerLowest,
+      size: m3e.M3ENavBarSize.medium,
+      density: m3e.M3ENavBarDensity.regular,
+      backgroundColor: colors.surfaceContainerLow,
       selectedIndex: selectedIndex,
       onDestinationSelected: onSelected,
       destinations: [
-        for (final d in destinations)
-          m3e.M3ENavigationBarDestination(icon: Icon(d.$1), label: d.$2),
+        for (var i = 0; i < destinations.length; i++)
+          m3e.M3ENavigationBarDestination(
+            icon: CellarIcon(destinations[i].$1, bold: i == selectedIndex),
+            label: destinations[i].$2,
+          ),
       ],
     );
   }
@@ -105,19 +117,21 @@ class CellarExpressiveCard extends StatelessWidget {
     super.key,
     required this.onPressed,
     required this.child,
+    this.selected = false,
+    this.compact = false,
   });
   final VoidCallback onPressed;
   final Widget child;
+  final bool selected, compact;
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: m3e.M3ECard(
-        variant: m3e.M3ECardVariant.outlined,
-        color: colors.surfaceContainerLowest,
-        borderRadius: BorderRadius.circular(12),
-        border: BorderSide(color: colors.outlineVariant),
+        variant: m3e.M3ECardVariant.filled,
+        color: selected ? colors.secondaryContainer : colors.surfaceContainer,
+        borderRadius: BorderRadius.circular(compact ? 22 : 28),
         padding: EdgeInsets.zero,
         onPressed: onPressed,
         child: child,
@@ -137,36 +151,30 @@ class CellarExpressiveProgress extends StatelessWidget {
   );
 }
 
-/// Two explicit, mutually exclusive engine views. A bounded width keeps the
-/// expressive segmented control from stretching across a desktop workspace.
-class CellarEnginePicker extends StatelessWidget {
+/// Render only registered engines. The picker does not know individual engine
+/// names or assume exactly two backends; capability checks belong to the caller.
+class CellarEnginePicker<T> extends StatelessWidget {
   const CellarEnginePicker({
     super.key,
-    required this.pocketNt,
+    required this.engines,
+    required this.selected,
     required this.onSelected,
   });
-  final bool pocketNt;
-  final ValueChanged<bool> onSelected;
+  final List<(T, CellarIcons, String)> engines;
+  final T selected;
+  final ValueChanged<T> onSelected;
 
   @override
   Widget build(BuildContext context) => Align(
     alignment: Alignment.centerLeft,
     child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 360),
-      child: m3e.M3ESegmentedButton<bool>(
-        segments: const [
-          m3e.M3ESegment(
-            value: false,
-            icon: Icon(Icons.wine_bar_outlined),
-            label: 'Wine',
-          ),
-          m3e.M3ESegment(
-            value: true,
-            icon: Icon(Icons.desktop_windows_outlined),
-            label: 'PocketNT · Alpha',
-          ),
+      constraints: BoxConstraints(maxWidth: engines.length > 2 ? 520 : 360),
+      child: m3e.M3ESegmentedButton<T>(
+        segments: [
+          for (final (id, icon, label) in engines)
+            m3e.M3ESegment(value: id, icon: CellarIcon(icon), label: label),
         ],
-        selected: {pocketNt},
+        selected: {selected},
         onSelectionChanged: (selected) => onSelected(selected.single),
         showSelectedIcon: false,
       ),

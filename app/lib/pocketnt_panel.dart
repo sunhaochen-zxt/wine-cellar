@@ -2,6 +2,9 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+
+import 'cellar_icons.dart';
+
 import 'package:flutter/services.dart';
 
 import 'core/pocketnt_client.dart';
@@ -13,10 +16,11 @@ class PocketNtPanel extends StatefulWidget {
     super.key,
     required this.client,
     this.embedded = false,
+    this.showEmbeddedHeader = true,
     this.engineSelector,
   });
   final PocketNtClient client;
-  final bool embedded;
+  final bool embedded, showEmbeddedHeader;
   final Widget? engineSelector;
   @override
   State<PocketNtPanel> createState() => _PocketNtPanelState();
@@ -199,7 +203,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
           key: const ValueKey('pocketnt-bottles'),
           padding: EdgeInsets.fromLTRB(padding, 22, padding, 24),
           children: [
-            if (widget.embedded) ...[
+            if (widget.embedded && widget.showEmbeddedHeader) ...[
               Text(
                 'Bottles',
                 style: Theme.of(context).textTheme.headlineMedium?.copyWith(
@@ -232,7 +236,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
                 IconButton(
                   tooltip: s('Refresh runtime', '刷新运行器'),
                   onPressed: busy ? null : refresh,
-                  icon: const Icon(Icons.refresh),
+                  icon: const CellarIcon(CellarIcons.refresh),
                 ),
               ],
             ),
@@ -265,7 +269,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
                       Row(
                         children: [
                           const CellarIconBadge(
-                            Icons.desktop_windows_outlined,
+                            CellarIcons.desktopWindowsOutlined,
                             size: 44,
                           ),
                           const SizedBox(width: 12),
@@ -288,8 +292,8 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
                                       : s('Runtime not installed', '尚未安装运行器'),
                                   positive: i.installed,
                                   icon: i.installed
-                                      ? Icons.verified_outlined
-                                      : Icons.download_outlined,
+                                      ? CellarIcons.verifiedOutlined
+                                      : CellarIcons.downloadOutlined,
                                 ),
                               ],
                             ),
@@ -315,7 +319,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
                                   : () => action(() async {
                                       await widget.client.installPocketNt();
                                     }),
-                              icon: const Icon(Icons.download),
+                              icon: const CellarIcon(CellarIcons.download),
                               label: Text(s('Download runtime', '下载运行器')),
                             ),
                           if (!i.installed)
@@ -331,7 +335,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
                                 : () => Clipboard.setData(
                                     ClipboardData(text: i.downloadUrl),
                                   ),
-                            icon: const Icon(Icons.copy),
+                            icon: const CellarIcon(CellarIcons.copy),
                             label: Text(s('Copy download URL', '复制下载链接')),
                           ),
                         ],
@@ -348,7 +352,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
                 children: [
                   CellarExpressiveAction(
                     onPressed: busy ? null : newBottle,
-                    icon: const Icon(Icons.add),
+                    icon: const CellarIcon(CellarIcons.add),
                     label: Text(s('New PocketNT Bottle', '新建 PocketNT Bottle')),
                   ),
                   CellarStatusPill(
@@ -382,7 +386,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
                         Row(
                           children: [
                             const CellarIconBadge(
-                              Icons.desktop_windows_outlined,
+                              CellarIcons.desktopWindowsOutlined,
                               size: 42,
                             ),
                             const SizedBox(width: 12),
@@ -452,7 +456,9 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
                                         mode: 'desktop',
                                       );
                                     }),
-                              icon: const Icon(Icons.desktop_windows),
+                              icon: const CellarIcon(
+                                CellarIcons.desktopWindows,
+                              ),
                               label: Text(
                                 b.initialized
                                     ? s('Open desktop', '打开桌面')
@@ -467,7 +473,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
                                       !b.initialized
                                   ? null
                                   : () => openExe(b),
-                              icon: const Icon(Icons.play_arrow),
+                              icon: const CellarIcon(CellarIcons.playArrow),
                               label: Text(s('Run EXE', '运行 EXE')),
                             ),
                             OutlinedButton(
@@ -516,7 +522,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
         actions: [
           IconButton(
             onPressed: busy ? null : refresh,
-            icon: const Icon(Icons.refresh),
+            icon: const CellarIcon(CellarIcons.refresh),
             tooltip: s('Refresh', '刷新'),
           ),
         ],

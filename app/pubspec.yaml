@@ -9,6 +9,8 @@ dependencies:
     sdk: flutter
   material_ui: ^1.1.0
   material_3_expressive: 1.2.5
+  dynamic_color: 2.1.0
+  flutter_svg: 2.6.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -18,6 +20,9 @@ flutter:
   assets:
     - assets/l10n/zh_CN.json
     - assets/fonts/OFL.txt
+    - assets/icons/solar/
+    - assets/icons/SOLAR-ATTRIBUTION.txt
+    - assets/icons/CC-BY-4.0.txt
   fonts:
     - family: Cellar Han UI
       fonts:
