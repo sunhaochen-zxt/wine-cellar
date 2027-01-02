@@ -216,7 +216,7 @@ impl RuntimeService for AndroidRuntime {
         };
         Ok(SessionPlan {
             prefix: prefix.clone(),
-            init: if prefix.join("system.reg").is_file() {
+            init: if crate::android_prefix::initialized(&prefix) {
                 None
             } else {
                 Some(control(&wine, &["wineboot", "-i"])?)

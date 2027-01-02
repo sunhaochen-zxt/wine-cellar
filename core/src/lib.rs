@@ -79,4 +79,7 @@ mod android_runtime;
 mod android_process;
 
 #[cfg(any(target_os = "android", test, feature = "android-jni-smoke"))]
+mod android_prefix;
+
+#[cfg(any(target_os = "android", test, feature = "android-jni-smoke"))]
 mod android_display;

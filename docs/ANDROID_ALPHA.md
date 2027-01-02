@@ -70,3 +70,50 @@ and exact Box64 bytes passed local preflight. Rust: 30 tests passed. Flutter:
 not configured. The three actual Android download artifacts passed the JVM
 cache/hash tests. No phone or emulator execution of the formal APK has yet
 been verified; the supplied PE32/PE64 tests are the next physical smoke gate.
+
+## Alpha 1 device smoke regression (2027-01-02)
+
+The Xiaomi 13 device trace reached the Bionic wineserver with server-side
+synchronization. It subsequently failed with
+`Cannot set the dir to C:\\windows (2)` and
+`could not load kernel32.dll, status c0000135`. FreeType was also unavailable.
+The installed GameNative WCP has an 8,270,828-byte `prefixPack.txz`;
+GameNative's ContainerManager (upstream commit
+`7d1aa3683c2f35ab7b9060b7af9a0ea972d78ddb`) extracts this pack for the
+fallback container pattern and copies the runner's matching architecture
+PE files into system32/syswow64. Alpha 1 omitted this prepopulation.
+
+The corrected Android provider verifies the inner prefix-pack SHA-256
+and counts (452 entries, 65,760,700 regular bytes), extracts into a private
+staging directory, creates only the two expected drive mappings after
+regular files, copies the matching 1,030 x86-64 and 1,017 i386 PE files
+without hardlinks, and atomically publishes only to an empty prefix.
+Existing non-empty prefixes are never replaced. The first successful
+wineboot records a separate readiness marker; a failed initialization
+does not count as ready solely because the template contains system.reg.
+A new Bottle is appropriate for testing this correction. Each child exit
+status is logged. The stop path still waits for the private wineserver if
+`-k` returned nonzero (the upstream command returns 1 when no server exists).
+
+Host tests using the exact publisher WCP and a fixture translator pass
+30/30. The fixture checks C: and both architecture kernel32 files before
+wineboot, verifies the copied DLL bytes and registry, and exercises stop
+with an already-idle server. This does not prove PE execution on Android;
+the corrected physical test is still required. FreeType/native graphics
+remain separate work.
+
+To retest without replacing the first app (whose temporary development
+signing key is no longer available), the native-only diagnostic package
+uses a separate Android package identity `org.winecellar.ap2` and label
+`Cellar Test`. The deterministic packaging helper
+`scripts/package-android-prefix-hotfix.py` accepts only the recorded original
+APK SHA-256 and a newly compiled ARM64 core. It changes exactly three
+original ZIP entries: AndroidManifest.xml, resources.arsc, and
+libwine_cellar_core.so. Flutter AOT, Java DEX, resources other than the
+package-name table, and Box64 remain byte-identical. The app class and JNI
+names remain unchanged; the provider authority and signature permission
+use the separate test identity. The test APK (version name 0.1.0-alpha.2,
+version code 1 for its new package) passed aapt2 identity/resource inspection,
+APK signature and 16 KiB zipalign checks. SHA-256:
+`001586210a403be83c181f24630d5476e77e0b9b1f4b25f154bd7342d7a0aa7c`.
+It is a repair diagnostic, not a full new Flutter build or a stable release.

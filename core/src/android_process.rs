@@ -180,7 +180,9 @@ fn run(
     observe_stop: bool,
 ) -> Result<ExitStatus> {
     let mut child = spawn(spec, role, live)?;
-    wait(&mut child, live, limit, observe_stop)
+    let status = wait(&mut child, live, limit, observe_stop)?;
+    live.log(role, "status", format!("{status}"));
+    Ok(status)
 }
 fn stopped(plan: &SessionPlan, live: &Arc<Live>) -> Result<()> {
     let spec = if live.stop.load(Ordering::Acquire) == 2 {
@@ -195,11 +197,14 @@ fn stopped(plan: &SessionPlan, live: &Arc<Live>) -> Result<()> {
         Some(Duration::from_secs(10)),
         false,
     )?;
+    // The pinned upstream wineserver -k exits 1 if no server was running.
+    // An already-stopped server is not an error; still verify with -w.
     if !status.success() {
-        return Err(CellarError::new(
-            "server_stop_failed",
-            "Private wineserver stop failed",
-        ));
+        live.log(
+            "wineserver-stop",
+            "status",
+            "Stop returned nonzero; checking whether the private server is already idle".into(),
+        );
     }
     let status = run(
         &plan.wait,
@@ -219,6 +224,18 @@ fn stopped(plan: &SessionPlan, live: &Arc<Live>) -> Result<()> {
 fn execute(plan: SessionPlan, live: Arc<Live>, _lock: File, marker: std::path::PathBuf) {
     let result = (|| -> Result<i32> {
         if let Some(init) = &plan.init {
+            // Only the Android runtime supplies this provider-owned path.
+            let runner = init
+                .environment
+                .get("PREFIX")
+                .ok_or_else(|| CellarError::new("invalid_runtime", "Missing Bionic runner root"))?;
+            if crate::android_prefix::seed_if_empty(&plan.prefix, std::path::Path::new(runner))? {
+                live.log(
+                    "supervisor",
+                    "stdout",
+                    "Initialized from verified Bionic prefix pack and matching PE files".into(),
+                );
+            }
             let status = run(
                 init,
                 "wineboot",
@@ -226,12 +243,13 @@ fn execute(plan: SessionPlan, live: Arc<Live>, _lock: File, marker: std::path::P
                 Some(Duration::from_secs(120)),
                 true,
             )?;
-            if !status.success() || !plan.prefix.join("system.reg").is_file() {
+            if !status.success() {
                 return Err(CellarError::new(
                     "prefix_init_failed",
-                    "Wine prefix did not initialize",
+                    format!("Wineboot failed: {status}; see wineboot logs"),
                 ));
             }
+            crate::android_prefix::mark_initialized(&plan.prefix)?;
         }
         if live.stop.load(Ordering::Acquire) != 0 {
             return Err(CellarError::new(

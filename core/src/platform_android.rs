@@ -252,10 +252,15 @@ mod runner_tests {
             &translator,
             r#"#!/bin/sh
 case "$1" in
-  */bin/wineserver) exit 0 ;;
+  */bin/wineserver)
+    case "$2" in -k|-k9) exit 1 ;; *) exit 0 ;; esac
+    ;;
   */bin/wine)
     shift
     if [ "$1" = wineboot ]; then
+      test -f "$WINEPREFIX/dosdevices/c:/windows/system32/kernel32.dll" || exit 93
+      test -f "$WINEPREFIX/dosdevices/c:/windows/syswow64/kernel32.dll" || exit 94
+      test -f "$WINEPREFIX/user.reg" || exit 95
       printf 'registry' > "$WINEPREFIX/system.reg"
       printf 'fixture-wineboot\n'
     elif [ "$2" = slow ]; then
@@ -333,6 +338,26 @@ esac
         );
         let prefix = root.join("environments").join(id).join("prefix");
         assert!(prefix.join("system.reg").is_file());
+        assert!(crate::android_prefix::initialized(&prefix));
+        assert_eq!(
+            fs::read_link(prefix.join("dosdevices/c:")).unwrap(),
+            Path::new("../drive_c")
+        );
+        assert_eq!(
+            fs::read_link(prefix.join("dosdevices/z:")).unwrap(),
+            Path::new("/")
+        );
+        let runner = wine.parent().unwrap().parent().unwrap();
+        for (src, dst) in [("x86_64-windows", "system32"), ("i386-windows", "syswow64")] {
+            let a = runner.join("lib/wine").join(src).join("kernel32.dll");
+            let b = prefix
+                .join("drive_c/windows")
+                .join(dst)
+                .join("kernel32.dll");
+            assert_eq!(fs::read(a).unwrap(), fs::read(b).unwrap());
+        }
+        assert!(!crate::android_prefix::seed_if_empty(&prefix, runner).unwrap());
+        assert!(logs.to_string().contains("verified Bionic prefix pack"));
         let second = call(
             &core,
             "start_session",
