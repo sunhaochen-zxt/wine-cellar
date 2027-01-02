@@ -488,3 +488,41 @@ SHA-256:
 `2e39dff688170d3dd59a4e914806df6b7e1daa2e1ae1787d9f8a95139295e69c`.
 Physical Pinyin candidate commit and cancellation remain pending, as
 does V5 fresh-prefix recovery on device.
+
+#### V7: external Windows GUI executables and document import
+
+The standalone Wayland diagnostic no longer launches only builtin
+Notepad. Its program selector offers two freestanding Windows PE GUI
+applications, x86 and x64, plus a user-imported EXE. The public
+source `guest/gui_pe.c` is built with NDK's LLVM Windows targets,
+without CRT or runtime redistribution. Both import only USER32's
+MessageBoxW and KERNEL32's ExitProcess, show architecture-specific
+dialogs, and return zero only when the OK button is acknowledged.
+Actual PE headers/imports and Windows GUI subsystem were checked.
+Two independent builds produced identical bytes:
+x64 `b0f433fcc51cbef94a146d1fb3e9ef9844ec4dbf14e6ca213f30c951c5f16d91`,
+x86 `2180e6b39d4cbf9d83f82d583e967b54f2f93724b1358f78a70f71c55e9c59c6`.
+
+Android's system file picker uses ACTION_OPEN_DOCUMENT; selection
+copies the document to a new per-import private directory (512 MiB
+stream cap), validates MZ/PE signature, bounds, machine/optional
+header and executable/subsystem flags, and atomically publishes
+the file. Filename is sanitized and UTF-8 length bounded; each
+import is independent, the most recent is selectable on restart.
+No executable starts simply from selecting a file. Launch supplies
+its exact path as a literal argument using the existing Hangover
+provider and uses its own directory as the working directory.
+No broad storage permission, external native ELF execution, or shell
+command construction. The host import regression passed on actual
+both-architecture GUI files, malformed headers/offset/DLL/architecture/
+subsystem/truncation, traversal, duplicate names, cleanup and UTF-8 names.
+A single selected EXE is supported; multi-file programs/folder imports,
+production process supervision and Flutter integration are future work.
+
+The V7 package includes the V6 IME fix and matches all 174 original
+native/asset payload entries; only two PE assets, Java and program
+selection changed. Same signer/app ID, signature and 16 KiB alignment
+verified. SHA-256:
+`dd6e9e8274656323e4e32badddf8578d35b66524a6009ba030fd35f6ba4dcd68`.
+Actual Hangover execution of external x86/x64 GUI binaries on the
+Xiaomi 13 remains pending; each dialog and exit code must be tested.
