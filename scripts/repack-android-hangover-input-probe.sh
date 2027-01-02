@@ -26,10 +26,10 @@ cp "$out/base.apk" "$out/unsigned.apk"
 "$bt/zipalign" -P 16 -f 4 "$out/unsigned.apk" "$out/aligned.apk"
 mkdir -p "$(dirname "$key")"
 if [[ ! -f "$key" ]];then keytool -genkeypair -keystore "$key" -storepass android -alias androiddebugkey -keypass android -dname 'CN=Wine Cellar Input Diagnostic,O=Wine Cellar,C=US' -keyalg RSA -keysize 2048 -validity 10000;fi
-"$bt/apksigner" sign --ks "$key" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android --out "$out/wine-cellar-wayland-input-v4.apk" "$out/aligned.apk"
-"$bt/apksigner" verify --verbose "$out/wine-cellar-wayland-input-v4.apk"
-"$bt/zipalign" -c -P 16 4 "$out/wine-cellar-wayland-input-v4.apk"
-python3 - "$base" "$out/wine-cellar-wayland-input-v4.apk" <<'PY'
+"$bt/apksigner" sign --ks "$key" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android --out "$out/wine-cellar-wayland-input-v5.apk" "$out/aligned.apk"
+"$bt/apksigner" verify --verbose "$out/wine-cellar-wayland-input-v5.apk"
+"$bt/zipalign" -c -P 16 4 "$out/wine-cellar-wayland-input-v5.apk"
+python3 - "$base" "$out/wine-cellar-wayland-input-v5.apk" <<'PY'
 import hashlib,sys,zipfile
 with zipfile.ZipFile(sys.argv[1]) as a,zipfile.ZipFile(sys.argv[2]) as b:
     def payload(z):
@@ -38,5 +38,5 @@ with zipfile.ZipFile(sys.argv[1]) as a,zipfile.ZipFile(sys.argv[2]) as b:
     assert payload(a)==payload(b),'Native or data payload changed'
     print('PAYLOAD_IDENTICAL',len(payload(a)))
 PY
-"$bt/aapt2" dump badging "$out/wine-cellar-wayland-input-v4.apk" | head -12
-sha256sum "$out/wine-cellar-wayland-input-v4.apk"
+"$bt/aapt2" dump badging "$out/wine-cellar-wayland-input-v5.apk" | head -12
+sha256sum "$out/wine-cellar-wayland-input-v5.apk"

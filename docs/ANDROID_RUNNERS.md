@@ -414,3 +414,28 @@ APK SHA-256:
 `9d76ddc73aa8ee016b70b6886bf6f07c2857b2d8813ac01ec5eb9471c2dc8753`.
 Real touch navigation, keystrokes, modifiers and text selection await
 device test.
+
+#### Physical V4 input and V5 initialization recovery
+
+V4 physically rendered a focused Wine Notepad and accepted text
+(`wineboot hello`). Its long-press opened the actual Windows editing
+context menu. This verifies basic pointer focus, click/right-click and
+keyboard input through Wayland. The screenshot does not establish full
+modifier handling, drag-selection, clipboard, or hardware acceleration.
+
+The first V4 fresh run logged `WINEBOOT_EXIT=0` but immediately failed
+the diagnostic's on-disk registry existence check. A retry without
+clearing data succeeded, consistent with a persistence race. V5 now
+checks live Windows registry access via Wine's own `reg query`. A valid
+existing prefix is reused, and successful wineboot no longer depends on
+immediate system.reg persistence. It only notes a disk checkpoint when
+both nonempty regular registry files exist; live registry and Wayland
+registry operations remain required before launching Notepad. The
+fontconfig cache folder is created before Wine starts. Five independent
+host checkpoint tests passed (empty, partial, zero-length, complete,
+and symlink rejection). The 174 native/assets entries remain unchanged.
+
+Same V4 app ID/signing certificate, code 5; APK signature and 16 KiB
+zipalignment verified. SHA-256:
+`957af31d06367b357e5f7bdcbde49e0ca8acb4ca0199a1b791b318ca5b0b4882`.
+Fresh initialization with V5 remains to be device-validated.

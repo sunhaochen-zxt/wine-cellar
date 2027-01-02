@@ -27,7 +27,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
         LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);
-        TextView title=new TextView(this);title.setText("Wine Cellar · Wayland Input V4");title.setTextSize(22);root.addView(title);
+        TextView title=new TextView(this);title.setText("Wine Cellar · Wayland Input V5");title.setTextSize(22);root.addView(title);
         status=new TextView(this);status.setTextIsSelectable(true);status.setMaxLines(5);status.setMinLines(5);status.setText("先运行原生版本检查，再下载官方 Bionic 包约 340 MB。");root.addView(status);
         LinearLayout controls=new LinearLayout(this);
         start=new Button(this);start.setText("下载并启动");start.setOnClickListener(v->launch());controls.addView(start,new LinearLayout.LayoutParams(0,-2,1));
@@ -61,7 +61,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override public void surfaceDestroyed(SurfaceHolder h){view.release();surfaceAvailable=false;if(CompositorEngine.running()){CompositorEngine.surfaceDestroyed();log("SURFACE_DESTROYED");}}
     private Map<String,String> environment(File root,File prefix)throws IOException{
         File usr=new File(root,"usr"),wine=new File(usr,"opt/hangover-wine"),tmp=new File(getFilesDir(),"wine-tmp");
-        Files.createDirectories(tmp.toPath());
+        Files.createDirectories(tmp.toPath().resolve("font-cache"));
         File font=new File(getFilesDir(),"fonts.conf");
         Files.write(font.toPath(),("<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\"><fontconfig><dir>/system/fonts</dir><cachedir>"+tmp.getAbsolutePath()+"/font-cache</cachedir></fontconfig>").getBytes(StandardCharsets.UTF_8));
         File nativeDir=new File(getApplicationInfo().nativeLibraryDir).getCanonicalFile();
@@ -122,14 +122,27 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 File root=HangoverInstall.prepare(this,this::post);
                 if(canceled)return;
                 File initialized=new File(newPrefix,".cellar-initialized");
-                if(!initialized.isFile()||!new File(newPrefix,"system.reg").isFile()){
-                    if(!newPrefix.exists()){post("PREFIX_SEED=START");post(HangoverInstall.nativeSeedPrefix(root.getAbsolutePath(),newPrefix.getAbsolutePath()));}
-                    if(stage(root,newPrefix,"WINEBOOT","wine",240,"wineboot","--init")!=0||!new File(newPrefix,"system.reg").isFile())
-                        throw new IOException("Wine prefix did not initialize");
-                    Files.write(initialized.toPath(),new byte[]{1});
+                if(!newPrefix.exists()){post("PREFIX_SEED=START");post(HangoverInstall.nativeSeedPrefix(root.getAbsolutePath(),newPrefix.getAbsolutePath()));}
+                // Wine can return success while a live wineserver still has
+                // registry writes buffered. Verify the live registry, not a
+                // racy existence check immediately after wineboot.
+                boolean ready=PrefixReadiness.persisted(newPrefix);
+                if(ready)ready=stage(root,newPrefix,"PREFIX_REUSE","wine",45,"reg","query","HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion")==0;
+                if(!ready){
+                    if(stage(root,newPrefix,"WINEBOOT","wine",240,"wineboot","--init")!=0)
+                        throw new IOException("Wineboot returned failure");
+                    if(stage(root,newPrefix,"PREFIX_REGISTRY","wine",60,"reg","query","HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion")!=0)
+                        throw new IOException("Wine registry could not be opened after wineboot");
                 }
+                post("PREFIX_REGISTRY=PASS");
                 if(stage(root,newPrefix,"WAYLAND_REG","wine",45,"reg","add","HKCU\\Software\\Wine\\Drivers","/v","Graphics","/d","wayland","/f")!=0)
                     throw new IOException("Wayland driver registry setup failed");
+                if(PrefixReadiness.persisted(newPrefix)){
+                    Files.write(initialized.toPath(),new byte[]{1});
+                    post("PREFIX_PERSISTED=PASS");
+                }else{
+                    post("PREFIX_PERSISTED=PENDING (live registry verified)");
+                }
                 post("NOTEPAD=LAUNCH");
                 main.postDelayed(this::sample,5000);
                 stage(root,newPrefix,"NOTEPAD","wine",1800,"notepad");
