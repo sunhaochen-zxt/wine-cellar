@@ -342,6 +342,8 @@ pub trait CapabilityService: Send + Sync {
 }
 
 pub struct Services {
+    #[cfg(target_os = "linux")]
+    pub pocketnt: Option<crate::pocketnt_linux::PocketNt>,
     pub runtime: Box<dyn RuntimeService>,
     pub components: Box<dyn ComponentService>,
     pub storage: Box<dyn StorageService>,

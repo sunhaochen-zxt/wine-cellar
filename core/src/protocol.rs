@@ -18,6 +18,30 @@ pub struct Request {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Action {
+    #[cfg(target_os = "linux")]
+    PocketntOverview,
+    #[cfg(target_os = "linux")]
+    PocketntCreate {
+        name: String,
+    },
+    #[cfg(target_os = "linux")]
+    PocketntInstall {
+        #[serde(default)]
+        local_archive: Option<String>,
+    },
+    #[cfg(target_os = "linux")]
+    PocketntLaunch {
+        bottle_id: String,
+        mode: String,
+        #[serde(default)]
+        executable: Option<String>,
+        #[serde(default)]
+        arguments: Vec<String>,
+    },
+    #[cfg(target_os = "linux")]
+    PocketntLogs {
+        bottle_id: String,
+    },
     Hello,
     ListEnvironments,
     CreateEnvironment {
@@ -284,6 +308,10 @@ impl Core {
     }
 
     pub fn active_sessions(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.services.pocketnt.as_ref().is_some_and(|p| p.active()) {
+            return true;
+        }
         self.services.process.has_active()
             || self.services.components.has_active()
             || self.services.snapshots.has_active()
@@ -443,6 +471,13 @@ impl Core {
         )?;
         Ok(json!(self.services.process.start(request, plan)?))
     }
+    #[cfg(target_os = "linux")]
+    fn pocketnt(&self) -> Result<&crate::pocketnt_linux::PocketNt> {
+        self.services
+            .pocketnt
+            .as_ref()
+            .ok_or_else(|| CellarError::new("unsupported", "PocketNT is unavailable"))
+    }
     fn dispatch(&self, action: Action) -> Result<Value> {
         // Resolve installed packages and publish all new references under one
         // cross-process shared gate. Worker-level guards extend this through
@@ -481,6 +516,28 @@ impl Core {
             None
         };
         Ok(match action {
+            #[cfg(target_os = "linux")]
+            Action::PocketntOverview => json!(self.pocketnt()?.overview()?),
+            #[cfg(target_os = "linux")]
+            Action::PocketntCreate { name } => json!(self.pocketnt()?.create(&name)?),
+            #[cfg(target_os = "linux")]
+            Action::PocketntInstall { local_archive } => {
+                self.pocketnt()?.install(local_archive.as_deref())?;
+                json!(self.pocketnt()?.overview()?)
+            }
+            #[cfg(target_os = "linux")]
+            Action::PocketntLaunch {
+                bottle_id,
+                mode,
+                executable,
+                arguments,
+            } => {
+                self.pocketnt()?
+                    .launch(&bottle_id, &mode, executable.as_deref(), &arguments)?;
+                json!(self.pocketnt()?.overview()?)
+            }
+            #[cfg(target_os = "linux")]
+            Action::PocketntLogs { bottle_id } => json!(self.pocketnt()?.logs(&bottle_id)?),
             Action::Hello => {
                 let (platform, architecture) = self.services.host.platform();
                 let mut capabilities = vec![

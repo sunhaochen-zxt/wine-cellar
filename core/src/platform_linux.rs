@@ -602,6 +602,7 @@ impl CapabilityService for LinuxHost {
 }
 pub fn services(root: PathBuf) -> Services {
     Services {
+        pocketnt: Some(crate::pocketnt_linux::PocketNt::new(root.clone())),
         runtime: Box::new(LinuxRuntime { root: root.clone() }),
         components: Box::new(crate::component_store::ComponentManager::new(root.clone())),
         snapshots: Box::new(crate::snapshot_linux::LinuxSnapshots::new(

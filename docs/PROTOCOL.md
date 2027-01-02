@@ -1018,3 +1018,25 @@ fresh live inodes; the manager does not edit internal snapshot file contents.
 Do not manually edit internal snapshot directories: shared snapshot file
 contents may be affected together and checksum checks will reject damage.
 There is no automatic snapshot, scheduling, deletion, or migration.
+
+
+## PocketNT Alpha (Linux only)
+
+Separate runtime family with fixed engine binding and isolated Bottle records.
+Requests use the existing API envelope. No Wine prefix or runner operation
+accepts PocketNT IDs. See [POCKETNT_ALPHA.md](POCKETNT_ALPHA.md).
+
+| Method | Parameters | Result |
+| --- | --- | --- |
+| `pocketnt_overview` | none | version, architecture, installed, page_size_supported, download_url, bottles |
+| `pocketnt_create` | name | Bottle record (id, name, engine=pocketnt) |
+| `pocketnt_install` | optional local_archive (absolute path); null downloads pinned official package | overview |
+| `pocketnt_launch` | bottle_id, mode (desktop or console), optional executable, arguments array | overview |
+| `pocketnt_logs` | bottle_id | bounded launcher and upstream kernel log text |
+
+Desktop setup is upstream's interactive flow, not a silent Windows installer.
+Console mode requires initialized rootfs. Desktop EXEs are absolute host file
+paths; program argument vectors are supported in console mode, not desktop
+mode. Launch status is the owned launcher status, not enumeration of NT
+descendants. No cross-engine conversion, automatic snapshots, or Windows
+process force-termination is offered by the Alpha.

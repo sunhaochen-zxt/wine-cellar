@@ -63,3 +63,6 @@ mod desktop_linux;
 pub mod prefix_config;
 #[cfg(target_os = "linux")]
 mod prefix_config_linux;
+
+#[cfg(target_os = "linux")]
+pub mod pocketnt_linux;

@@ -6,10 +6,15 @@ import 'dart:io';
 import 'client.dart';
 import 'desktop_client.dart';
 import 'models.dart';
+import 'pocketnt_client.dart';
 
 /// Private inherited pipes only: no network listener or shell command.
 class StdioCellarClient
-    implements CellarClient, DesktopClient, StorageDirectoryClient {
+    implements
+        CellarClient,
+        DesktopClient,
+        StorageDirectoryClient,
+        PocketNtClient {
   StdioCellarClient({String? executable, this.dataDirectory, bool? persistent})
     : persistent = persistent ?? executable == null,
       executable =
@@ -188,9 +193,10 @@ class StdioCellarClient
         process.stdin.flush(),
         request.future.timeout(
           Duration(
-            seconds:
-                method == "windows_processes" ||
-                    method == "terminate_windows_process"
+            seconds: method == "pocketnt_install"
+                ? 100
+                : method == "windows_processes" ||
+                      method == "terminate_windows_process"
                 ? 25
                 : method == 'list_component_storage' ||
                       method == 'remove_component'
@@ -211,6 +217,40 @@ class StdioCellarClient
       _pending.remove(id);
     }
   }
+
+  @override
+  Future<PocketNtOverview> pocketNtOverview() async =>
+      PocketNtOverview.fromJson(
+        await _call('pocketnt_overview') as Map<String, dynamic>,
+      );
+  @override
+  Future<void> createPocketNtBottle(String name) async {
+    await _call('pocketnt_create', {'name': name});
+  }
+
+  @override
+  Future<PocketNtOverview> installPocketNt({String? localArchive}) async =>
+      PocketNtOverview.fromJson(
+        await _call('pocketnt_install', {'local_archive': localArchive})
+            as Map<String, dynamic>,
+      );
+  @override
+  Future<PocketNtOverview> launchPocketNt(
+    String bottleId, {
+    required String mode,
+    String? executable,
+    List<String> arguments = const [],
+  }) async => PocketNtOverview.fromJson(
+    await _call('pocketnt_launch', {
+      'bottle_id': bottleId,
+      'mode': mode,
+      'executable': executable,
+      'arguments': arguments,
+    }) as Map<String, dynamic>,
+  );
+  @override
+  Future<String> pocketNtLogs(String bottleId) async =>
+      await _call('pocketnt_logs', {'bottle_id': bottleId}) as String;
 
   @override
   Future<HostInfo> hello() async =>

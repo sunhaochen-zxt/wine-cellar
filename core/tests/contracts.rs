@@ -75,6 +75,8 @@ impl PlatformLifecycle for MockHost {
 #[test]
 fn protocol_accepts_independent_provider_implementations() {
     let core = Core::new(Services {
+        #[cfg(target_os = "linux")]
+        pocketnt: None,
         runtime: Box::new(MockRuntime),
         components: Box::new(wine_cellar_core::components::NoComponents),
         storage: Box::new(MockStorage::default()),

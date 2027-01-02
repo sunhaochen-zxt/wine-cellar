@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'cellar_localizations.dart';
 
 import 'cellar_theme.dart';
+import 'pocketnt_panel.dart';
+import 'core/pocketnt_client.dart';
 import 'bottle_widgets.dart';
 import 'component_storage_dialog.dart';
 import 'component_updates_dialog.dart';
@@ -1625,6 +1627,26 @@ class _CellarHomeState extends State<CellarHome> {
   );
 
   List<Widget> _environmentPanel() => [
+    if (widget.client is PocketNtClient && _host?.platform == 'linux')
+      Card(
+        child: ListTile(
+          leading: const CellarIconBadge(Icons.desktop_windows),
+          title: const Text('PocketNT · Alpha'),
+          subtitle: Text(
+            Localizations.localeOf(context).languageCode == 'zh'
+                ? '独立 PocketNT 环境，不改变现有 Wine Bottle。'
+                : 'Independent PocketNT environments; Wine Bottles are unchanged.',
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) =>
+                  PocketNtPanel(client: widget.client as PocketNtClient),
+            ),
+          ),
+        ),
+      ),
+
     if (_pendingOpenFile != null)
       Card(
         child: ListTile(

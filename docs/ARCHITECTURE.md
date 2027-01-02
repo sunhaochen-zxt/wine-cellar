@@ -1,6 +1,6 @@
 # Wine Cellar — architecture
 
-**Status:** Linux x86-64 development preview. Implemented: Bottle management pages with English/Simplified Chinese localization; concurrent per-prefix Wine launch supervision; private daemon/reconnect and bounded persistent history with explicit idle recovery; environment and shortcut edits; typed native Wine tools; generic glibc WoW64/multilib runner profiles and local-only archives; transactional DXVK, VKD3D-Proton and DXVK-NVAPI selection; optional game-tool wrappers; stopped-prefix snapshots, portable backup/import, explicit deletion and reference-aware component removal; direct runner switch and optional isolated migration. See [protocol](PROTOCOL.md), [validation](DEVELOPMENT.md) and [Linux compatibility](LINUX_COMPATIBILITY.md). Linux is the first supported platform; Android native runtime/display/input/audio and macOS remain planned. Native NVIDIA GPU functionality and broad Windows application compatibility remain unverified.
+**Status:** Linux x86-64 development preview. Implemented: Bottle management pages with English/Simplified Chinese localization; concurrent per-prefix Wine launch supervision; private daemon/reconnect and bounded persistent history with explicit idle recovery; environment and shortcut edits; typed native Wine tools; generic glibc WoW64/multilib runner profiles and local-only archives; transactional DXVK, VKD3D-Proton and DXVK-NVAPI selection; optional game-tool wrappers; stopped-prefix snapshots, portable backup/import, explicit deletion and reference-aware component removal; direct runner switch and optional isolated migration. See [protocol](PROTOCOL.md), [validation](DEVELOPMENT.md) and [Linux compatibility](LINUX_COMPATIBILITY.md). Linux is the first supported platform; Android native runtime/display/input/audio and macOS remain planned. The independent Linux PocketNT engine is an Alpha; see [its validation and boundaries](POCKETNT_ALPHA.md). Native NVIDIA GPU functionality and broad Windows application compatibility remain unverified.
 
 ## 1. Principles
 
@@ -64,6 +64,17 @@ Candidate references to review and test, not fixed dependencies:
 - [Wine](https://gitlab.winehq.org/wine/wine) — Wine's native Wayland driver.
 - [Winlator](https://github.com/brunodev85/winlator), [Winlator app source](https://github.com/brunodev85/winlator-app), [GameNative](https://github.com/utkarshdalal/GameNative) — existing Android runtime, Bionic/CPU translation and integration approaches. Verify licenses and buildable source; do not require closed binary-only helpers.
 - [Piperella Wayland Compositor](https://github.com/Piperella/Piperella-Wayland-Compositor) — GPL-3.0 Android Wayland proof of concept. Validate build, buffer sharing, input, permissions and real driver compatibility before choosing it.
+
+### Runtime families
+
+Wine remains the full-featured provider and owns its existing prefix model.
+PocketNT is a separate Linux Alpha engine service exposed through the same
+private core protocol and Flutter navigation. It owns its own fixed-engine
+Bottle records and rootfs directories. Its official release is independently
+versioned and verified; the provider invokes the upstream desktop or console
+with an explicit root. Native window/session setup and Windows-license consent
+remain upstream. Wine-specific operations cannot target PocketNT IDs. Cross-
+engine migration is not implemented. No upstream source is embedded.
 
 ## 4. Data model and component catalog
 

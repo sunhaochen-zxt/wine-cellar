@@ -1,14 +1,16 @@
 # Wine Cellar
 
-**A flexible Wine manager for applications and games.**
+**A flexible Windows application environment manager powered by Wine and PocketNT.**
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
 `Linux development preview` · `Flutter + Rust` · `GPL-3.0-only`
 
-Wine Cellar organizes Windows applications into independent **Bottles**,
-each with its own Wine prefix, runner, graphics components and launch
-configuration. Inspired by the approachable workflow of Bottles, it
+Wine Cellar organizes Windows applications into independent **Bottles**.
+Wine Bottles have a Wine prefix, runner, graphics components and launch
+configuration. Experimental PocketNT Bottles use an independent Windows
+rootfs and the official PocketNT runtime. The engine is fixed at creation;
+Wine and PocketNT environments never share a prefix. Inspired by the approachable workflow of Bottles, it
 aims to offer a powerful, predictable management experience without
 tying the interface to a particular operating system or runner.
 
@@ -23,6 +25,7 @@ Android and other platforms later.
 
 | | |
 | :--- | :--- |
+| **PocketNT engine (Linux Alpha)** | Independent official runtime download/import, separate Windows rootfs, native desktop and EXE launch, console probe and local logs. Windows setup is performed interactively by upstream PocketNT. |
 | **Bottles & programs** | Create, duplicate and configure independent Wine prefixes. Discover installed programs, save shortcuts and run multiple compatible applications from the same Bottle. |
 | **Runners & components** | Use system Wine or install verified WoW64/multilib runners, DXVK, VKD3D-Proton and DXVK-NVAPI. Versions coexist, with explicit switching, SHA-256 validation and resumable downloads. |
 | **Launch control** | Set Bottle defaults or per-program overrides: Wayland/X11, GPU preference, synchronization, DLL overrides, environment variables, MangoHud, GameMode, Gamescope and trusted command hooks. |
@@ -49,6 +52,10 @@ are no published release packages yet.
    as a shortcut in the Bottle.
 4. Configure graphics and launch options as needed. Use **Snapshots**
    and **Export backup** when you want a recovery point or portable copy.
+
+For the second engine, choose **Bottles → PocketNT · Alpha**. See the
+[PocketNT Alpha guide](docs/POCKETNT_ALPHA.md) for the requirements,
+Windows licensing/setup and current test boundaries.
 
 For component selection, version switching, backups, Wine tools and
 command-line examples, see the [Linux user guide](docs/USER_GUIDE.md).

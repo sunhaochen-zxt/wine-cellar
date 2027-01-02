@@ -1,13 +1,15 @@
 # Wine Cellar
 
-**面向应用与游戏的灵活 Wine 管理器。**
+**基于 Wine 和 PocketNT 的 Windows 应用环境管理器。**
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
 `Linux 开发预览版` · `Flutter + Rust` · `GPL-3.0-only`
 
-Wine Cellar 将 Windows 应用组织在独立的 **Bottle** 中，每个 Bottle 都有
-自己的 Wine 前缀、运行器、图形组件和启动配置。项目参考 Bottles 易于使用的
+Wine Cellar 将 Windows 应用组织在独立的 **Bottle** 中。Wine Bottle 拥有自己的
+Wine 前缀、运行器、图形组件与启动配置；PocketNT Bottle（Alpha）独立使用
+Windows rootfs 与官方 PocketNT 运行器。创建时固定引擎，两个引擎不共享环境。
+项目参考 Bottles 易于使用的
 管理方式，致力于提供强大、稳定、可控的使用体验，同时避免将界面限定在某个
 操作系统或特定运行器上。
 
@@ -21,6 +23,7 @@ Wine Cellar 将 Windows 应用组织在独立的 **Bottle** 中，每个 Bottle 
 
 | | |
 | :--- | :--- |
+| **PocketNT 引擎（Linux Alpha）** | 独立下载或导入官方运行器、Windows rootfs、原生桌面与 EXE 启动、控制台测试和本地日志；Windows 初始化由上游界面交互完成。 |
 | **Bottle 与程序管理** | 创建、复制和配置独立 Wine 前缀。发现已安装程序、保存快捷方式，并在同一个 Bottle 中并发运行多个兼容应用。 |
 | **运行器与组件** | 使用系统 Wine，或安装经过校验的 WoW64/multilib Wine、DXVK、VKD3D-Proton 与 DXVK-NVAPI。支持多版本共存、显式切换、SHA-256 校验和下载断点续传。 |
 | **启动控制** | Bottle 默认设置和单程序覆盖；支持 Wayland/X11、GPU 选择、同步机制、DLL 覆盖、环境变量、MangoHud、GameMode、Gamescope 以及可信启动命令。 |
@@ -42,6 +45,9 @@ Wine Cellar 将 Windows 应用组织在独立的 **Bottle** 中，每个 Bottle 
 3. 选择 **运行 EXE** 启动可信的 Windows 程序，也可以保存快捷方式。
 4. 按需配置图形组件及启动选项；需要恢复点或可移植副本时，使用 **快照**
    和 **导出备份**。
+
+第二种引擎可在 **Bottles → PocketNT · Alpha** 中使用，详见
+[PocketNT Alpha 指南](docs/POCKETNT_ALPHA.md)，包含 Windows 初始化、授权及验证边界。
 
 组件选择、版本切换、备份、Wine 工具及命令行示例见
 [Linux 使用指南](docs/USER_GUIDE.md)（英文）。
