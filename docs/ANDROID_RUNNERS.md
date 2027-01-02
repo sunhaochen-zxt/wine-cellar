@@ -259,3 +259,42 @@ path, including the separate process continuing through surface recreation.
 The result does not yet establish Wine Wayland window rendering, input,
 audio, DMA-BUF or Vulkan compatibility. The native Android core with the
 log-preservation change also cross-compiled successfully.
+
+### Hangover Bionic native GUI diagnostic (2027-01-02)
+
+The repaired compositor and physical SHM path remain intact. A separate
+`org.winecellar.hangoverprobe` app tests the pinned Hangover 11.9 build19
+with that exact compositor. Unlike the upstream example's app-data
+linker64/exec trampoline, this diagnostic installs all native ARM64 Wine
+ELFs and the resolved Termux dependency closure as APK native libraries.
+The generated map contains 78 runtime paths and 78 exact upstream native
+ELFs (63,671,768 bytes); the child process alone uses the Termux library
+directory through aliases to package-installed files. A narrow
+`realpath` shim restores the logical paths for the four Wine loader,
+wineserver and ntdll native filenames, rather than hooking execve or
+posix_spawn. It leaves unrelated paths unchanged; an independent host
+fixture checks this. No SELinux/root changes or userland-exec loader.
+
+The diagnostic's first action runs wine and wineserver version commands
+before downloading the large runtime. If these pass, it requests the
+exact publisher tar (339,589,120 bytes, previously documented SHA-256)
+over HTTPS and checks the hash. Rust independently verifies the bytes and
+streams only the selected PE files, Wine NLS/share data and XKB rules
+from the pinned main + XKB debs into a disposable staging tree. No native
+ELF, package maintainer scripts, arbitrary symlink or development import
+library is extracted from the downloaded data for native execution. The
+tree is published atomically; the exact publisher archive installation
+host test passed and confirmed that no Wine executable or native ntdll
+was extracted. The app then links the APK-installed native paths, uses
+the private Wayland socket, initializes its own prefix, sets the Wayland
+driver registry entry and attempts Wine's builtin Notepad. It provides
+short results, a manual pixel sample and compositor window list. The
+APK requests INTERNET only.
+
+The separate development APK compiled and passed signature, 16 KiB
+zipalignment, package ID, 85 ARM64 ELF headers, native map completeness,
+and JNI export checks. Its SHA-256 is
+`eb19989a00d1922ff7eed1d1b45251b16ff371a91edba07f0c6d1b5f5d970b92`.
+The physical native launch, Wine prefix, GUI, FEX guest compatibility and
+input are all pending. The native probe is not the production runner
+provider: no existing Bottle or GameNative runtime is replaced.
