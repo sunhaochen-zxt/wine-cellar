@@ -61,6 +61,13 @@ for name in ["libfontconfig.so","libfreetype.so","libgnutls.so","libglapi.so","l
 while pending:
     f=pending.pop()
     for name in re.findall(r"NEEDED.*\[(.*?)\]",subprocess.check_output([readelf,"-d",f],text=True)):dep(name)
+# Wine also opens versioned EGL/GL sonames with dlopen. Preserve all
+# top-level aliases that resolve to an already selected native ELF.
+for alias in sorted(deps.iterdir()):
+    if alias.is_symlink() and alias.exists():
+        target=alias.resolve()
+        if target in physical:
+            names.setdefault("usr/lib/"+alias.name,physical[target])
 a.layout.parent.mkdir(parents=True,exist_ok=True)
 a.layout.write_text("".join(f"{k}\t{v}\n" for k,v in sorted(names.items())))
 print(f"NATIVE_LAYOUT=PASS {len(names)} paths, {len(physical)} APK ELFs, {sum((a.libs/v).stat().st_size for v in physical.values())} bytes")

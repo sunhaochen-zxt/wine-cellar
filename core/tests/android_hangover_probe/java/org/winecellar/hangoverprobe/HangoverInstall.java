@@ -14,6 +14,7 @@ final class HangoverInstall {
     static final String URL_STRING="https://github.com/piperella/Piperella-Hangover-Bionic/releases/download/hangover-bionic-11.9-build19/hangover-bionic-aarch64.tar";
     static { System.loadLibrary("wine_cellar_core"); }
     static native String nativeInstall(String archive,String dest) throws IOException;
+    static native String nativeSeedPrefix(String data,String prefix) throws IOException;
     interface Progress{void message(String message);}
     static void links(Context c,File root) throws IOException{
         Path target=root.toPath().toAbsolutePath().normalize();
@@ -26,9 +27,7 @@ final class HangoverInstall {
                 Path dst=target.resolve(fields[0]).normalize(),src=nativeDir.resolve(fields[1]);
                 if(!dst.startsWith(target)||!Files.isRegularFile(src,LinkOption.NOFOLLOW_LINKS))throw new IOException("Invalid native path "+fields[0]);
                 Files.createDirectories(dst.getParent());
-                if(Files.exists(dst,LinkOption.NOFOLLOW_LINKS)){
-                    if(!Files.isSymbolicLink(dst)||!Files.readSymbolicLink(dst).equals(src))throw new IOException("Native layout conflict");
-                }else Files.createSymbolicLink(dst,src);
+                NativeLayout.ensureLink(dst,src,c.getPackageName(),Paths.get("/data/app"));
             }
         }
     }

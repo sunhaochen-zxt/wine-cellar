@@ -1,0 +1,36 @@
+diff --git a/android/src/main/cpp/viewporter.cpp b/android/src/main/cpp/viewporter.cpp
+index 31e8e62..8516d4a 100644
+--- a/android/src/main/cpp/viewporter.cpp
++++ b/android/src/main/cpp/viewporter.cpp
+@@ -160,11 +160,26 @@ void viewporter_get_viewport(wl_client* c, wl_resource* vp, uint32_t id,
+                 return false;
+             }
+ 
+-            // C10-09: OUT_OF_BUFFER: source rect extends beyond the buffer.
+-            if (surf->current_buffer) {
+-                double bw = static_cast<double>(surf->buffer_w);
+-                double bh = static_cast<double>(surf->buffer_h);
+-                if (p.src_x + p.src_w > bw || p.src_y + p.src_h > bh) {
++            // The source is double-buffered. Validate against the buffer
++            // attached by THIS commit (including explicit NULL detach), not
++            // the old current buffer. Source coordinates are after transform
++            // and scale, rather than raw buffer pixels.
++            wl_resource* buffer = p.buffer_set ? p.buffer : surf->current_buffer;
++            int bw = 0, bh = 0;
++            if (buffer) {
++                if (auto* shm = wl_shm_buffer_get(buffer)) {
++                    bw = wl_shm_buffer_get_width(shm);
++                    bh = wl_shm_buffer_get_height(shm);
++                } else if (auto* db = dmabuf_buffer_from_resource(buffer)) {
++                    bw = db->width; bh = db->height;
++                } else if (!p.buffer_set) {
++                    bw = surf->buffer_w; bh = surf->buffer_h;
++                }
++            }
++            if (bw > 0 && bh > 0) {
++                buffer_transform_dimensions(bw, bh, p.buffer_transform);
++                const double scale = p.buffer_scale > 0 ? p.buffer_scale : 1;
++                if (p.src_x + p.src_w > bw / scale || p.src_y + p.src_h > bh / scale) {
+                     wl_resource_post_error(surf->viewport,
+                                            WP_VIEWPORT_ERROR_OUT_OF_BUFFER,
+                                            "viewport source extends beyond buffer");

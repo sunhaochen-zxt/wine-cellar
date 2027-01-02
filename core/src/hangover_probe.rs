@@ -216,6 +216,95 @@ fn install(archive: &Path, dest: &Path) -> Result<(usize, u64)> {
     fs::rename(&tree, dest)?;
     Ok((seen.len(), total))
 }
+/// Initialize a new isolated prefix with the matching native and WoW64 PE
+/// files; never overwrite a user prefix, share mutable hardlinks, or fabricate
+/// a registry. Wineboot still has to create and validate the registry.
+fn seed_prefix(data: &Path, prefix: &Path) -> Result<(usize, u64)> {
+    use std::os::unix::fs::symlink;
+    if fs::read_to_string(data.join(".verified-hangover-data"))?.trim() != SHA {
+        return Err(invalid("Unverified Hangover data"));
+    }
+    if prefix.exists() {
+        return Err(invalid("Prefix already exists"));
+    }
+    let parent = prefix
+        .parent()
+        .ok_or_else(|| invalid("Missing prefix parent"))?;
+    let stage = tempfile::Builder::new()
+        .prefix(".hangover-prefix-")
+        .tempdir_in(parent)?;
+    let tree = stage.path().join("prefix");
+    let drive = tree.join("drive_c/windows");
+    fs::create_dir_all(&drive)?;
+    fs::create_dir(tree.join("dosdevices"))?;
+    symlink("../drive_c", tree.join("dosdevices/c:"))?;
+    symlink("/", tree.join("dosdevices/z:"))?;
+    let wine = data.join("usr/opt/hangover-wine");
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for (src, dst) in [
+        ("aarch64-windows", "system32"),
+        ("i386-windows", "syswow64"),
+    ] {
+        let target = drive.join(dst);
+        fs::create_dir(&target)?;
+        for entry in fs::read_dir(wine.join("lib/wine").join(src))? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                return Err(invalid("Unexpected PE path"));
+            }
+            bytes = bytes
+                .checked_add(fs::copy(entry.path(), target.join(entry.file_name()))?)
+                .ok_or_else(|| invalid("Prefix size overflow"))?;
+            count += 1;
+        }
+        if !target.join("kernel32.dll").is_file() || !target.join("ntdll.dll").is_file() {
+            return Err(invalid("Missing matching Windows system DLLs"));
+        }
+    }
+    for entry in fs::read_dir(wine.join("share/wine/nls"))? {
+        let entry = entry?;
+        if entry.file_type()?.is_file()
+            && entry.path().extension().and_then(|e| e.to_str()) == Some("nls")
+        {
+            bytes = bytes
+                .checked_add(fs::copy(
+                    entry.path(),
+                    drive.join("system32").join(entry.file_name()),
+                )?)
+                .ok_or_else(|| invalid("Prefix size overflow"))?;
+            count += 1;
+        }
+    }
+    fs::rename(tree, prefix)?;
+    Ok((count, bytes))
+}
+
+#[cfg(any(target_os = "android", feature = "android-jni-smoke"))]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_winecellar_hangoverprobe_HangoverInstall_nativeSeedPrefix(
+    mut env: jni::JNIEnv,
+    _: jni::objects::JClass,
+    data: jni::objects::JString,
+    prefix: jni::objects::JString,
+) -> jni::sys::jstring {
+    let result = (|| -> std::result::Result<String, String> {
+        let data: String = env.get_string(&data).map_err(|e| e.to_string())?.into();
+        let prefix: String = env.get_string(&prefix).map_err(|e| e.to_string())?.into();
+        let (n, b) = seed_prefix(Path::new(&data), Path::new(&prefix)).map_err(|e| e.message)?;
+        Ok(format!("PREFIX_SEED=PASS files={n} bytes={b}"))
+    })();
+    match result {
+        Ok(s) => env
+            .new_string(s)
+            .map(|v| v.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        Err(e) => {
+            let _ = env.throw_new("java/io/IOException", e);
+            std::ptr::null_mut()
+        }
+    }
+}
 #[cfg(any(target_os = "android", feature = "android-jni-smoke"))]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_winecellar_hangoverprobe_HangoverInstall_nativeInstall(
@@ -260,5 +349,29 @@ mod tests {
                 .exists()
         );
         assert!(install(Path::new(&a), &dest).is_err());
+        let prefix = tmp.path().join("prefix");
+        let (n, b) = seed_prefix(&dest, &prefix).unwrap();
+        assert!(n > 1500 && b > 1_000_000_000);
+        assert_eq!(
+            fs::read_link(prefix.join("dosdevices/c:")).unwrap(),
+            Path::new("../drive_c")
+        );
+        assert!(
+            prefix
+                .join("dosdevices/c:/windows/system32/kernel32.dll")
+                .is_file()
+        );
+        assert!(
+            prefix
+                .join("dosdevices/c:/windows/syswow64/kernel32.dll")
+                .is_file()
+        );
+        assert!(!prefix.join("system.reg").exists());
+        fs::write(prefix.join("system.reg"), "sentinel").unwrap();
+        assert!(seed_prefix(&dest, &prefix).is_err());
+        assert_eq!(
+            fs::read_to_string(prefix.join("system.reg")).unwrap(),
+            "sentinel"
+        );
     }
 }

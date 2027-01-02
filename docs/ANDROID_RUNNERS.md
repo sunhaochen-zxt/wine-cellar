@@ -321,3 +321,46 @@ Version code 2, same package and signing identity, signature and
 alignment verified. APK SHA-256:
 `d1dc83fc0469954828240654ded508cbbb0a1152518e6aa9cd1bd8dc52665d96`.
 Awaiting the device result.
+
+#### Hangover diagnostic 0.3: native alias upgrades and Wine initialization
+
+On the physical device, replacing 0.1 with 0.2 changed Android's random
+native-library installation directory. The existing generated aliases
+still pointed to the old directory and 0.2 correctly refused to overwrite
+an unexpected mapping, but required clearing the *diagnostic-only* data
+before retrying. The 0.3 code can atomically renew an old absolute alias
+under the same installed app package and same native basename. It refuses
+unrelated symlinks and regular files. The independent JVM fixture passed
+dangling-link repair, idempotence, unrelated-link rejection and preservation
+of a real file. It is safe to retain the downloaded data across this update.
+
+After clearing the original diagnostic, the 0.2 phone run passed the
+packaged NLS preflight, Wine 11.9 and wineserver version commands, complete
+download, official SHA-256 extraction (2,031 files, 2,262,437,812 bytes),
+native alias linking and Wine Wayland driver startup. Wineboot then
+encountered missing versioned EGL/Vulkan loader names, OLE/RPC errors,
+a fatal wp_viewport OUT_OF_BUFFER error and kernel32 status c0000135,
+exiting 53 without a completed initialization.
+
+The compositor's pre-commit viewport hook validated a new source rectangle
+against the **previous** current buffer dimensions rather than the buffer
+being attached by the new commit. The 0.3 diagnostic patches this to select
+the pending buffer (including NULL), query its SHM or DMA-BUF dimensions,
+and account for transform/scale before enforcing the same protocol bound.
+The previous tested GPU-context-recreation patch remains applied.
+The matching native layout also now includes 96 aliases to the same 78
+APK ELFs, including libEGL.so.1 and libGL.so.1; the publisher's Vulkan
+override is set to Android's public libvulkan.so (not a claim of Vulkan
+rendering support).
+
+Before wineboot, 0.3 transactionally seeds a **new** private prefix with
+the extracted runner's matching ARM64/ARM64EC system32 and i386 syswow64
+PE files, NLS tables and standard C:/Z: links, without inventing a
+registry or sharing writable hardlinks. The existing diagnostic prefix
+and downloaded data are not removed. The exact real archive host test
+passed extraction, both kernel32 files, standard drive mapping, absence of
+a synthetic registry, and preservation of an existing prefix. The revised
+native compositor and Rust core compiled; version code 3, same signing
+certificate and package identity verified. APK SHA-256:
+`73ca4d7a6989fb0deff452769a650c23b3d6618abf35e85e0a7e3324df026586`.
+Physical Wineboot/Notepad verification remains pending.

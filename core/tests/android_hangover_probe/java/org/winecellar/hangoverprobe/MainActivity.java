@@ -76,6 +76,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         env.put("WINEDEBUG","fixme-all,warn-all,err+all");env.put("WINEDLLOVERRIDES","mscoree,mshtml=;winemenubuilder.exe=d");
         env.put("WINEESYNC","0");env.put("WINEFSYNC","0");env.put("PROTON_NO_NTSYNC","1");
         env.put("WINE_WAYLAND_PREFER_SYSTEM_MEMORY_BACKED_BUFFERS","1");
+        env.put("PIPERELLA_VULKAN_LIB","libvulkan.so");
         env.put("PATH",new File(wine,"bin").getAbsolutePath()+":/system/bin");
         env.put("LD_LIBRARY_PATH",new File(wine,"lib/wine/aarch64-unix")+":"+new File(usr,"lib"));
         env.put("LD_PRELOAD",new File(nativeDir,"libcellar_ho_relocate.so").getAbsolutePath());
@@ -113,13 +114,14 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 File preflight=new File(getFilesDir(),"ho-native-check");HangoverInstall.links(this,preflight);
                 HangoverInstall.preflightNls(this,preflight);post("PREFLIGHT_NLS=PASS");
                 File versionPrefix=new File(getFilesDir(),"ho-version-prefix");
-                File newPrefix=new File(getFilesDir(),"wineprefix-v2");
+                File newPrefix=new File(getFilesDir(),"wineprefix-v3");
                 if(stage(preflight,versionPrefix,"WINE_VERSION","wine",30,"--version")!=0||
                    stage(preflight,versionPrefix,"WINESERVER_VERSION","wineserver",30,"--version")!=0)
                     throw new IOException("Native launcher preflight failed; no archive downloaded");
                 File root=HangoverInstall.prepare(this,this::post);
                 if(canceled)return;
                 if(!new File(newPrefix,"system.reg").isFile()){
+                    if(!newPrefix.exists()){post("PREFIX_SEED=START");post(HangoverInstall.nativeSeedPrefix(root.getAbsolutePath(),newPrefix.getAbsolutePath()));}
                     if(stage(root,newPrefix,"WINEBOOT","wine",240,"wineboot","--init")!=0||!new File(newPrefix,"system.reg").isFile())
                         throw new IOException("Wine prefix did not initialize");
                 }

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # A separate graphical runner test. All native Wine/Termux ELFs are APK libraries.
 set -euo pipefail
-[[ $# == 8 ]] || { echo "Usage: $0 WAYLAND_APK SDK NDK ECJ NATIVE_STAGE ARCHIVE BUILD_DIR KEYSTORE" >&2;exit 2; }
-wayland=$(realpath "$1");sdk=$(realpath "$2");ndk=$(realpath "$3");ecj=$(realpath "$4");stage=$(realpath "$5");archive=$(realpath "$6");mkdir -p "$7";out=$(realpath "$7");key=$(realpath -m "$8")
+[[ $# == 9 ]] || { echo "Usage: $0 WAYLAND_APK SDK NDK ECJ NATIVE_STAGE ARCHIVE BUILD_DIR KEYSTORE PIPERELLA_CHECKOUT" >&2;exit 2; }
+wayland=$(realpath "$1");sdk=$(realpath "$2");ndk=$(realpath "$3");ecj=$(realpath "$4");stage=$(realpath "$5");archive=$(realpath "$6");mkdir -p "$7";out=$(realpath "$7");key=$(realpath -m "$8");piperella=$(realpath "$9")
 root=$(cd "$(dirname "$0")/.."&&pwd);src="$root/core/tests/android_hangover_probe";bridge="$root/core/tests/android_wayland_probe/java/com/piperella/compositor/CompositorEngine.java"
 echo "f08ad301f83dd12be25cb07442e39ff9ee32a2e63a4bee8937c9089878df4347  $wayland"|sha256sum -c -
 echo "09cc7c2f43a1607d64b5f79e916939d0fefc8e1d094d09aee923abc4b8608793  $archive"|sha256sum -c -
@@ -13,6 +13,19 @@ mkdir -p "$out/apk/lib/arm64-v8a" "$out/apk/assets" "$out/classes" "$out/dex"
 # Reuse the exact device-tested, repaired compositor and its own dependencies.
 unzip -oq "$wayland" 'lib/arm64-v8a/*' 'assets/licenses/*' -d "$out/apk"
 rm -f "$out/apk/lib/arm64-v8a/libcellar_wl_probe.so"
+# Rebuild the same pinned compositor with the proven recovery patch plus
+# correct viewport validation for newly attached client buffers.
+[[ $(git -C "$piperella" rev-parse HEAD) == df06380a7c3ec890baf8f8385de8237ce84541ed ]]
+patched="$out/piperella-patched"
+mkdir -p "$patched" "$out/empty-aidl"
+git -C "$piperella" archive HEAD | tar -x -C "$patched"
+(cd "$patched" && git apply "$root/core/tests/android_wayland_probe/patches/piperella-context-recreation.patch" && git apply "$src/viewport-pending-buffer.patch")
+cmake="$sdk/cmake/3.22.1/bin"
+"$cmake/cmake" -S "$patched/android/src/main/cpp" -B "$out/piperella-build" -G Ninja -DCMAKE_MAKE_PROGRAM="$cmake/ninja"     -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a     -DANDROID_PLATFORM=android-35 -DANDROID_STL=c++_shared -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON     -DCMAKE_BUILD_TYPE=Release -Daidl_source_output_dir="$out/empty-aidl"
+"$cmake/cmake" --build "$out/piperella-build" -j 5
+cp "$out/piperella-build/libpiperella_compositor.so" "$out/apk/lib/arm64-v8a/"
+"$llvm/llvm-strip" --strip-unneeded "$out/apk/lib/arm64-v8a/libpiperella_compositor.so"
+
 cp "$stage/lib/arm64-v8a/"*.so "$out/apk/lib/arm64-v8a/"
 cp "$stage/assets/native-layout.tsv" "$out/apk/assets/"
 cp -r "$stage/assets/preflight-nls" "$out/apk/assets/"
