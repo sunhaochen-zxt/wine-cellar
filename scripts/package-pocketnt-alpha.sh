@@ -15,12 +15,14 @@ tar -xzf "$base" -C "$temp"
 old="$temp/wine-cellar-linux-x86_64-669f7c4062e8"
 (cd "$old"; sha256sum -c SHA256SUMS >/dev/null)
 cmp "$old/lib/libflutter_linux_gtk.so" "$sdk/bin/cache/artifacts/engine/linux-x64-release/libflutter_linux_gtk.so"
-cmp "$old/data/flutter_assets/assets/l10n/zh_CN.json" app/assets/l10n/zh_CN.json
-cmp "$old/data/flutter_assets/assets/fonts/CellarHanUI-Regular.otf" app/assets/fonts/CellarHanUI-Regular.otf
+# The asset manifest still references the same catalog path; ship the new
+# translation catalog together with its matching application AOT.
 cmp "$old/wine-cellar-cli" app/linux/wine-cellar-cli
 name=wine-cellar-pocketnt-alpha-linux-x64
 mv "$old" "$temp/$name";d="$temp/$name"
 cp "$aot" "$d/lib/libapp.so"
+cp app/assets/l10n/zh_CN.json "$d/data/flutter_assets/assets/l10n/zh_CN.json"
+cp app/assets/fonts/CellarHanUI-Regular.otf "$d/data/flutter_assets/assets/fonts/CellarHanUI-Regular.otf"
 cp core/target/release/wine-cellar-core "$d/wine-cellar-core"
 cp "$sdk/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf" "$d/data/flutter_assets/fonts/MaterialIcons-Regular.otf"
 cp docs/POCKETNT_ALPHA.md "$d/POCKETNT-ALPHA.md"

@@ -4,7 +4,8 @@ Wine Cellar manages two distinct runtime families. Existing Wine environments
 remain Wine prefixes. A PocketNT Bottle has its own fixed `pocketnt` engine ID
 and private Windows rootfs; it does not enter the Wine catalog, runner switch,
 snapshot or prefix mutation paths. No cross-engine conversion is offered.
-The separate Bottle screen calls the same private JSON-Lines core/daemon.
+The parallel Wine and PocketNT tabs in Bottles call the same private JSON-Lines
+core/daemon through their independent runtime interfaces.
 The official native desktop owns the Windows session, setup, display, and audio.
 This Alpha tracks the desktop/console launcher locally and exposes its output
 and the upstream per-Bottle kernel log. It has no automatic migration, snapshot,

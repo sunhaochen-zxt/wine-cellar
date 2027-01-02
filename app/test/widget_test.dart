@@ -835,7 +835,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Sessions'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('interrupted ·'), findsOneWidget);
+      expect(find.text('interrupted'), findsOneWidget);
+      expect(find.text('System wine'), findsOneWidget);
       expect(find.text('Force-stop Bottle'), findsNothing);
       await tester.tap(find.text('Prefix diagnostics'));
       await tester.pumpAndSettle();

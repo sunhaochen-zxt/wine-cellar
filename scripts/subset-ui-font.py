@@ -22,6 +22,11 @@ def main():
     catalog = json.loads((root / "app/assets/l10n/zh_CN.json").read_text())
     chars = {c for value in catalog.values() for c in value if ord(c) >= 0x3000}
     chars.update("简体中文")
+    # Include inline translated strings in independent engine panels. User
+    # supplied names continue to use the installed CJK font fallback.
+    for dart in (root / "app/lib").rglob("*.dart"):
+        chars.update(c for c in dart.read_text()
+                     if 0x3000 <= ord(c) <= 0x9fff or 0xff00 <= ord(c) <= 0xffef)
     font = TTFont(args.source, fontNumber=2)
     if font["name"].getDebugName(1) != "Noto Sans CJK SC":
         raise ValueError("Expected Noto Sans CJK SC at face 2")
