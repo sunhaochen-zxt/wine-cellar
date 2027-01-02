@@ -158,3 +158,9 @@ Wine Cellar source code is licensed under [GPL-3.0-only](LICENSE).
 Third-party Wine runners, graphics components and dependencies retain their
 respective licenses. The bundled CJK interface font is a small derivative
 of Noto Sans CJK SC under the [SIL Open Font License 1.1](app/assets/fonts/OFL.txt).
+
+
+For repeated preview testing, close all manager windows and run the bundled
+`./cleanup-test-data.sh`. It previews and explicitly resets recognized test
+libraries, including separately registered storage directories, without
+following external drive mappings. See [offline test data reset](docs/TEST_DATA_RESET.md).

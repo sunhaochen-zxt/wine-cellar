@@ -112,6 +112,7 @@ fn bounded_discovery_add_ignore_refresh_and_no_external_paths() {
     let exe = dir.join("Example.exe");
     fs::write(&exe, b"MZ fixture").unwrap();
     fs::write(dir.join("icon.ico"), b"icon").unwrap();
+    fs::write(dir.join("Help.chm"), b"help").unwrap();
     let start = drive.join("ProgramData/Microsoft/Windows/Start Menu/Programs");
     fs::create_dir_all(&start).unwrap();
     let user_start =
@@ -132,6 +133,11 @@ fn bounded_discovery_add_ignore_refresh_and_no_external_paths() {
     )
     .unwrap();
     fs::write(start.join("truncated.lnk"), b"broken").unwrap();
+    fs::write(
+        start.join("Help.lnk"),
+        lnk(r"C:\Program Files\测试\Help.chm", ""),
+    )
+    .unwrap();
     fs::write(
         start.join("network.lnk"),
         lnk("\\\\remote\\share\\bad.exe", ""),
@@ -167,7 +173,26 @@ fn bounded_discovery_add_ignore_refresh_and_no_external_paths() {
     let report = ok(ipc(&root, &bin, "discover_programs", params.clone()));
     let candidates = report["candidates"].as_array().unwrap();
     assert_eq!(candidates.len(), 2, "{report}");
-    assert!(report["skipped_links"].as_u64().unwrap() >= 7);
+    assert!(report["skipped_links"].as_u64().unwrap() >= 8);
+    let skipped = report["skipped_shortcuts"].as_array().unwrap();
+    assert!(
+        skipped.iter().any(
+            |item| item["source"].as_str().unwrap().ends_with("Help.lnk")
+                && item["reason"] == "non_executable"
+        ),
+        "{report}"
+    );
+    assert!(skipped.iter().any(
+        |item| item["source"].as_str().unwrap().ends_with("truncated.lnk")
+            && item["reason"] == "unsupported_shortcut"
+    ));
+    assert!(skipped.iter().any(|item| {
+        item["source"]
+            .as_str()
+            .unwrap()
+            .ends_with("external-drive.lnk")
+            && item["reason"] == "missing_or_unsafe_target"
+    }));
     let selected = candidates
         .iter()
         .find(|p| p["name"] == "测试程序")

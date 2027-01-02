@@ -47,7 +47,7 @@ fn utf8(p: &Path) -> Result<&str> {
     p.to_str().ok_or_else(|| err("Desktop path must be UTF-8"))
 }
 
-fn applications_dir() -> Result<PathBuf> {
+fn applications_path() -> Result<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -58,7 +58,10 @@ fn applications_dir() -> Result<PathBuf> {
                 .map(|p| p.join(".local/share"))
         })
         .ok_or_else(|| err("No absolute user applications directory"))?;
-    let dir = base.join("applications");
+    Ok(base.join("applications"))
+}
+fn applications_dir() -> Result<PathBuf> {
+    let dir = applications_path()?;
     fs::create_dir_all(&dir)?;
     let dir = dir.canonicalize()?;
     if fs::metadata(&dir)?.uid() != unsafe { libc::geteuid() } {
@@ -137,6 +140,48 @@ pub fn add(root: &Path, core: &Path, id: Option<&str>, name: &str) -> Result<Pat
     fs::File::open(dir)?.sync_all()?;
     Ok(path)
 }
+/// Only existing entries generated for this exact library and app ID qualify.
+pub(crate) fn cleanup_entry(root: &Path, id: Option<&str>) -> Result<Option<PathBuf>> {
+    let dir = applications_path()?;
+    if !dir.exists() {
+        return Ok(None);
+    }
+    let dir = dir.canonicalize()?;
+    if fs::metadata(&dir)?.uid() != unsafe { libc::geteuid() } {
+        return Err(err("Applications directory is not owned by this user"));
+    }
+    let key = identifier(root, id)?;
+    let path = dir.join(format!("{key}.desktop"));
+    let mut f = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+    {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+        Ok(f) => f,
+    };
+    let m = f.metadata()?;
+    if !m.is_file() || m.uid() != unsafe { libc::geteuid() } || m.len() > 65536 {
+        return Err(err("Not an owned Wine Cellar desktop entry"));
+    }
+    let mut text = String::new();
+    (&mut f).take(65537).read_to_string(&mut text)?;
+    if !text
+        .lines()
+        .any(|line| line == format!("X-WineCellar-Entry={key}"))
+    {
+        return Err(err("Not a Wine Cellar desktop entry"));
+    }
+    Ok(Some(path))
+}
+pub(crate) fn remove_if_owned(root: &Path, id: Option<&str>) -> Result<()> {
+    if cleanup_entry(root, id)?.is_some() {
+        remove(root, id)?;
+    }
+    Ok(())
+}
+
 pub fn remove(root: &Path, id: Option<&str>) -> Result<PathBuf> {
     let dir = applications_dir()?;
     let key = identifier(root, id)?;

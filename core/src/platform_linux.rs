@@ -3,7 +3,7 @@ use crate::{
     components::ComponentService,
     contracts::*,
     domain::*,
-    launch::{CommandSpec, SessionPlan},
+    launch::{CommandSpec, DisplayScope, SessionPlan},
     process_linux::LinuxProcesses,
     storage::JsonStorage,
 };
@@ -15,21 +15,42 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Keep managed runner helpers ahead of unrelated system Wine binaries.
+/// Absolute host PATH entries remain available for ordinary runtime tools.
+fn managed_path(wine: &Path, host: Option<&str>) -> Option<String> {
+    let bin = wine.parent()?.to_str()?;
+    if !bin.starts_with('/') || bin.contains(':') {
+        return None;
+    }
+    let mut paths = vec![bin];
+    for entry in host.unwrap_or("/usr/local/bin:/usr/bin:/bin").split(':') {
+        if entry.starts_with('/') && !paths.contains(&entry) {
+            paths.push(entry);
+        }
+    }
+    Some(paths.join(":"))
+}
+
 struct LinuxRuntime {
     root: PathBuf,
 }
 impl LinuxRuntime {
-    fn check_server_stopped(prefix: &Path, server: PathBuf) -> Result<()> {
+    fn check_server_stopped(prefix: &Path, server: PathBuf, managed: bool) -> Result<()> {
+        let mut environment = BTreeMap::from([(
+            "WINEPREFIX".into(),
+            prefix
+                .to_str()
+                .ok_or_else(|| CellarError::new("invalid_prefix", "Prefix path must be UTF-8"))?
+                .into(),
+        )]);
+        if managed && let Some(path) = managed_path(&server, std::env::var("PATH").ok().as_deref())
+        {
+            environment.insert("PATH".into(), path);
+        }
         let spec = CommandSpec {
             program: server,
             args: vec!["-w".into()],
-            environment: BTreeMap::from([(
-                "WINEPREFIX".into(),
-                prefix
-                    .to_str()
-                    .ok_or_else(|| CellarError::new("invalid_prefix", "Prefix path must be UTF-8"))?
-                    .into(),
-            )]),
+            environment,
             unset_environment: [
                 "WINELOADER",
                 "WINESERVER",
@@ -216,7 +237,7 @@ impl RuntimeService for LinuxRuntime {
                 })?,
         };
         let (_, server) = self.resolve_pair_unprobed(&chosen)?;
-        Self::check_server_stopped(prefix, server)
+        Self::check_server_stopped(prefix, server, chosen.starts_with("managed-"))
     }
     fn prefix_diagnostics(&self, prefix: &Path) -> Result<PrefixDiagnostics> {
         crate::prefix_diagnostics::inspect(prefix)
@@ -230,7 +251,7 @@ impl RuntimeService for LinuxRuntime {
                     "Recorded wineserver identity no longer matches the selected runtime",
                 ));
             }
-            Self::check_server_stopped(prefix, server)
+            Self::check_server_stopped(prefix, server, runtime.starts_with("managed-"))
         })
     }
 
@@ -345,6 +366,9 @@ impl LinuxRuntime {
                 .to_str()
                 .ok_or_else(|| CellarError::new("invalid_runtime", "Loader path must be UTF-8"))?;
             env.insert("WINELOADER".into(), loader.into());
+            if let Some(path) = managed_path(&wine, std::env::var("PATH").ok().as_deref()) {
+                env.insert("PATH".into(), path);
+            }
             unset_environment.extend(
                 [
                     "WINEDLLPATH",
@@ -394,6 +418,7 @@ impl LinuxRuntime {
             None
         };
         let plan = SessionPlan {
+            display_scope: DisplayScope::Headless,
             pre_launch: None,
             post_launch: None,
             prefix: prefix.clone(),
@@ -421,7 +446,11 @@ fn probe_version(program: &Path) -> Result<()> {
         thread,
         time::{Duration, Instant},
     };
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    if let Some(path) = managed_path(program, std::env::var("PATH").ok().as_deref()) {
+        command.env("PATH", path);
+    }
+    let mut child = command
         .arg("--version")
         .env_remove("WINEPREFIX")
         .env_remove("WINESERVER")
@@ -508,7 +537,10 @@ impl DisplayService for LinuxDisplay {
         let resolved = match preference {
             DisplayPreference::Auto if wayland => DisplayPreference::Wayland,
             DisplayPreference::Auto if x11 => DisplayPreference::X11,
-            DisplayPreference::Auto => return Ok(()), // console/headless programs
+            DisplayPreference::Auto => {
+                plan.display_scope = DisplayScope::Headless;
+                return Ok(());
+            } // console/headless programs
             value => value,
         };
         match resolved {
@@ -529,8 +561,14 @@ impl DisplayService for LinuxDisplay {
         // Wine 10 native Wayland is selected by removing DISPLAY when both
         // protocols exist. Explicit X11 remains available for older runners.
         let unset = match resolved {
-            DisplayPreference::Wayland => "DISPLAY",
-            DisplayPreference::X11 => "WAYLAND_DISPLAY",
+            DisplayPreference::Wayland => {
+                plan.display_scope = DisplayScope::Wayland;
+                "DISPLAY"
+            }
+            DisplayPreference::X11 => {
+                plan.display_scope = DisplayScope::X11;
+                "WAYLAND_DISPLAY"
+            }
             DisplayPreference::Auto => unreachable!(),
         };
         for spec in plan.commands_mut() {
@@ -542,7 +580,7 @@ impl DisplayService for LinuxDisplay {
     fn capabilities(&self) -> Vec<Capability> {
         let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
         let x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
-        vec![
+        let mut caps = vec![
             Capability::new(
                 Feature::Wayland,
                 wayland,
@@ -561,7 +599,38 @@ impl DisplayService for LinuxDisplay {
                     "No host X11 session detected"
                 },
             ),
-        ]
+        ];
+        if wayland {
+            let registry = crate::wayland_protocols_linux::probe();
+            for (feature, supported, protocol) in [
+                (
+                    Feature::WaylandWindowIcons,
+                    registry.as_ref().map(|r| r.icons),
+                    "xdg_toplevel_icon_manager_v1",
+                ),
+                (
+                    Feature::WaylandClipboardControl,
+                    registry.as_ref().map(|r| r.clipboard),
+                    "zwlr_data_control_manager_v1",
+                ),
+            ] {
+                let detail = match supported {
+                    Ok(true) => format!("Compositor advertises {protocol}."),
+                    Ok(false) => format!(
+                        "Optional compositor protocol {protocol} not advertised. Native Wayland remains usable; choose X11 if the related integration is needed."
+                    ),
+                    Err(_) => format!(
+                        "Could not verify optional protocol {protocol}; not assumed missing."
+                    ),
+                };
+                caps.push(Capability::new(
+                    feature,
+                    matches!(supported, Ok(true)),
+                    detail,
+                ));
+            }
+        }
+        caps
     }
 }
 struct DeferredInput;
@@ -618,5 +687,28 @@ pub fn services(root: PathBuf) -> Services {
         audio: Box::new(DeferredAudio),
         lifecycle: Box::new(DeferredLifecycle),
         host: Box::new(LinuxHost),
+    }
+}
+
+#[cfg(test)]
+mod launch_compat_tests {
+    use super::*;
+    #[test]
+    fn managed_helper_path_prefers_selected_runner_and_keeps_absolute_host_tools() {
+        assert_eq!(
+            managed_path(
+                Path::new("/opt/Wine 11/bin/wine"),
+                Some("/usr/bin:.:/bin:/opt/Wine 11/bin::relative")
+            ),
+            Some("/opt/Wine 11/bin:/usr/bin:/bin".into())
+        );
+        assert_eq!(
+            managed_path(Path::new("/opt/bad:path/bin/wine"), Some("/bin")),
+            None
+        );
+        assert_eq!(
+            managed_path(Path::new("/runner/bin/wine"), None),
+            Some("/runner/bin:/usr/local/bin:/usr/bin:/bin".into())
+        );
     }
 }

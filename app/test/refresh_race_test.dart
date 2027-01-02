@@ -64,8 +64,13 @@ void main() {
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
-      expect(find.text('/tmp/new.exe'), findsOneWidget);
+      expect(find.text('new.exe'), findsOneWidget);
+      expect(find.text('earlier.exe'), findsOneWidget);
+      expect(find.text('/tmp/new.exe'), findsNothing);
       expect(find.textContaining('Fixture output'), findsNothing);
+      await tester.tap(find.text('new.exe'));
+      await tester.pumpAndSettle();
+      expect(find.text('/tmp/new.exe'), findsOneWidget);
       await tester.tap(find.text('View logs').last);
       await tester.pumpAndSettle();
       expect(find.textContaining('Fixture output'), findsOneWidget);

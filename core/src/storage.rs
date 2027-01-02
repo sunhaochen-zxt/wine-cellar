@@ -105,6 +105,11 @@ impl JsonStorage {
         Ok(catalog)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn cleanup_catalog(&self) -> Result<Vec<Application>> {
+        Ok(self.load()?.applications)
+    }
+
     fn save(&self, catalog: &Catalog) -> Result<()> {
         fs::create_dir_all(&self.root)?;
         let nonce = timestamp()?;

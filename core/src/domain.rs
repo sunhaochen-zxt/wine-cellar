@@ -17,6 +17,8 @@ pub enum Feature {
     PortableBackups,
     RunnerMigration,
     Wayland,
+    WaylandWindowIcons,
+    WaylandClipboardControl,
     X11,
     Input,
     Audio,

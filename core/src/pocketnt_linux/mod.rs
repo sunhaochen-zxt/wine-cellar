@@ -70,6 +70,17 @@ impl PocketNtService for PocketNt {
     fn create(&self, name: &str) -> Result<PocketBottle> {
         self.bottles.create(name)
     }
+    fn delete(&self, id: &str, confirmed_name: &str) -> Result<()> {
+        let bottle = self.bottles.get(id)?;
+        if bottle.bottle.name != confirmed_name {
+            return Err(error(
+                "confirmation_required",
+                "The confirmed Bottle name does not match",
+            ));
+        }
+        self.sessions
+            .delete_idle(&bottle, || self.bottles.delete(&bottle, confirmed_name))
+    }
     fn install(&self, local_archive: Option<&str>) -> Result<()> {
         self.runners.install(local_archive)
     }

@@ -10,6 +10,7 @@ import 'widget_test.dart' show MockCellar, openBottle;
 
 class DualEngineMock extends MockCellar implements PocketNtClient {
   bool pocketSupported = true;
+  final deletedPocketNt = <(String, String)>[];
   final pocket = <PocketNtBottle>[
     const PocketNtBottle(
       'pnt-one',
@@ -44,6 +45,15 @@ class DualEngineMock extends MockCellar implements PocketNtClient {
   @override
   Future<void> createPocketNtBottle(String name) async {
     pocket.add(PocketNtBottle('new', name, '/test/new', false, false, null));
+  }
+
+  @override
+  Future<void> deletePocketNtBottle(
+    String bottleId,
+    String confirmedName,
+  ) async {
+    deletedPocketNt.add((bottleId, confirmedName));
+    pocket.removeWhere((b) => b.id == bottleId && b.name == confirmedName);
   }
 
   @override
@@ -121,6 +131,92 @@ void main() {
     });
   }
 
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('PocketNT detail and confirmed deletion at $width', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(Size(width, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final mock = DualEngineMock();
+      await tester.pumpWidget(CellarApp(client: mock));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('PocketNT · Alpha'));
+      await tester.pumpAndSettle();
+      expect(find.text('Delete Bottle'), findsNothing);
+      expect(find.text('Logs'), findsNothing);
+      expect(find.text('/test/pocketnt'), findsNothing);
+      final card = find.byKey(const ValueKey('open-pocketnt-pnt-one'));
+      await tester.ensureVisible(card);
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      final details = find.byKey(const ValueKey('pocketnt-detail-pnt-one'));
+      expect(details, findsOneWidget);
+      final scroll = find
+          .descendant(of: details, matching: find.byType(Scrollable))
+          .first;
+      await tester.scrollUntilVisible(
+        find.text('Delete Bottle'),
+        120,
+        scrollable: scroll,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete Bottle'));
+      await tester.pumpAndSettle();
+      expect(find.text('Permanently delete Pocket workspace?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(mock.deletedPocketNt, isEmpty);
+      await tester.tap(find.text('Delete Bottle'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Permanently delete Bottle'));
+      await tester.pumpAndSettle();
+      expect(mock.deletedPocketNt, [('pnt-one', 'Pocket workspace')]);
+      expect(find.byKey(const ValueKey('pocketnt-bottles')), findsOneWidget);
+      expect(find.text('Pocket workspace'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('Running PocketNT Bottle cannot be deleted', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = DualEngineMock();
+    mock.pocket[0] = const PocketNtBottle(
+      'pnt-one',
+      'Pocket workspace',
+      '/test/pocketnt',
+      true,
+      true,
+      null,
+    );
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('PocketNT · Alpha'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('open-pocketnt-pnt-one')));
+    await tester.pumpAndSettle();
+    final details = find.byKey(const ValueKey('pocketnt-detail-pnt-one'));
+    await tester.scrollUntilVisible(
+      find.text('Delete Bottle'),
+      120,
+      scrollable: find
+          .descendant(of: details, matching: find.byType(Scrollable))
+          .first,
+    );
+    final deletion = tester.widget<ListTile>(
+      find
+          .ancestor(
+            of: find.text('Delete Bottle'),
+            matching: find.byType(ListTile),
+          )
+          .first,
+    );
+    expect(deletion.onTap, isNull);
+    expect(mock.deletedPocketNt, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('resizing keeps the PocketNT provider instance', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1280, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -173,6 +269,11 @@ void main() {
     await tester.tap(find.text('Sessions'));
     await tester.pumpAndSettle();
     expect(find.text('program.exe'), findsOneWidget);
+    expect(find.text('exited'), findsOneWidget);
+    expect(find.text('System wine'), findsNothing);
+    expect(find.text('View logs'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('session-session-1')));
+    await tester.pumpAndSettle();
     expect(find.text('System wine'), findsOneWidget);
     await tester.tap(find.text('View logs'));
     await tester.pumpAndSettle();
@@ -181,6 +282,10 @@ void main() {
     await tester.tap(find.byTooltip('Hide logs'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Fixture output'), findsNothing);
+    await tester.tap(find.byTooltip('All sessions'));
+    await tester.pumpAndSettle();
+    expect(find.text('program.exe'), findsOneWidget);
+    expect(find.text('View logs'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

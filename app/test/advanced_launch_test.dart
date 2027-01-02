@@ -61,8 +61,8 @@ void main() {
     );
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Advanced launch control'));
-    await tester.tap(find.text('Advanced launch control'));
+    await tester.ensureVisible(find.text('Display and graphics'));
+    await tester.tap(find.text('Display and graphics'));
     await tester.pumpAndSettle();
     final dxvk = find.text('DXVK');
     await tester.ensureVisible(dxvk);

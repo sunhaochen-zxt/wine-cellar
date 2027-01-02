@@ -102,6 +102,7 @@ pub fn serve(root: &Path) -> Result<()> {
         libc::umask(0o077);
     }
     let (root, dir) = private_dir(root)?;
+    let _ = crate::cleanup_linux::remember(&root);
     let lock = OpenOptions::new()
         .read(true)
         .write(true)

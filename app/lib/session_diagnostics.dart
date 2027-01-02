@@ -8,8 +8,9 @@ import 'core/models.dart';
 
 /// A log observation, not a conclusion about whether a program failed.
 class DiagnosticMessage {
-  DiagnosticMessage(this.source, this.severity, this.text);
+  DiagnosticMessage(this.source, this.severity, this.text, {this.explanation});
   final String source, severity, text;
+  final String? explanation;
   int count = 1;
 }
 
@@ -62,10 +63,36 @@ List<DiagnosticMessage> summarizeLogs(SessionLogs logs) {
         severity = 'Warning';
       }
       if (severity == null) continue;
+      String? explanation;
+      // Only recognize the exact non-fatal messages. Other Wine errors,
+      // including unexpected Wayland protocol violations, stay errors.
+      if (line.startsWith(
+        "waylanddrv:wayland_process_init Wayland compositor doesn't support ",
+      )) {
+        if (line.contains('xdg_toplevel_icon_manager_v1')) {
+          severity = 'Compatibility notice';
+          explanation = 'Window icons may be unavailable: optional Wayland protocol missing.';
+        } else if (line.contains('zwlr_data_control_manager_v1')) {
+          severity = 'Compatibility notice';
+          explanation = 'Clipboard integration may be limited: optional Wayland protocol missing.';
+        }
+      } else if (line.startsWith(
+            'wineboot:process_run_key Error running cmd ',
+          ) &&
+          line.contains('winemenubuilder.exe -a -r') &&
+          line.endsWith('(2).')) {
+        severity = 'Warning';
+        explanation = 'Wine menu shortcut generator was not found. Use Wine Cellar program discovery.';
+      }
       final key = (stream.key.$1, severity, line);
       final existing = groups[key];
       if (existing == null) {
-        groups[key] = DiagnosticMessage(stream.key.$1, severity, line);
+        groups[key] = DiagnosticMessage(
+          stream.key.$1,
+          severity,
+          line,
+          explanation: explanation,
+        );
       } else {
         existing.count++;
       }
@@ -76,6 +103,9 @@ List<DiagnosticMessage> summarizeLogs(SessionLogs logs) {
   return [
     ...groups.values.toList().reversed.where((m) => m.severity == 'Error'),
     ...groups.values.toList().reversed.where((m) => m.severity == 'Warning'),
+    ...groups.values.toList().reversed.where(
+      (m) => m.severity == 'Compatibility notice',
+    ),
   ];
 }
 
@@ -284,7 +314,7 @@ class SessionDiagnosticSummary extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  '${message.source}: ${conciseDiagnostic(message.text)}',
+                  '${message.source}: ${message.explanation == null ? conciseDiagnostic(message.text) : context.tr(message.explanation!)}',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),

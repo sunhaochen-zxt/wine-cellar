@@ -57,8 +57,11 @@ fi
 cp core/target/release/wine-cellar-core "$d/wine-cellar-core"
 cp "$sdk/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf" "$d/data/flutter_assets/fonts/MaterialIcons-Regular.otf"
 cp docs/POCKETNT_ALPHA.md "$d/POCKETNT-ALPHA.md"
+cp docs/TEST_DATA_RESET.md "$d/TEST-DATA-RESET.md"
+install -m 755 scripts/cleanup-test-data.sh "$d/cleanup-test-data.sh"
+install -m 755 scripts/diagnose-file-stdio.sh "$d/diagnose-file-stdio.sh"
 tree=$(git rev-parse HEAD^{tree})
-printf 'PocketNT engine Alpha (Linux x86-64).\nLaunch ./start-pocketnt-alpha.sh.\nSource tree: %s\nSee POCKETNT-ALPHA.md.\n' "$tree">"$d/README-LINUX.txt"
+printf 'PocketNT engine Alpha (Linux x86-64).\nLaunch ./start-pocketnt-alpha.sh.\nSource tree: %s\nSee POCKETNT-ALPHA.md. Run ./cleanup-test-data.sh after closing all managers to reset test libraries.\n' "$tree">"$d/README-LINUX.txt"
 cat > "$d/start-pocketnt-alpha.sh" <<'LAUNCH'
 #!/usr/bin/env bash
 set -euo pipefail

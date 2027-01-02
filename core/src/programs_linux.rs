@@ -4,7 +4,7 @@
 //! follow a path through symlinks. See docs/PROGRAM_DISCOVERY.md.
 use crate::{
     domain::{CellarError, Result},
-    programs::{ProgramCandidate, ProgramDiscovery},
+    programs::{ProgramCandidate, ProgramDiscovery, SkippedShortcut},
     storage::validate_name,
 };
 use sha2::{Digest, Sha256};
@@ -389,10 +389,17 @@ fn candidate(
     drive: &File,
     drive_path: &Path,
     budget: &Cell<usize>,
-) -> Option<ProgramCandidate> {
-    let link = parse(bytes)?;
-    let relative_parent = relative.parent()?;
-    let target = link.target.as_deref().or(link.relative.as_deref())?;
+) -> std::result::Result<ProgramCandidate, &'static str> {
+    let link = parse(bytes).ok_or("unsupported_shortcut")?;
+    let relative_parent = relative.parent().ok_or("unsafe_target")?;
+    let target = link
+        .target
+        .as_deref()
+        .or(link.relative.as_deref())
+        .ok_or("unsupported_shortcut")?;
+    if !target.to_ascii_lowercase().ends_with(".exe") {
+        return Err("non_executable");
+    }
     let (path, target_file) = resolve(
         drive,
         drive_path,
@@ -404,9 +411,14 @@ fn candidate(
         },
         false,
         budget,
-    )?;
-    if !path.extension()?.to_str()?.eq_ignore_ascii_case("exe") {
-        return None;
+    )
+    .ok_or("missing_or_unsafe_target")?;
+    if !path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
+    {
+        return Err("non_executable");
     }
     // Indirect command/installer launchers are not ordinary installed apps.
     if [
@@ -425,18 +437,23 @@ fn candidate(
         path.file_name()
             .is_some_and(|p| p.to_str().is_some_and(|p| p.eq_ignore_ascii_case(n)))
     }) {
-        return None;
+        return Err("indirect_launcher");
     }
     let mut sig = [0; 2];
-    target_file?.read_exact(&mut sig).ok()?;
+    target_file
+        .ok_or("missing_or_unsafe_target")?
+        .read_exact(&mut sig)
+        .map_err(|_| "invalid_executable")?;
     if sig != *b"MZ" {
-        return None;
+        return Err("invalid_executable");
     }
     let cwd = match link.cwd.as_deref().filter(|s| !s.is_empty()) {
         Some(cwd) => Some(
-            resolve(drive, drive_path, cwd, None, true, budget)?
+            resolve(drive, drive_path, cwd, None, true, budget)
+                .ok_or("missing_working_directory")?
                 .0
-                .to_str()?
+                .to_str()
+                .ok_or("missing_working_directory")?
                 .to_owned(),
         ),
         None => None,
@@ -447,25 +464,33 @@ fn candidate(
         .filter(|s| !s.is_empty())
         .and_then(|s| resolve(drive, drive_path, s, None, false, budget))
         .and_then(|(p, _)| p.to_str().map(str::to_owned));
-    let source = format!("drive_c/{}", relative.to_str()?);
-    let name = validate_name(relative.file_stem()?.to_str()?)
-        .ok()?
-        .to_owned();
+    let source = format!(
+        "drive_c/{}",
+        relative.to_str().ok_or("invalid_shortcut_name")?
+    );
+    let name = validate_name(
+        relative
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("invalid_shortcut_name")?,
+    )
+    .map_err(|_| "invalid_shortcut_name")?
+    .to_owned();
     let mut revision = Sha256::new();
     revision.update(bytes);
-    revision.update(path.to_str()?.as_bytes());
+    revision.update(path.to_str().ok_or("unsafe_target")?.as_bytes());
     if let Some(cwd) = &cwd {
         revision.update(cwd.as_bytes());
     }
     if let Some(icon) = &icon_path {
         revision.update(icon.as_bytes());
     }
-    Some(ProgramCandidate {
+    Ok(ProgramCandidate {
         id: hex(source.as_bytes()),
         revision: format!("{:x}", revision.finalize()),
         name,
         source,
-        executable: path.to_str()?.into(),
+        executable: path.to_str().ok_or("unsafe_target")?.into(),
         arguments: link.arguments,
         working_directory: cwd,
         description: link
@@ -525,41 +550,59 @@ impl Scan<'_> {
                 .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
             {
                 self.report.scanned_links += 1;
-                let result = (|| {
-                    let mut file = plain_file(&entry.path())?;
-                    let before = file.metadata().ok()?;
+                let result = (|| -> std::result::Result<ProgramCandidate, &'static str> {
+                    let mut file = plain_file(&entry.path()).ok_or("unreadable_shortcut")?;
+                    let before = file.metadata().map_err(|_| "unreadable_shortcut")?;
                     if before.len() > MAX_LINK as u64
                         || before.len() as usize > MAX_SCAN_BYTES - self.bytes
                     {
-                        return None;
+                        return Err("scan_limit");
                     }
                     let mut bytes = vec![];
                     (&mut file)
                         .take(MAX_LINK as u64 + 1)
                         .read_to_end(&mut bytes)
-                        .ok()?;
+                        .map_err(|_| "unreadable_shortcut")?;
                     self.bytes = self.bytes.saturating_add(bytes.len());
-                    let after = file.metadata().ok()?;
+                    let after = file.metadata().map_err(|_| "unreadable_shortcut")?;
                     if bytes.len() > MAX_LINK
                         || before.len() != after.len()
                         || before.mtime() != after.mtime()
                         || before.mtime_nsec() != after.mtime_nsec()
                     {
-                        return None;
+                        return Err("shortcut_changed");
                     }
                     candidate(&bytes, &child, self.drive, self.drive_path, &self.lookup)
                 })();
-                if let Some(program) = result {
-                    let size =
-                        serde_json::to_vec(&program).map_or(MAX_REPORT_BYTES, |bytes| bytes.len());
-                    if self.response.saturating_add(size) > MAX_REPORT_BYTES {
-                        self.report.truncated = true;
-                        return;
+                match result {
+                    Ok(program) => {
+                        let size = serde_json::to_vec(&program)
+                            .map_or(MAX_REPORT_BYTES, |bytes| bytes.len());
+                        if self.response.saturating_add(size) > MAX_REPORT_BYTES {
+                            self.report.truncated = true;
+                            return;
+                        }
+                        self.response += size;
+                        self.report.candidates.push(program);
                     }
-                    self.response += size;
-                    self.report.candidates.push(program);
-                } else {
-                    self.report.skipped_links += 1;
+                    Err(reason) => {
+                        self.report.skipped_links += 1;
+                        // Include bounded, non-executable details, never try to
+                        // resolve external or unsafe shortcuts further.
+                        if self.report.skipped_shortcuts.len() < 64 {
+                            let source = format!("drive_c/{}", child.to_string_lossy());
+                            let item = SkippedShortcut {
+                                source,
+                                reason: reason.into(),
+                            };
+                            let size =
+                                serde_json::to_vec(&item).map_or(MAX_REPORT_BYTES, |b| b.len());
+                            if self.response.saturating_add(size) <= MAX_REPORT_BYTES {
+                                self.response += size;
+                                self.report.skipped_shortcuts.push(item);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -647,5 +690,8 @@ pub(crate) fn scan(prefix: &Path) -> Result<ProgramDiscovery> {
             .cmp(&b.name.to_lowercase())
             .then_with(|| a.source.cmp(&b.source))
     });
+    scan.report
+        .skipped_shortcuts
+        .sort_by(|a, b| a.source.cmp(&b.source));
     Ok(scan.report)
 }

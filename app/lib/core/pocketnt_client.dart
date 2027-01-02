@@ -3,6 +3,7 @@
 abstract interface class PocketNtClient {
   Future<PocketNtOverview> pocketNtOverview();
   Future<void> createPocketNtBottle(String name);
+  Future<void> deletePocketNtBottle(String bottleId, String confirmedName);
   Future<PocketNtOverview> installPocketNt({String? localArchive});
   Future<PocketNtOverview> launchPocketNt(
     String bottleId, {

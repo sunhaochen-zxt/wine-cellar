@@ -9,7 +9,14 @@ use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom},
-    os::unix::fs::OpenOptionsExt,
+    os::{
+        fd::AsRawFd,
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+            process::CommandExt,
+        },
+    },
     path::Path,
     process::{Child, Command, Stdio},
     sync::Mutex,
@@ -85,6 +92,113 @@ fn plan(
     Ok(c)
 }
 
+// The manager and the child share an exclusive launch lease. Keeping an
+// inherited descriptor in the child protects against a manager crash even
+// before its exit has been reaped. PocketNT descendants can also inherit it.
+fn launch_lease(dir: &Path) -> Result<File> {
+    let lease = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .mode(0o600)
+        .open(dir.join(".launch.lock"))?;
+    let m = lease.metadata()?;
+    if !m.is_file() || m.uid() != unsafe { libc::geteuid() } || m.nlink() != 1 {
+        return Err(error("unsafe_path", "Invalid PocketNT launch lease"));
+    }
+    if lease.try_lock().is_err() {
+        return Err(error(
+            "already_running",
+            "Another session owns this PocketNT Bottle",
+        ));
+    }
+    Ok(lease)
+}
+
+// Legacy versions did not inherit the lease into the child. A surviving
+// direct launcher can therefore outlive its manager. Check its exact --root
+// argv (no broad process matching or process termination).
+fn verify_lease(dir: &Path, lease: &File) -> Result<()> {
+    let m = fs::symlink_metadata(dir.join(".launch.lock"))?;
+    let fm = lease.metadata()?;
+    if !m.is_file() || (m.dev(), m.ino()) != (fm.dev(), fm.ino()) {
+        return Err(error("unsafe_path", "PocketNT launch lease changed"));
+    }
+    Ok(())
+}
+fn ensure_no_live_root(bottle: &BottleLocation) -> Result<()> {
+    let root = bottle.rootfs();
+    let expected = root.canonicalize().unwrap_or(root.clone());
+    for entry in fs::read_dir("/proc")? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !name.as_bytes().iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta.uid() != unsafe { libc::geteuid() } {
+            continue;
+        }
+        let recognizable = fs::read(path.join("comm")).is_ok_and(|n| n.starts_with(b"pocketnt"));
+        let unreadable = || {
+            error(
+                "already_running",
+                "Could not verify whether an existing PocketNT process uses this Bottle",
+            )
+        };
+        let file = match File::open(path.join("cmdline")) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) if recognizable => return Err(unreadable()),
+            Err(_) => continue,
+        };
+        let mut args = Vec::new();
+        if file.take(1024 * 1024).read_to_end(&mut args).is_err() {
+            if recognizable {
+                return Err(unreadable());
+            }
+            continue;
+        }
+        let mut previous = false;
+        for arg in args.split(|b| *b == 0) {
+            let value = if previous {
+                Some(arg)
+            } else {
+                arg.strip_prefix(b"--root=")
+            };
+            previous = arg == b"--root";
+            if let Some(value) = value
+                && !value.is_empty()
+            {
+                let candidate = Path::new(std::ffi::OsStr::from_bytes(value));
+                let candidate = if candidate.is_absolute() {
+                    candidate.to_path_buf()
+                } else {
+                    path.join("cwd").join(candidate)
+                };
+                if candidate == root
+                    || candidate == expected
+                    || candidate.canonicalize().is_ok_and(|p| p == expected)
+                {
+                    return Err(error(
+                        "already_running",
+                        "A process is still using this PocketNT Windows root; close it before deleting",
+                    ));
+                }
+            }
+        }
+        if recognizable && args.len() >= 1024 * 1024 {
+            return Err(unreadable());
+        }
+    }
+    Ok(())
+}
+
 impl Sessions {
     fn reap(s: &mut State) {
         let mut done = Vec::new();
@@ -148,19 +262,22 @@ impl Sessions {
         // An independent core cannot launch another managed desktop/console while
         // this manager owns the same Bottle. This is not a sandbox or a guard
         // against manually started upstream processes.
-        let lease = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .custom_flags(libc::O_NOFOLLOW)
-            .mode(0o600)
-            .open(dir.join(".launch.lock"))?;
-        if lease.try_lock().is_err() {
-            return Err(error(
-                "already_running",
-                "Another manager owns this PocketNT Bottle",
-            ));
+        bottle.verify_identity()?;
+        let lease = launch_lease(dir)?;
+        bottle.verify_identity()?;
+        verify_lease(dir, &lease)?;
+        // Clear CLOEXEC only in the child between fork and exec, not in the
+        // manager (which could otherwise leak this lock into an unrelated
+        // concurrent process). The upstream process may also keep it after
+        // the manager disappears.
+        let fd = lease.as_raw_fd();
+        unsafe {
+            c.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
         }
         let out = OpenOptions::new()
             .write(true)
@@ -187,6 +304,33 @@ impl Sessions {
                 _lease: lease,
             },
         );
+        Ok(())
+    }
+    pub fn delete_idle(
+        &self,
+        bottle: &BottleLocation,
+        delete: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let mut s = self
+            .state
+            .lock()
+            .map_err(|_| error("internal", "PocketNT session lock unavailable"))?;
+        Self::reap(&mut s);
+        if s.running.contains_key(&bottle.bottle.id) {
+            return Err(error(
+                "already_running",
+                "Close the existing PocketNT window/session first",
+            ));
+        }
+        // Match the same lease used by an independent manager. Hold it
+        // across publication and removal of the detached Bottle directory.
+        bottle.verify_identity()?;
+        let _lease = launch_lease(&bottle.directory)?;
+        bottle.verify_identity()?;
+        verify_lease(&bottle.directory, &_lease)?;
+        ensure_no_live_root(bottle)?;
+        delete()?;
+        s.exited.remove(&bottle.bottle.id);
         Ok(())
     }
     pub fn logs(&self, bottle: &BottleLocation) -> Result<String> {
@@ -223,6 +367,10 @@ mod tests {
                 engine: EngineKind::PocketNt,
             },
             directory: dir.to_path_buf(),
+            identity: {
+                let m = fs::symlink_metadata(dir).unwrap();
+                (m.dev(), m.ino())
+            },
         }
     }
     #[test]
@@ -274,6 +422,36 @@ mod tests {
             "invalid_arguments"
         );
     }
+    #[test]
+    fn inherited_lease_outlives_manager() {
+        let d = tempfile::tempdir().unwrap();
+        let runner = d.path().join("runner");
+        fs::create_dir(&runner).unwrap();
+        let exe = runner.join("pocketnt-desktop");
+        fs::write(&exe, b"#!/bin/sh\nsleep 0.3\n").unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        let folder = d.path().join("bottle");
+        fs::create_dir(&folder).unwrap();
+        let b = bottle(&folder);
+        let first = Sessions::default();
+        first
+            .start(&runner, &b, LaunchMode::Desktop, None, &[])
+            .unwrap();
+        // Emulate manager termination: its Child handle and lease are lost.
+        // The process itself must still retain the lock.
+        drop(first);
+        assert_eq!(launch_lease(&folder).unwrap_err().code, "already_running");
+        let mut released = false;
+        for _ in 0..100 {
+            if launch_lease(&folder).is_ok() {
+                released = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(released);
+    }
+
     #[test]
     fn launch_lease_is_independent_and_released_after_exit() {
         let d = tempfile::tempdir().unwrap();

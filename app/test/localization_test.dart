@@ -83,6 +83,10 @@ void main() {
       expect(find.text('启动设置 · My Wine · 测试'), findsOneWidget);
       expect(find.text('默认 Wine 运行器'), findsOneWidget);
       expect(find.text('保存设置'), findsOneWidget);
+      await tester.ensureVisible(find.text('高级启动控制'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('高级启动控制'));
+      await tester.pumpAndSettle();
       final env = find.widgetWithText(TextField, '环境变量');
       await tester.ensureVisible(env);
       await tester.enterText(env, 'Settings=literal value');

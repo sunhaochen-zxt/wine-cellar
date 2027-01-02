@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#[cfg(target_os = "linux")]
+mod cleanup_linux;
 #[cfg(unix)]
 pub mod component_store;
 #[cfg(target_os = "linux")]
@@ -22,6 +24,8 @@ pub mod engines;
 pub mod game_tools;
 pub mod launch;
 pub mod launch_settings;
+#[cfg(target_os = "linux")]
+mod menu_compat_linux;
 pub mod native_tools;
 #[cfg(target_os = "linux")]
 pub mod platform_linux;
@@ -43,6 +47,8 @@ pub mod runner_integrity;
 #[cfg(target_os = "linux")]
 mod session_history;
 pub mod storage;
+#[cfg(target_os = "linux")]
+mod wayland_protocols_linux;
 
 #[cfg(target_os = "linux")]
 pub mod prefix_lock;

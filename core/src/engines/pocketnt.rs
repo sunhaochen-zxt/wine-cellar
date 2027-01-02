@@ -53,6 +53,7 @@ pub trait PocketNtService: Send + Sync {
     fn active(&self) -> bool;
     fn overview(&self) -> Result<PocketOverview>;
     fn create(&self, name: &str) -> Result<PocketBottle>;
+    fn delete(&self, id: &str, confirmed_name: &str) -> Result<()>;
     fn install(&self, local_archive: Option<&str>) -> Result<()>;
     fn launch(
         &self,

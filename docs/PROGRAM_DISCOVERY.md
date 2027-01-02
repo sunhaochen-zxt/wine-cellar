@@ -100,3 +100,9 @@ argument and shell metacharacters. The saved application catalog remained
 unchanged. REAL_WINE_PROGRAM_DISCOVERY_PASS and
 GAPS_FINAL_GUEST_EXIT=0 were recorded. No discovered program was
 automatically executed.
+
+The scan also returns a bounded list of skipped shortcuts with a reason
+and their prefix-relative source. A skipped document/help link, missing
+target, malformed link or unsafe path does not mean the runner is
+incompatible. An installer that never creates an LNK cannot be discovered
+by this scan; the user may still select its installed EXE directly.

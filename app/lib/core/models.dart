@@ -941,14 +941,23 @@ class ProgramCandidate {
       );
 }
 
+class SkippedShortcut {
+  const SkippedShortcut(this.source, this.reason);
+  final String source, reason;
+  factory SkippedShortcut.fromJson(Map<String, dynamic> json) =>
+      SkippedShortcut(json['source'] as String, json['reason'] as String);
+}
+
 class ProgramDiscovery {
   const ProgramDiscovery(
     this.candidates,
     this.scannedLinks,
     this.skippedLinks,
-    this.truncated,
-  );
+    this.truncated, {
+    this.skippedShortcuts = const [],
+  });
   final List<ProgramCandidate> candidates;
+  final List<SkippedShortcut> skippedShortcuts;
   final int scannedLinks, skippedLinks;
   final bool truncated;
   factory ProgramDiscovery.fromJson(Map<String, dynamic> json) =>
@@ -959,6 +968,9 @@ class ProgramDiscovery {
         json['scanned_links'] as int,
         json['skipped_links'] as int,
         json['truncated'] == true,
+        skippedShortcuts: (json['skipped_shortcuts'] as List? ?? const [])
+            .map((v) => SkippedShortcut.fromJson(v as Map<String, dynamic>))
+            .toList(),
       );
 }
 

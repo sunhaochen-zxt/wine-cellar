@@ -162,13 +162,16 @@ class _CellarHomeState extends State<CellarHome> {
 
   void _selectDestination(int index) => setState(() {
     _selected = index;
+    _sessionBottleId = null;
     if (index == 1) _bottleId = null;
+    _forgetSessionDetails();
   });
 
   void _openBottle(CellarEnvironment bottle) => setState(() {
     _selected = 1;
     _bottleId = bottle.id;
     _engineView = _EngineView.wine;
+    _forgetSessionDetails();
   });
 
   void _backToBottles() => setState(() => _bottleId = null);
@@ -188,6 +191,14 @@ class _CellarHomeState extends State<CellarHome> {
   final _componentSearch = TextEditingController();
   String _componentKind = 'all';
   bool _installedOnly = false;
+
+  String? _sessionBottleId;
+  List<CellarSession> get _visibleSessions => _sessionBottleId == null
+      ? _sessions
+      : _sessions.where((s) => s.environmentId == _sessionBottleId).toList();
+  String? _sessionId;
+  CellarSession? get _selectedSession =>
+      _sessions.where((s) => s.id == _sessionId).firstOrNull;
 
   String? _logSession;
   SessionLogs? _logs;
@@ -246,7 +257,12 @@ class _CellarHomeState extends State<CellarHome> {
           _bottleId = null;
         }
         _runtimes = runtimes;
-        if (sessionGeneration == _sessionGeneration) _sessions = sessions;
+        if (sessionGeneration == _sessionGeneration) {
+          _sessions = sessions;
+          if (_sessionId != null && _selectedSession == null) {
+            _forgetSessionDetails();
+          }
+        }
         _applications = applications;
         _components = components;
         _installTasks = tasks;
@@ -903,15 +919,17 @@ class _CellarHomeState extends State<CellarHome> {
   Future<void> _pollSessions(int generation) async {
     final selected = _logSession;
     final previous = _logs;
+    var fetchingLogs = false;
     try {
       final sessions = await widget.client.listSessions();
       if (!mounted || generation != _sessionGeneration) return;
       final after = previous == null || previous.entries.isEmpty
           ? 0
           : previous.entries.last.sequence;
-      final delta = selected == null || !sessions.any((s) => s.id == selected)
-          ? null
-          : await widget.client.sessionLogs(selected, after: after);
+      fetchingLogs = selected != null && sessions.any((s) => s.id == selected);
+      final delta = fetchingLogs
+          ? await widget.client.sessionLogs(selected, after: after)
+          : null;
       final logs = delta == null
           ? null
           : SessionLogs([
@@ -924,6 +942,9 @@ class _CellarHomeState extends State<CellarHome> {
       setState(() {
         _sessions = sessions;
         _sessionError = null;
+        if (_sessionId != null && _selectedSession == null) {
+          _forgetSessionDetails();
+        }
         if (_logSession == selected && _logs == previous) {
           _logs = logs;
           if (selected != null && !sessions.any((s) => s.id == selected)) {
@@ -933,7 +954,10 @@ class _CellarHomeState extends State<CellarHome> {
       });
     } catch (error) {
       // A stale poll is not allowed to replace the newer selection's status.
-      if (mounted && generation == _sessionGeneration && _selected == 3) {
+      if (mounted &&
+          generation == _sessionGeneration &&
+          _selected == 3 &&
+          (!fetchingLogs || _logSession == selected)) {
         setState(() => _sessionError = error.toString());
       }
     }
@@ -1094,6 +1118,7 @@ class _CellarHomeState extends State<CellarHome> {
   Future<void> _launch(
     CellarEnvironment environment, {
     String? initialPath,
+    bool shortcutOnly = false,
   }) async {
     final runtimes = _availableRuntimes(environment);
     if (runtimes.isEmpty) return;
@@ -1104,6 +1129,7 @@ class _CellarHomeState extends State<CellarHome> {
         runtimes,
         _host?.capabilities ?? const [],
         initialPath: initialPath,
+        shortcutOnly: shortcutOnly,
       ),
     );
     if (!mounted || selection == null) return;
@@ -1230,9 +1256,8 @@ class _CellarHomeState extends State<CellarHome> {
     setState(() {
       _sessions = [..._sessions.where((s) => s.id != session.id), session];
       _selected = 3;
-      _logSession = session.id;
-      _logs = null;
-      _showRawLogs = false;
+      _sessionBottleId = null;
+      _forgetSessionDetails();
       _sessionError = null;
     });
     await _refreshSessions(force: true);
@@ -1347,10 +1372,13 @@ class _CellarHomeState extends State<CellarHome> {
       final wide = constraints.maxWidth >= 760;
       final body = _body();
       final hasBottle = _selected == 1 && _selectedBottle != null;
+      final hasSession = _selected == 3 && _selectedSession != null;
       return PopScope(
-        canPop: !hasBottle,
+        canPop: !hasBottle && !hasSession,
         onPopInvokedWithResult: (didPop, _) {
-          if (!didPop && hasBottle) _backToBottles();
+          if (didPop) return;
+          if (hasBottle) _backToBottles();
+          if (hasSession) _backToSessions();
         },
         child: Scaffold(
           appBar: AppBar(
@@ -1360,6 +1388,12 @@ class _CellarHomeState extends State<CellarHome> {
                     tooltip: context.tr("All Bottles"),
                     icon: const CellarIcon(CellarIcons.arrowBack),
                     onPressed: _backToBottles,
+                  )
+                : hasSession
+                ? IconButton(
+                    tooltip: context.tr("All sessions"),
+                    icon: const CellarIcon(CellarIcons.arrowBack),
+                    onPressed: _backToSessions,
                   )
                 : null,
             title: const Row(
@@ -1478,6 +1512,7 @@ class _CellarHomeState extends State<CellarHome> {
           'Host capabilities and explicit desktop or storage settings.',
         ];
         final bottle = _selected == 1 ? _selectedBottle : null;
+        final session = _selected == 3 ? _selectedSession : null;
         if (_selected == 1 &&
             bottle == null &&
             _engineView == _EngineView.pocketNt &&
@@ -1504,13 +1539,19 @@ class _CellarHomeState extends State<CellarHome> {
         }
         return ListView(
           key: ValueKey(
-            bottle == null ? 'destination-$_selected' : 'bottle-${bottle.id}',
+            bottle != null
+                ? 'bottle-${bottle.id}'
+                : session != null
+                ? 'session-detail-${session.id}'
+                : 'destination-$_selected',
           ),
           padding: EdgeInsets.fromLTRB(padding, 22, padding, 24),
           children: [
             if (bottle != null) ...[
               if (_loading) const LinearProgressIndicator(),
               _bottleDetail(bottle),
+            ] else if (session != null) ...[
+              ..._sessionDetail(session),
             ] else ...[
               Text(
                 context.tr(_destinations[_selected].$2),
@@ -2024,6 +2065,12 @@ class _CellarHomeState extends State<CellarHome> {
     ]);
     final tools = BottleActionGroup(context.tr("Tools"), [
       BottleAction(
+        context.tr("View sessions"),
+        context.tr("Running programs and history for this Bottle"),
+        CellarIcons.monitorHeartOutlined,
+        () => _openBottleSessions(bottle),
+      ),
+      BottleAction(
         context.tr("Wine tools"),
         context.tr("Winecfg, registry editor, installer and other utilities"),
         CellarIcons.buildOutlined,
@@ -2164,22 +2211,17 @@ class _CellarHomeState extends State<CellarHome> {
                       icon: const CellarIcon(CellarIcons.playArrow),
                       label: Text(context.tr("Run EXE")),
                     );
-                    final sessions = TextButton.icon(
-                      onPressed: () => _selectDestination(3),
-                      icon: const CellarIcon(CellarIcons.monitorHeartOutlined),
-                      label: Text(context.tr("View sessions")),
-                    );
                     if (constraints.maxWidth < 400) {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [run, if (running > 0) sessions],
+                        children: [run],
                       );
                     }
                     return Wrap(
                       spacing: 12,
                       runSpacing: 8,
                       crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [run, if (running > 0) sessions],
+                      children: [run],
                     );
                   },
                 ),
@@ -2200,15 +2242,25 @@ class _CellarHomeState extends State<CellarHome> {
           ],
         ),
         const SizedBox(height: 8),
-        if (_supports('program_discovery'))
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: _loading ? null : () => _discoverPrograms(bottle),
-              icon: const CellarIcon(CellarIcons.search),
-              label: Text(context.tr("Discover installed programs")),
+        Wrap(
+          spacing: 10,
+          runSpacing: 6,
+          children: [
+            TextButton.icon(
+              onPressed: ready
+                  ? () => _launch(bottle, shortcutOnly: true)
+                  : null,
+              icon: const CellarIcon(CellarIcons.add),
+              label: Text(context.tr("Add shortcut")),
             ),
-          ),
+            if (_supports('program_discovery'))
+              TextButton.icon(
+                onPressed: _loading ? null : () => _discoverPrograms(bottle),
+                icon: const CellarIcon(CellarIcons.search),
+                label: Text(context.tr("Discover installed programs")),
+              ),
+          ],
+        ),
         if (programs.isEmpty)
           _Notice(
             context.tr("No saved programs"),
@@ -2552,199 +2604,296 @@ class _CellarHomeState extends State<CellarHome> {
       ),
   ];
 
-  void _closeSessionLogs() => setState(() {
+  void _closeSessionLogs() => setState(_forgetSessionLogs);
+
+  void _forgetSessionLogs() {
     _logSession = null;
     _logs = null;
     _showRawLogs = false;
-  });
+  }
+
+  void _forgetSessionDetails() {
+    _sessionId = null;
+    _forgetSessionLogs();
+  }
+
+  void _backToSessions() => setState(_forgetSessionDetails);
+
+  void _openBottleSessions(CellarEnvironment bottle) {
+    setState(() {
+      _selected = 3;
+      _sessionBottleId = bottle.id;
+      _forgetSessionDetails();
+    });
+    unawaited(_refreshSessions(force: true));
+  }
+
+  String _sessionName(CellarSession session) =>
+      session.executable.split(RegExp(r'[/\\]')).last;
+
+  Widget _sessionStatus(CellarSession session) => CellarStatusPill(
+    session.state == SessionStatus.exited &&
+            session.exitCode != null &&
+            session.exitCode != 0
+        ? context.tr("Exited with code {0}", [session.exitCode])
+        : context.tr(session.state.name),
+    icon: session.state.terminal
+        ? CellarIcons.history
+        : CellarIcons.playCircleOutline,
+    positive: session.state == SessionStatus.running || session.exitCode == 0,
+    warning:
+        session.state == SessionStatus.failed ||
+        session.state == SessionStatus.interrupted ||
+        (session.exitCode != null && session.exitCode != 0),
+  );
 
   List<Widget> _sessionPanel() => [
-    _Notice(
-      context.tr("Wine sessions"),
-      context.tr(
-        "Live sessions and bounded local history. An interrupted record means its manager did not record an exit; Wine may still be active. Host PID metrics and Windows process IDs are separate.",
+    if (_sessionBottleId != null)
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              context.tr("Bottle: {0}", [
+                _environments
+                        .where((b) => b.id == _sessionBottleId)
+                        .firstOrNull
+                        ?.name ??
+                    _sessionBottleId,
+              ]),
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+          TextButton(
+            onPressed: () => setState(() => _sessionBottleId = null),
+            child: Text(context.tr("Show all sessions")),
+          ),
+        ],
       ),
-    ),
     if (_sessionError != null) CompactSessionError(_sessionError!),
-    if (_sessions.isEmpty)
+    if (_visibleSessions.isEmpty)
       _Notice(
         context.tr("No sessions"),
         context.tr("Launch an EXE from Bottles."),
       ),
     for (final session in [
-      ..._sessions.where((s) => !s.state.terminal),
-      ..._sessions.where((s) => s.state.terminal),
+      ..._visibleSessions.where((s) => !s.state.terminal),
+      ..._visibleSessions.where((s) => s.state.terminal),
     ])
       Card(
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  CellarIconBadge(
-                    session.state.terminal
-                        ? CellarIcons.history
-                        : CellarIcons.playArrow,
-                    size: 36,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          session.executable.split('/').last,
-                          style: Theme.of(context).textTheme.titleMedium
-                              ?.copyWith(fontWeight: FontWeight.w600),
-                        ),
-                        if (session.executable.contains('/'))
-                          Tooltip(
-                            message: session.executable,
-                            child: Text(
-                              session.executable,
-                              style: Theme.of(context).textTheme.bodySmall,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        Text(
-                          _runtimes
-                                  .where((r) => r.id == session.runtimeId)
-                                  .firstOrNull
-                                  ?.name ??
-                              session.runtimeId,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 7),
-              CellarStatusPill(
-                context.tr(session.state.name),
-                icon: session.state.terminal
-                    ? CellarIcons.history
-                    : CellarIcons.playCircleOutline,
-                positive:
-                    session.state == SessionStatus.running ||
-                    (session.exitCode == 0),
-                warning:
-                    session.state == SessionStatus.failed ||
-                    session.state == SessionStatus.interrupted ||
-                    (session.exitCode != null && session.exitCode != 0),
-              ),
-              if (session.exitCode != null)
-                Text(context.tr("Exit code: {0}", [session.exitCode])),
-              if (session.error != null)
-                CompactSessionError(session.error!, code: session.errorCode)
-              else if (session.exitCode != null && session.exitCode != 0)
-                Text(context.tr('Program returned a non-zero exit code.')),
+        child: ListTile(
+          key: ValueKey('session-${session.id}'),
+          leading: CellarIconBadge(
+            session.state.terminal
+                ? CellarIcons.history
+                : CellarIcons.playArrow,
+            size: 38,
+          ),
+          title: Text(
+            _sessionName(session),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          subtitle: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: _sessionStatus(session),
+          ),
+          trailing: const CellarIcon(CellarIcons.chevronRight),
+          onTap: () {
+            setState(() {
+              _forgetSessionLogs();
+              _sessionId = session.id;
+            });
+          },
+        ),
+      ),
+  ];
 
-              for (final process in session.processes)
-                Text(
-                  context.tr("{0} · Linux PID {1} {2}", [
-                    process.role,
-                    process.pid,
-                    _metrics(process.cpuMillis, process.rssBytes),
-                  ]),
+  List<Widget> _sessionDetail(CellarSession session) => [
+    Text(
+      context.tr("Session details"),
+      style: Theme.of(context).textTheme.headlineMedium
+          ?.copyWith(fontWeight: FontWeight.w700, letterSpacing: -.65),
+    ),
+    const SizedBox(height: 12),
+    if (_sessionError != null) CompactSessionError(_sessionError!),
+    Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                CellarIconBadge(
+                  session.state.terminal
+                      ? CellarIcons.history
+                      : CellarIcons.playArrow,
+                  size: 36,
                 ),
-              Wrap(
-                spacing: 8,
-                children: [
-                  TextButton(
-                    onPressed: () {
-                      setState(() {
-                        if (_logSession != session.id) _logs = null;
-                        _logSession = session.id;
-                        _showRawLogs = true;
-                      });
-                      unawaited(_refreshSessions(force: true));
-                    },
-                    child: Text(context.tr("View logs")),
-                  ),
-                  TextButton(
-                    onPressed: () {
-                      setState(() {
-                        if (_logSession != session.id) _logs = null;
-                        _logSession = session.id;
-                        _showRawLogs = false;
-                      });
-                      unawaited(_refreshSessions(force: true));
-                    },
-                    child: Text(context.tr("Show diagnostic summary")),
-                  ),
-                  if (_diagnosticsAvailable)
-                    TextButton(
-                      onPressed: () =>
-                          _prefixDiagnostics(session.environmentId),
-                      child: Text(context.tr("Prefix diagnostics")),
-                    ),
-                  if (session.state == SessionStatus.running)
-                    TextButton(
-                      onPressed: () => _showWindowsProcesses(session),
-                      child: Text(context.tr("Windows processes")),
-                    ),
-                  if (!session.state.terminal) ...[
-                    TextButton(
-                      onPressed: () => _stop(session, StopMode.graceful),
-                      child: Text(context.tr("End Bottle")),
-                    ),
-                    TextButton(
-                      onPressed: () => _stop(session, StopMode.force),
-                      child: Text(context.tr("Force-stop Bottle")),
-                    ),
-                  ],
-                ],
-              ),
-              if (_logSession == session.id && _logs == null)
-                Text(context.tr('Loading diagnostics…')),
-              if (_logSession == session.id && _logs != null) ...[
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    icon: const CellarIcon(CellarIcons.copyOutlined),
-                    label: Text(context.tr('Copy diagnostic report')),
-                    onPressed: () {
-                      final runner = _runtimes
-                          .where((r) => r.id == session.runtimeId)
-                          .firstOrNull;
-                      final bottle = _environments
-                          .where((b) => b.id == session.environmentId)
-                          .firstOrNull;
-                      Clipboard.setData(
-                        ClipboardData(
-                          text: diagnosticReport(
-                            session,
-                            _logs!,
-                            runnerName: runner?.name,
-                            bottleName: bottle?.name,
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _sessionName(session),
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w600),
+                      ),
+                      if (session.executable != _sessionName(session))
+                        Tooltip(
+                          message: session.executable,
+                          child: Text(
+                            session.executable,
+                            style: Theme.of(context).textTheme.bodySmall,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                      );
-                    },
+                      Text(
+                        _environments
+                                .where((b) => b.id == session.environmentId)
+                                .firstOrNull
+                                ?.name ??
+                            session.environmentId,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      Text(
+                        _runtimes
+                                .where((r) => r.id == session.runtimeId)
+                                .firstOrNull
+                                ?.name ??
+                            session.runtimeId,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
                   ),
                 ),
-                if (!_showRawLogs)
-                  SessionDiagnosticSummary(_logs!, onClose: _closeSessionLogs)
-                else ...[
-                  if (_logs!.droppedBefore > 0)
-                    Text(context.tr("Earlier log entries were discarded.")),
-                  CellarLogView(
-                    text: _logs!.entries
-                        .map((e) => '[${e.source}/${e.stream}] ${e.text}')
-                        .join('\n'),
-                    onClose: _closeSessionLogs,
+              ],
+            ),
+            const SizedBox(height: 7),
+            _sessionStatus(session),
+            if (session.state == SessionStatus.interrupted)
+              Text(
+                context.tr(
+                  "An interrupted record means its manager did not record an exit; Wine may still be active.",
+                ),
+              ),
+            if (session.exitCode != null)
+              Text(context.tr("Exit code: {0}", [session.exitCode])),
+            if (session.error != null)
+              CompactSessionError(session.error!, code: session.errorCode)
+            else if (session.exitCode != null && session.exitCode != 0)
+              Text(context.tr('Program returned a non-zero exit code.')),
+
+            if (session.processes.isNotEmpty)
+              Text(
+                context.tr(
+                  "Host PID metrics and Windows process IDs are separate.",
+                ),
+              ),
+            for (final process in session.processes)
+              Text(
+                context.tr("{0} · Linux PID {1} {2}", [
+                  process.role,
+                  process.pid,
+                  _metrics(process.cpuMillis, process.rssBytes),
+                ]),
+              ),
+            Wrap(
+              spacing: 8,
+              children: [
+                TextButton(
+                  onPressed: () {
+                    setState(() {
+                      if (_logSession != session.id) _logs = null;
+                      _logSession = session.id;
+                      _showRawLogs = true;
+                    });
+                    unawaited(_refreshSessions(force: true));
+                  },
+                  child: Text(context.tr("View logs")),
+                ),
+                TextButton(
+                  onPressed: () {
+                    setState(() {
+                      if (_logSession != session.id) _logs = null;
+                      _logSession = session.id;
+                      _showRawLogs = false;
+                    });
+                    unawaited(_refreshSessions(force: true));
+                  },
+                  child: Text(context.tr("Show diagnostic summary")),
+                ),
+                if (_diagnosticsAvailable)
+                  TextButton(
+                    onPressed: () => _prefixDiagnostics(session.environmentId),
+                    child: Text(context.tr("Prefix diagnostics")),
+                  ),
+                if (session.state == SessionStatus.running)
+                  TextButton(
+                    onPressed: () => _showWindowsProcesses(session),
+                    child: Text(context.tr("Windows processes")),
+                  ),
+                if (!session.state.terminal) ...[
+                  TextButton(
+                    onPressed: () => _stop(session, StopMode.graceful),
+                    child: Text(context.tr("End Bottle")),
+                  ),
+                  TextButton(
+                    onPressed: () => _stop(session, StopMode.force),
+                    child: Text(context.tr("Force-stop Bottle")),
                   ),
                 ],
               ],
+            ),
+            if (_logSession == session.id && _logs == null)
+              Text(context.tr('Loading diagnostics…')),
+            if (_logSession == session.id && _logs != null) ...[
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  icon: const CellarIcon(CellarIcons.copyOutlined),
+                  label: Text(context.tr('Copy diagnostic report')),
+                  onPressed: () {
+                    final runner = _runtimes
+                        .where((r) => r.id == session.runtimeId)
+                        .firstOrNull;
+                    final bottle = _environments
+                        .where((b) => b.id == session.environmentId)
+                        .firstOrNull;
+                    Clipboard.setData(
+                      ClipboardData(
+                        text: diagnosticReport(
+                          session,
+                          _logs!,
+                          runnerName: runner?.name,
+                          bottleName: bottle?.name,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              if (!_showRawLogs)
+                SessionDiagnosticSummary(_logs!, onClose: _closeSessionLogs)
+              else ...[
+                if (_logs!.droppedBefore > 0)
+                  Text(context.tr("Earlier log entries were discarded.")),
+                CellarLogView(
+                  text: _logs!.entries
+                      .map((e) => '[${e.source}/${e.stream}] ${e.text}')
+                      .join('\n'),
+                  onClose: _closeSessionLogs,
+                ),
+              ],
             ],
-          ),
+          ],
         ),
       ),
+    ),
   ];
 
   List<Widget> _hostPanel() => [
@@ -2833,22 +2982,49 @@ class _CellarHomeState extends State<CellarHome> {
         ),
       ),
 
-    _Notice(
-      context.tr("Host capabilities"),
-      context.tr("Only implemented and detected capabilities are enabled."),
-    ),
-    for (final capability in _host?.capabilities ?? <Capability>[])
-      Card(
-        child: ListTile(
-          leading: CellarIcon(
-            capability.available
-                ? CellarIcons.checkCircleOutline
-                : CellarIcons.removeCircleOutline,
+    Card(
+      child: ListTile(
+        leading: const CellarIcon(CellarIcons.monitorHeartOutlined),
+        title: Text(context.tr("Host capabilities")),
+        subtitle: Text(
+          context.tr("Only implemented and detected capabilities are enabled."),
+        ),
+        trailing: const CellarIcon(CellarIcons.chevronRight),
+        onTap: () => showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(ctx.tr("Host capabilities")),
+            content: SizedBox(
+              width: 560,
+              height: 460,
+              child: ListView(
+                children: [
+                  for (final capability
+                      in _host?.capabilities ?? <Capability>[])
+                    ListTile(
+                      leading: CellarIcon(
+                        capability.available
+                            ? CellarIcons.checkCircleOutline
+                            : CellarIcons.removeCircleOutline,
+                      ),
+                      title: Text(
+                        ctx.tr(capability.feature.replaceAll('_', ' ')),
+                      ),
+                      subtitle: Text(ctx.tr(capability.detail)),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(ctx.tr("Close")),
+              ),
+            ],
           ),
-          title: Text(context.tr(capability.feature.replaceAll('_', ' '))),
-          subtitle: Text(capability.detail),
         ),
       ),
+    ),
     Card(
       child: ListTile(
         leading: const CellarIcon(CellarIcons.infoOutline),
@@ -3294,8 +3470,10 @@ class _LaunchDialog extends StatefulWidget {
     this.runtimes,
     this.capabilities, {
     this.initialPath,
+    this.shortcutOnly = false,
   });
   final String? initialPath;
+  final bool shortcutOnly;
   final CellarEnvironment environment;
   final List<RuntimeInfo> runtimes;
   final List<Capability> capabilities;
@@ -3346,7 +3524,11 @@ class _LaunchDialogState extends State<_LaunchDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text(context.tr("Run EXE · {0}", [widget.environment.name])),
+    title: Text(
+      context.tr(widget.shortcutOnly ? "Add shortcut · {0}" : "Run EXE · {0}", [
+        widget.environment.name,
+      ]),
+    ),
     content: SizedBox(
       width: 460,
       child: SingleChildScrollView(
@@ -3443,7 +3625,11 @@ class _LaunchDialogState extends State<_LaunchDialog> {
               TextFormField(
                 controller: _shortcut,
                 decoration: InputDecoration(
-                  labelText: context.tr("Shortcut name (optional)"),
+                  labelText: context.tr(
+                    widget.shortcutOnly
+                        ? "Shortcut name"
+                        : "Shortcut name (optional)",
+                  ),
                 ),
                 onChanged: (_) => setState(() {}),
               ),
@@ -3457,30 +3643,46 @@ class _LaunchDialogState extends State<_LaunchDialog> {
         onPressed: () => Navigator.pop(context),
         child: Text(context.tr("Cancel")),
       ),
-      TextButton(
-        onPressed: _shortcut.text.trim().isEmpty
-            ? null
-            : () {
-                if (_form.currentState!.validate()) {
-                  Navigator.pop<(LaunchRequest, String?)>(context, (
-                    _request(),
-                    _shortcut.text.trim(),
-                  ));
-                }
-              },
-        child: Text(context.tr("Save shortcut")),
-      ),
-      FilledButton(
-        onPressed: () {
-          if (_form.currentState!.validate()) {
-            Navigator.pop<(LaunchRequest, String?)>(context, (
-              _request(),
-              null,
-            ));
-          }
-        },
-        child: Text(context.tr("Launch")),
-      ),
+      if (widget.shortcutOnly)
+        FilledButton(
+          onPressed: _shortcut.text.trim().isEmpty
+              ? null
+              : () {
+                  if (_form.currentState!.validate()) {
+                    Navigator.pop<(LaunchRequest, String?)>(context, (
+                      _request(),
+                      _shortcut.text.trim(),
+                    ));
+                  }
+                },
+          child: Text(context.tr("Save shortcut")),
+        )
+      else ...[
+        TextButton(
+          onPressed: _shortcut.text.trim().isEmpty
+              ? null
+              : () {
+                  if (_form.currentState!.validate()) {
+                    Navigator.pop<(LaunchRequest, String?)>(context, (
+                      _request(),
+                      _shortcut.text.trim(),
+                    ));
+                  }
+                },
+          child: Text(context.tr("Save shortcut")),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (_form.currentState!.validate()) {
+              Navigator.pop<(LaunchRequest, String?)>(context, (
+                _request(),
+                null,
+              ));
+            }
+          },
+          child: Text(context.tr("Launch")),
+        ),
+      ],
     ],
   );
 }

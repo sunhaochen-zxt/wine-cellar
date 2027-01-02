@@ -20,7 +20,7 @@ Bottle scroll independently, with a highlighted selected row. Narrow windows
 retain the separate detail page and back action. Resizing preserves selection
 and search; changing engines remains explicit. Bottle actions use continuous
 Material surface groups, with larger corners at the group edges and no
-individual outlines. PocketNT retains its independent existing management view.
+individual outlines. PocketNT follows the same list/detail hierarchy and action groups, with only capabilities provided by the PocketNT engine.
 
 Dynamic colour uses the existing pinned platform plugin directly. Android's
 system core palette and a supported desktop accent generate coherent tonal
@@ -59,9 +59,13 @@ controls; the count is plain list metadata.
 
 ## Session diagnostics and support reports
 
-Opening a newly launched Wine session shows a concise diagnostic summary,
-not the raw output. The actual core session state and exit code remain the
-source of truth: an application returning non-zero is flagged without
+The Wine Sessions list shows only executable names and states, with
+active sessions first. Selecting a row opens a separate detail page with
+runner, Bottle, full path, host PID metrics, diagnostic controls, and
+applicable stop actions. Opening a newly launched program returns to the
+compact list. Logs are requested only after entering the detail page and
+selecting a summary or raw view. The actual core session state and exit
+code remain the source of truth: an application returning non-zero is flagged without
 assuming it crashed; a warning or an `err:` message alone does not mark a
 successful session failed. Known core error codes get readable headings.
 For blocked operations, the brief notification includes a Details action with
@@ -82,3 +86,23 @@ The underlying capture/retention policy remains unchanged (256 Wine log
 entries and bounded PocketNT log tails). A notice identifies lost earlier
 Wine entries; the UI does not promise unlimited or byte-exact logs. PocketNT
 keeps its separate log dialog and compact operation errors.
+
+## Bottles interaction reference
+
+The official [Bottle detail layout](https://github.com/bottlesdevs/Bottles/blob/main/bottles/frontend/ui/details-bottle.blp)
+separates daily launch and shortcuts from settings, process tools and
+maintenance. The official [component settings](https://github.com/bottlesdevs/Bottles/blob/main/bottles/frontend/ui/details-preferences.blp)
+make per-environment component selection distinct from global downloads.
+Wine Cellar follows this interaction structure in its own Material UI:
+shortcuts and launch remain primary, Wine's Bottle tools open a session
+list scoped to that Bottle, and the global session destination can show
+all sessions. PocketNT shows only its actual upstream launch, rootfs,
+console and log capabilities. No Wine-specific component controls are
+presented as supported by PocketNT.
+
+Launch defaults use grouped, collapsible settings: component/runner,
+display and graphics, performance, compatibility and paths, and advanced
+launch control. Advanced fields retain their values when collapsed; no
+option changes simply because a group was opened or closed. See
+[Bottles settings comparison](BOTTLES_SETTINGS_REVIEW.md) for tracked
+capability gaps rather than adding non-working switches.

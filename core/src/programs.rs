@@ -22,11 +22,19 @@ pub struct ProgramCandidate {
     pub saved_application_id: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedShortcut {
+    pub source: String,
+    pub reason: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgramDiscovery {
     pub candidates: Vec<ProgramCandidate>,
     pub scanned_links: usize,
     pub skipped_links: usize,
+    #[serde(default)]
+    pub skipped_shortcuts: Vec<SkippedShortcut>,
     pub truncated: bool,
 }
 

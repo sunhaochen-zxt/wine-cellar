@@ -41,3 +41,26 @@ its actual desktop --version, the two distinct roots, rejection of the
 uninitialized console and Wine operations on PocketNT IDs. Real Microsoft
 Windows execution must be verified by a licensed end user. No Windows
 image was downloaded or license accepted in the development computer.
+
+## Bottle management and deletion
+
+The PocketNT tab uses the same Bottle list, desktop master/detail layout
+and compact Bottle detail navigation as Wine. The separate detail exposes
+only supported actions (Windows root location, desktop/EXE, console test,
+diagnostic log tails, and deletion); Wine-specific runner switching,
+graphics and snapshots remain absent.
+
+For deletion, open a stopped PocketNT Bottle and choose Maintenance →
+Delete Bottle. Confirm its name; this removes the managed Windows rootfs,
+installed programs, local state and log files. Other Bottles, the shared
+PocketNT runner, external symlink targets and portable backups are not
+deleted. The manager never stops a process as a side effect of deletion.
+Deletion acquires the Bottle's exclusive launch lease, checks matching
+live legacy launcher root arguments and directory identity, then uses
+the shared durable staged-deletion transaction. A nested mount, foreign
+ownership, a backup in the managed tree or interrupted deletion is a
+blocker; inspect the reported path before retrying. Managed launches
+inherit the lease into the launcher, protecting deletion after a manager
+crash while that descriptor remains open. Upstream descendants can close
+inherited descriptors and manually launched external PocketNT processes
+are not fully tracked; always close the upstream desktop before deleting.

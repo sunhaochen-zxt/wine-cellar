@@ -465,6 +465,47 @@ fn auto_prefers_wayland_and_explicit_x11_is_available() {
 }
 
 #[test]
+fn active_prefix_has_one_display_context_but_idle_switch_and_other_bottles_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let exe = dir.path().join("Test.exe");
+    fs::write(&exe, b"MZ fixture").unwrap();
+    let mut c = Client::with_display(
+        &dir.path().join("data"),
+        &bin,
+        Some("wayland-0"),
+        Some(":99"),
+    );
+    let one = c.env("Wayland active");
+    let other = c.env("Independent X11");
+    let active = result_id(&c.start(&one, &exe, &["hold"]));
+    c.wait(&active, &["running"]);
+    let same = result_id(&c.call("start_session", json!({"environment_id":one,"runtime_id":"system-wine","executable":exe,"display":"wayland"})));
+    assert_eq!(c.wait(&same, &["exited", "failed"])["exit_code"], 0);
+    let conflicting = c.call(
+        "start_session",
+        json!({"environment_id":one,"runtime_id":"system-wine","executable":exe,"display":"x11"}),
+    );
+    assert_eq!(conflicting["error"]["code"], "display_in_use");
+    let separate = result_id(&c.call(
+        "start_session",
+        json!({"environment_id":other,"runtime_id":"system-wine","executable":exe,"display":"x11"}),
+    ));
+    assert_eq!(c.wait(&separate, &["exited", "failed"])["exit_code"], 0);
+    assert_eq!(c.wait(&active, &["running"])["state"], "running");
+    c.ok(
+        "stop_session",
+        json!({"session_id":active,"mode":"graceful"}),
+    );
+    c.wait(&active, &["exited", "failed"]);
+    let switched = result_id(&c.call(
+        "start_session",
+        json!({"environment_id":one,"runtime_id":"system-wine","executable":exe,"display":"x11"}),
+    ));
+    assert_eq!(c.wait(&switched, &["exited", "failed"])["exit_code"], 0);
+}
+
+#[test]
 fn saved_application_migrates_v1_and_runs_without_deleting_exe() {
     let dir = tempfile::tempdir().unwrap();
     let bin = fixture(dir.path());
@@ -1809,4 +1850,79 @@ fn saved_system_shortcut_follows_later_explicit_managed_binding() {
     );
     // Direct user selection still cannot bypass the binding.
     assert_eq!(c.start(&env, &exe, &[])["error"]["code"], "runner_locked");
+}
+
+// Wine 11 can return from wineboot while the private server is still
+// persisting system.reg/user.reg. Require wait completion before checking,
+// but never let an actually uninitialized prefix proceed to the application.
+#[test]
+fn first_launch_checks_registry_after_private_wineserver_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let data = dir.path().join("data");
+    let exe = dir.path().join("Test.exe");
+    fs::write(&exe, b"MZ fixture").unwrap();
+    executable(
+        &bin.join("wine"),
+        r#"#!/bin/sh
+case "$1" in
+ wineboot.exe)
+  case "$2" in
+   --init) : > "$WINEPREFIX/boot-returned"; printf 'boot returned before registry flush\n'; exit 0;;
+   --end-session) exit 0;;
+  esac;;
+ *)
+  [ -f "$WINEPREFIX/system.reg" ] && [ -f "$WINEPREFIX/user.reg" ] || exit 98
+  printf 'application launched after flush\n'; exit 0;;
+esac
+"#,
+    );
+    executable(
+        &bin.join("wineserver"),
+        r#"#!/bin/sh
+case "$1" in
+ -w)
+  if [ -f "$WINEPREFIX/boot-returned" ]; then
+   sleep 0.1
+   if [ ! -f "$(dirname "$0")/never-flush" ]; then
+    : > "$WINEPREFIX/system.reg"
+    : > "$WINEPREFIX/user.reg"
+   fi
+   rm -f "$WINEPREFIX/boot-returned"
+  fi
+  exit 0;;
+ -k) exit 0;;
+esac
+"#,
+    );
+    let mut c = Client::new(&data, &bin);
+    let good = c.env("Delayed registry");
+    let id = result_id(&c.start(&good, &exe, &[]));
+    let state = c.wait(&id, &["exited", "failed"]);
+    assert_eq!(state["state"], "exited", "{state}");
+    assert_eq!(state["exit_code"], 0);
+    let logs = c.ok("session_logs", json!({"session_id":id}));
+    assert!(
+        logs.to_string()
+            .contains("application launched after flush")
+    );
+
+    let bad = c.env("Missing registry");
+    fs::write(bin.join("never-flush"), "").unwrap();
+    let id = result_id(&c.start(&bad, &exe, &[]));
+    let state = c.wait(&id, &["exited", "failed"]);
+    assert_eq!(state["state"], "failed", "{state}");
+    assert_eq!(state["error"]["code"], "prefix_init_failed");
+    assert!(
+        state["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("after wineserver wait")
+    );
+    let logs = c.ok("session_logs", json!({"session_id":id}));
+    assert!(
+        !logs
+            .to_string()
+            .contains("application launched after flush")
+    );
 }

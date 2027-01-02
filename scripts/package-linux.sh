@@ -24,12 +24,14 @@ out="$(realpath -m -- "$out")"
 case "$out/" in
   "$bundle/"*) echo "Output must not be inside the release bundle" >&2; exit 2 ;;
 esac
-for path in wine_cellar wine-cellar-core wine-cellar-cli lib/libapp.so lib/libflutter_linux_gtk.so data/icudtl.dat data/flutter_assets/NOTICES.Z; do
+for path in wine_cellar wine-cellar-core wine-cellar-cli cleanup-test-data.sh diagnose-file-stdio.sh lib/libapp.so lib/libflutter_linux_gtk.so data/icudtl.dat data/flutter_assets/NOTICES.Z; do
   test -s "$bundle/$path" || { echo "Missing release file: $path" >&2; exit 2; }
 done
 test -x "$bundle/wine_cellar"
 test -x "$bundle/wine-cellar-core"
 test -x "$bundle/wine-cellar-cli"
+test -x "$bundle/cleanup-test-data.sh"
+test -x "$bundle/diagnose-file-stdio.sh"
 cmp "$core" "$bundle/wine-cellar-core" || { echo "Bundled core differs from standalone release" >&2; exit 2; }
 # The Flutter Linux bundle is made up of regular files/directories. Avoid
 # dereferencing symlinks or including device nodes or special permission bits.
@@ -47,6 +49,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 mkdir "$tmp/$name"
 cp -a "$bundle/." "$tmp/$name/"
 cp LICENSE "$tmp/$name/LICENSE"
+cp docs/TEST_DATA_RESET.md "$tmp/$name/TEST-DATA-RESET.md"
 cat >"$tmp/$name/README-LINUX.txt" <<DOC
 Wine Cellar Linux x86-64 development preview
 
@@ -63,6 +66,8 @@ This identifier records the source tree at packaging time, not an
 independent attestation of how the existing binaries were built.
 The application stores user data separately; deleting the extracted
 program directory does not uninstall any Windows environments.
+Close all managers and run ./cleanup-test-data.sh to preview and explicitly
+reset test libraries. See TEST-DATA-RESET.md.
 DOC
 (
   cd "$tmp/$name"

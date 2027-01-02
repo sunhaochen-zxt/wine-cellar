@@ -2,6 +2,7 @@
 //! Human-facing native CLI. All prefix operations go through the same private
 //! daemon as Flutter, preserving shared sessions, lease rules and logs.
 use crate::{
+    cleanup_linux,
     daemon_linux::control_stream,
     desktop_linux,
     domain::{CellarError, Result},
@@ -29,6 +30,9 @@ Usage: wine-cellar-cli [--data-dir ABSOLUTE_DIRECTORY] [--json] COMMAND
   logs SESSION_ID [AFTER_SEQUENCE]
   storage current
   storage prepare ABSOLUTE_DIRECTORY
+  storage cleanup-preview [ABSOLUTE_DIRECTORY ...]
+  storage cleanup [ABSOLUTE_DIRECTORY ...]
+  storage cleanup-confirm TOKEN [ABSOLUTE_DIRECTORY ...]
   desktop add APPLICATION_ID
   desktop remove APPLICATION_ID
   desktop register-manager
@@ -53,6 +57,9 @@ enum Command {
     UnregisterManager,
     CurrentStorage,
     PrepareStorage(PathBuf),
+    CleanupPreview(Vec<PathBuf>),
+    CleanupInteractive(Vec<PathBuf>),
+    CleanupConfirm(String, Vec<PathBuf>),
 }
 struct Invocation {
     root: Option<PathBuf>,
@@ -150,6 +157,15 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocation> {
         ),
         ["storage", "current"] => Command::CurrentStorage,
         ["storage", "prepare", path] => Command::PrepareStorage(PathBuf::from(path)),
+        ["storage", "cleanup-preview", paths @ ..] => {
+            Command::CleanupPreview(paths.iter().map(PathBuf::from).collect())
+        }
+        ["storage", "cleanup", paths @ ..] => {
+            Command::CleanupInteractive(paths.iter().map(PathBuf::from).collect())
+        }
+        ["storage", "cleanup-confirm", token, paths @ ..] => {
+            Command::CleanupConfirm((*token).into(), paths.iter().map(PathBuf::from).collect())
+        }
         ["desktop", "add", id] => Command::AddDesktop((*id).into()),
         ["desktop", "remove", id] => Command::RemoveDesktop((*id).into()),
         ["desktop", "register-manager"] => Command::RegisterManager,
@@ -248,8 +264,22 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<()> {
         Command::Request(method, params) => call(&mut control_stream(&root)?, method, params)?,
         Command::CurrentStorage => json!({"path": root.canonicalize()?}),
         Command::PrepareStorage(path) => {
-            json!({"path": storage::prepare_alternate_root(&root, &path)?})
+            let prepared = storage::prepare_alternate_root(&root, &path)?;
+            let _ = cleanup_linux::remember(&prepared);
+            json!({"path": prepared})
         }
+        Command::CleanupPreview(paths) => {
+            serde_json::to_value(cleanup_linux::preview(&root, &paths)?)?
+        }
+        Command::CleanupInteractive(paths) => {
+            if invocation.json {
+                return Err(invalid(
+                    "Interactive cleanup requires a terminal; use cleanup-preview and cleanup-confirm for JSON",
+                ));
+            }
+            cleanup_linux::interactive(&root, &paths)?
+        }
+        Command::CleanupConfirm(token, paths) => cleanup_linux::apply(&root, &paths, &token)?,
         Command::AddDesktop(id) => {
             let apps = call(
                 &mut control_stream(&root)?,

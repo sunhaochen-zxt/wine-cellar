@@ -170,6 +170,7 @@ struct PrefixGroup {
     vkd3d: Option<crate::components::LockedGraphics>,
     nvapi: Option<crate::components::LockedGraphics>,
     sync: [Option<String>; 4],
+    display_scope: crate::launch::DisplayScope,
     server: PathBuf,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
@@ -199,6 +200,7 @@ impl PrefixGroup {
             vkd3d: plan.vkd3d.as_ref().map(|b| b.locked.clone()),
             nvapi: plan.nvapi.as_ref().map(|b| b.locked.clone()),
             sync: Self::sync_keys(plan),
+            display_scope: plan.display_scope,
             server: plan.wait.program.clone(),
             worker: Mutex::new(None),
         }
@@ -217,6 +219,17 @@ impl PrefixGroup {
             return Err(CellarError::new(
                 "environment_busy",
                 "This environment is stopping; retry after it exits",
+            ));
+        }
+        // Wine's background services may retain the display environment of
+        // the first launcher. Do not attach a new client to a conflicting
+        // server or to another instance's nested Gamescope display.
+        if self.display_scope != plan.display_scope
+            || self.display_scope == crate::launch::DisplayScope::NestedX11
+        {
+            return Err(CellarError::new(
+                "display_in_use",
+                "Stop this Bottle before changing its display backend or opening another isolated Gamescope session",
             ));
         }
         if self.runtime != request.runtime_id
@@ -723,15 +736,9 @@ impl<'a> Supervisor<'a> {
                     format!("wineboot: {status}"),
                 ));
             }
-            if self.shared.group.stop.load(Ordering::Acquire) == 0
-                && (!self.plan.prefix.join("system.reg").is_file()
-                    || !self.plan.prefix.join("user.reg").is_file())
-            {
-                return Err(CellarError::new(
-                    "prefix_init_failed",
-                    "wineboot did not create registry files",
-                ));
-            }
+            // wineboot can exit before its private wineserver has finished
+            // persisting the registry. Verify the files only after the
+            // prefix-scoped wineserver wait below, not at launcher exit.
         }
         if pending && initialized && self.shared.group.stop.load(Ordering::Acquire) == 0 {
             let status = self.stage(&self.plan.wait, "runner-update-ready")?;
@@ -761,6 +768,29 @@ impl<'a> Supervisor<'a> {
                     "prefix_wait_failed",
                     format!("Wine initialization wait: {status}"),
                 ));
+            }
+            if self.shared.group.stop.load(Ordering::Acquire) == 0
+                && (!self.plan.prefix.join("system.reg").is_file()
+                    || !self.plan.prefix.join("user.reg").is_file())
+            {
+                return Err(CellarError::new(
+                    "prefix_init_failed",
+                    "Wine registry files are still missing after wineserver wait",
+                ));
+            }
+        }
+        // The coordinator owns the prefix lease, and initialization/update
+        // and any previous private wineserver have finished. Repair only an
+        // exact upstream default referring to a menu helper absent from the
+        // verified managed layout. No runner files or custom keys are touched.
+        if self.shared.group.stop.load(Ordering::Acquire) == 0
+            && self.shared.group.runtime.starts_with("managed-")
+            && let Some(init) = &self.plan.init
+        {
+            match crate::menu_compat_linux::repair(&self.plan.prefix,&init.program) {
+                Ok(true)=>self.shared.log("menu-compat","core","Removed stale default menu-builder autostart; runner omits the helper. Use Wine Cellar program discovery and desktop entries.".into()),
+                Ok(false)=>(),
+                Err(error)=>self.shared.log("menu-compat","core",format!("Warning: menu-builder compatibility repair skipped: {}",error.message)),
             }
         }
         if self.shared.group.stop.load(Ordering::Acquire) == 0
@@ -1267,6 +1297,7 @@ mod integration_tests {
             files: vec![],
         };
         let plan = SessionPlan {
+            display_scope: crate::launch::DisplayScope::Wayland,
             pre_launch: None,
             post_launch: None,
             prefix: "/fixture/prefix".into(),
@@ -1289,6 +1320,23 @@ mod integration_tests {
             .insert("MANGOHUD".into(), "1".into());
         group.join(&request, &wrapper).unwrap();
         group.undo_join();
+
+        let mut changed_display = plan.clone();
+        changed_display.display_scope = crate::launch::DisplayScope::X11;
+        assert_eq!(
+            group.join(&request, &changed_display).unwrap_err().code,
+            "display_in_use"
+        );
+        changed_display.display_scope = crate::launch::DisplayScope::NestedX11;
+        assert_eq!(
+            group.join(&request, &changed_display).unwrap_err().code,
+            "display_in_use"
+        );
+        let nested = PrefixGroup::new(&request, &changed_display);
+        assert_eq!(
+            nested.join(&request, &changed_display).unwrap_err().code,
+            "display_in_use"
+        );
 
         let mut changed = plan.clone();
         changed.nvapi = None;

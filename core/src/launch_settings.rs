@@ -495,6 +495,7 @@ mod tests {
             working_directory: Some("/tmp".into()),
         };
         SessionPlan {
+            display_scope: crate::launch::DisplayScope::Headless,
             pre_launch: None,
             post_launch: None,
             prefix: "/tmp/test".into(),

@@ -201,7 +201,9 @@ class StdioCellarClient
                 : method == 'list_component_storage' ||
                       method == 'remove_component'
                 ? 120
-                : method == 'delete_environment' || method == 'delete_snapshot'
+                : method == 'delete_environment' ||
+                      method == 'delete_snapshot' ||
+                      method == 'pocketnt_delete'
                 ? 300
                 : method == 'discover_programs' ||
                       method == 'add_discovered_program'
@@ -226,6 +228,17 @@ class StdioCellarClient
   @override
   Future<void> createPocketNtBottle(String name) async {
     await _call('pocketnt_create', {'name': name});
+  }
+
+  @override
+  Future<void> deletePocketNtBottle(
+    String bottleId,
+    String confirmedName,
+  ) async {
+    await _call('pocketnt_delete', {
+      'bottle_id': bottleId,
+      'confirmed_name': confirmedName,
+    });
   }
 
   @override

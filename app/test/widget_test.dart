@@ -216,6 +216,7 @@ class MockCellar implements CellarClient {
   }
 
   final discovered = <ProgramCandidate>[];
+  final skippedDiscoveries = <SkippedShortcut>[];
   final ignoredDiscoveries = <String>{};
   int discoveryRefreshes = 0;
   @override
@@ -244,9 +245,10 @@ class MockCellar implements CellarClient {
             ),
           )
           .toList(),
-      discovered.length,
-      0,
+      discovered.length + skippedDiscoveries.length,
+      skippedDiscoveries.length,
       false,
+      skippedShortcuts: skippedDiscoveries,
     );
   }
 
@@ -836,6 +838,10 @@ void main() {
       await tester.tap(find.text('Sessions'));
       await tester.pumpAndSettle();
       expect(find.text('interrupted'), findsOneWidget);
+      expect(find.text('System wine'), findsNothing);
+      expect(find.text('Prefix diagnostics'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('session-interrupted-1')));
+      await tester.pumpAndSettle();
       expect(find.text('System wine'), findsOneWidget);
       expect(find.text('Force-stop Bottle'), findsNothing);
       await tester.tap(find.text('Prefix diagnostics'));
@@ -863,6 +869,8 @@ void main() {
       await tester.pumpAndSettle();
       await openBottle(tester, mock.environments.first.id);
       await tapBottleAction(tester, 'Launch defaults');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Performance'));
       await tester.pumpAndSettle();
       final hud = find.text('MangoHud');
       await tester.ensureVisible(hud);
@@ -1048,6 +1056,8 @@ void main() {
     expect(mock.lastTool!.runtimeId, 'managed-test');
     expect(mock.lastTool!.kind, NativeToolKind.winecfg);
     expect(find.textContaining('Fixture output'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('session-session-1')));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('View logs').last);
     await tester.pumpAndSettle();
     expect(find.textContaining('Fixture output'), findsOneWidget);
@@ -1087,11 +1097,18 @@ void main() {
       await openBottle(tester, mock.environments.first.id);
       await tapBottleAction(tester, 'Launch defaults');
       await tester.pumpAndSettle();
+      expect(find.text('Environment variables'), findsNothing);
+      await tester.tap(find.text('Compatibility and paths'));
+      await tester.pumpAndSettle();
       final pulse = find.text('PulseAudio latency');
       await tester.ensureVisible(pulse);
       await tester.tap(pulse);
       await tester.pumpAndSettle();
       await tester.tap(find.text('60 ms').last);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Display and graphics'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Display and graphics'));
       await tester.pumpAndSettle();
       final hud = find.text('DXVK HUD');
       await tester.ensureVisible(hud);
@@ -1177,6 +1194,10 @@ void main() {
       await openBottle(tester, mock.environments.first.id);
       await tapBottleAction(tester, 'Launch defaults');
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Advanced launch control'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Advanced launch control'));
+      await tester.pumpAndSettle();
       final envField = find.byWidgetPredicate(
         (widget) =>
             widget is TextField &&
@@ -1198,6 +1219,10 @@ void main() {
       await tester.tap(find.text('Library').first);
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Launch overrides'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Advanced launch control'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Advanced launch control'));
       await tester.pumpAndSettle();
       await tester.ensureVisible(envField);
       await tester.enterText(envField, 'CELLAR_DEFAULT');
@@ -1224,7 +1249,12 @@ void main() {
     expect(find.text('System wine'), findsOneWidget);
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
+    expect(find.text('Mock host capability'), findsNothing);
+    await tester.tap(find.text('Host capabilities'));
+    await tester.pumpAndSettle();
     expect(find.text('Mock host capability'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('launches a profile and displays typed session logs', (
@@ -1246,6 +1276,12 @@ void main() {
     await tester.tap(find.text('Launch'));
     await tester.pumpAndSettle();
     expect(mock.sessions.single.executable, '/test/Office.exe');
+    expect(find.text('Office.exe'), findsOneWidget);
+    expect(find.text('exited'), findsOneWidget);
+    expect(find.text('Exit code: 0'), findsNothing);
+    expect(find.text('View logs'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('session-session-1')));
+    await tester.pumpAndSettle();
     expect(find.text('Exit code: 0'), findsOneWidget);
     expect(find.textContaining('Fixture output'), findsNothing);
     await tester.tap(find.text('View logs').last);
@@ -1473,6 +1509,12 @@ void main() {
         arguments: ['literal argument', r';$(not executed)'],
       ),
     );
+    mock.skippedDiscoveries.add(
+      const SkippedShortcut(
+        'drive_c/ProgramData/Start Menu/Help.lnk',
+        'non_executable',
+      ),
+    );
     await tester.pumpWidget(CellarApp(client: mock));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Library').first);
@@ -1481,6 +1523,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(mock.discoveryRefreshes, 0);
     await tester.tap(find.text('Refresh Start Menu'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Show skipped shortcuts'));
+    await tester.pumpAndSettle();
+    expect(find.text('Help.lnk'), findsOneWidget);
+    expect(find.textContaining('Target is not an EXE'), findsOneWidget);
+    await tester.tap(find.text('Close').last);
     await tester.pumpAndSettle();
     expect(find.text('Installed app'), findsOneWidget);
     expect(mock.applications, isEmpty);
@@ -1504,6 +1552,85 @@ void main() {
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
     expect(find.text('Installed app'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Bottle task entry scopes sessions and can show all', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar();
+    final office = await mock.createEnvironment(
+      'Office',
+      EnvironmentTemplate.application,
+    );
+    final arcade = await mock.createEnvironment(
+      'Arcade',
+      EnvironmentTemplate.gaming,
+    );
+    mock.sessions.addAll([
+      CellarSession(
+        id: 'office',
+        environmentId: office.id,
+        runtimeId: 'wine',
+        executable: '/test/office.exe',
+        state: SessionStatus.exited,
+        exitCode: 0,
+      ),
+      CellarSession(
+        id: 'arcade',
+        environmentId: arcade.id,
+        runtimeId: 'wine',
+        executable: '/test/arcade.exe',
+        state: SessionStatus.exited,
+        exitCode: 0,
+      ),
+    ]);
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await openBottle(tester, office.id);
+    await tapBottleAction(tester, 'View sessions');
+    await tester.pumpAndSettle();
+    expect(find.text('office.exe'), findsOneWidget);
+    expect(find.text('arcade.exe'), findsNothing);
+    await tester.tap(find.text('Show all sessions'));
+    await tester.pumpAndSettle();
+    expect(find.text('office.exe'), findsOneWidget);
+    expect(find.text('arcade.exe'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Bottle add shortcut does not start the executable', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final mock = MockCellar();
+    final bottle = await mock.createEnvironment(
+      'Office',
+      EnvironmentTemplate.application,
+    );
+    await tester.pumpWidget(CellarApp(client: mock));
+    await tester.pumpAndSettle();
+    await openBottle(tester, bottle.id);
+    await tester.ensureVisible(find.text('Add shortcut'));
+    await tester.tap(find.text('Add shortcut'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add shortcut · Office'), findsOneWidget);
+    expect(find.text('Launch'), findsNothing);
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Absolute EXE path'),
+      '/test/app.exe',
+    );
+    final name = find.widgetWithText(TextFormField, 'Shortcut name');
+    await tester.ensureVisible(name);
+    await tester.enterText(name, 'Test shortcut');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save shortcut'));
+    await tester.pumpAndSettle();
+    expect(mock.applications.single.name, 'Test shortcut');
+    expect(mock.sessions, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

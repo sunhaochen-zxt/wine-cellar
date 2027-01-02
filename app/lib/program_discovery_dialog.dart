@@ -10,6 +10,23 @@ import 'cellar_localizations.dart';
 import 'core/client.dart';
 import 'core/models.dart';
 
+String skippedReason(BuildContext context, String code) => context.tr(
+  switch (code) {
+    'indirect_launcher' => 'Indirect launcher, not a regular program shortcut.',
+    'invalid_executable' => 'Target is not a valid Windows EXE.',
+    'invalid_shortcut_name' => 'Invalid shortcut name.',
+    'missing_or_unsafe_target' => 'Target is missing, external or unsafe.',
+    'missing_working_directory' => 'Working directory is missing or unsafe.',
+    'non_executable' => 'Target is not an EXE (for example, a help document).',
+    'scan_limit' => 'Shortcut exceeds the scan size limit.',
+    'shortcut_changed' => 'Shortcut changed during scanning.',
+    'unreadable_shortcut' => 'Shortcut is unreadable or not a regular file.',
+    'unsafe_target' => 'Target path is unsafe or unreadable.',
+    'unsupported_shortcut' => 'Shortcut format is unsupported or corrupt.',
+    _ => 'Shortcut could not be safely imported.',
+  },
+);
+
 class ProgramDiscoveryDialog extends StatefulWidget {
   const ProgramDiscoveryDialog({
     super.key,
@@ -202,13 +219,69 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
               ),
             if (report != null)
               Text(
-                context.tr(
-                  "{0} links scanned · {1} unsupported or missing{2}",
-                  [
-                    report.scannedLinks,
-                    report.skippedLinks,
-                    report.truncated ? ' · scan limit reached' : '',
-                  ],
+                context.tr("{0} links scanned · {1} shortcuts skipped{2}", [
+                  report.scannedLinks,
+                  report.skippedLinks,
+                  report.truncated ? ' · scan limit reached' : '',
+                ]),
+              ),
+            if (report != null && report.skippedShortcuts.isNotEmpty)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  icon: const CellarIcon(CellarIcons.infoOutline),
+                  label: Text(context.tr("Show skipped shortcuts")),
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: Text(ctx.tr("Skipped shortcuts")),
+                      content: SizedBox(
+                        width: 600,
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                ctx.tr(
+                                  "Only direct local EXE shortcuts are imported. Skipped links do not mean the runner is incompatible.",
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              for (final item in report.skippedShortcuts)
+                                ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: const CellarIcon(
+                                    CellarIcons.infoOutline,
+                                  ),
+                                  title: Text(item.source.split('/').last),
+                                  subtitle: SelectableText(
+                                    '${skippedReason(ctx, item.reason)}\n${item.source}',
+                                  ),
+                                ),
+                              if (report.skippedLinks >
+                                  report.skippedShortcuts.length)
+                                Text(
+                                  ctx.tr(
+                                    "{0} additional skipped shortcuts omitted.",
+                                    [
+                                      report.skippedLinks -
+                                          report.skippedShortcuts.length,
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          child: Text(ctx.tr("Close")),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             const Divider(),

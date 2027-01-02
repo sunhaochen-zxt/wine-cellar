@@ -155,6 +155,27 @@ def smoke(bundle: Path, test_root: Path):
         [str(bundle / "wine-cellar-cli"), "--help"],
         capture_output=True, timeout=30, check=True,
     )
+    wrapper = bundle / "diagnose-file-stdio.sh"
+    if wrapper.is_file():
+        import os
+        prefix = test_root / "comparison prefix with spaces"
+        prefix.mkdir(mode=0o700)
+        check = subprocess.run(
+            [str(wrapper), "/bin/sh", "-c",
+             'test -f /proc/self/fd/1 && test -f /proc/self/fd/2 || exit 91; '
+             'printf "%s" "$1"; printf "%s" "stderr fixture" >&2; exit 7',
+             "fixture", "literal $()"],
+            env={**os.environ, "WINEPREFIX": str(prefix)},
+            text=True, capture_output=True, timeout=10,
+        )
+        dirs = list(prefix.glob(".cellar-stdio.*"))
+        if (check.returncode != 7 or len(dirs) != 1
+            or (dirs[0] / "stdout.log").read_text() != "literal $()"
+            or (dirs[0] / "stderr.log").read_text() != "stderr fixture"
+            or str(dirs[0]) not in check.stderr
+            or dirs[0].stat().st_mode & 0o077):
+            raise ValueError("Diagnostic file-stdio wrapper lost arguments, streams, permissions or exit code")
+        print("FILE_STDIO_WRAPPER_LITERAL_ARGUMENTS_AND_EXIT_PASS")
     print("PACKAGED_PATH_WITH_SPACES_STDIO_RESTART_PASS")
 
 

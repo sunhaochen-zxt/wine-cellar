@@ -127,6 +127,7 @@ impl HostGameTools {
         self.configure(defaults, overrides, &mut plan.launch)?;
         if overrides.gamescope.or(defaults.gamescope) == Some(true) {
             let gamescope = self.gamescope.path()?;
+            plan.display_scope = crate::launch::DisplayScope::NestedX11;
             let env = Path::new("/usr/bin/env");
             if !env
                 .metadata()

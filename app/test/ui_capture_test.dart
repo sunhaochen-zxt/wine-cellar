@@ -129,16 +129,28 @@ void main() {
     await capture('01-wine-bottles');
     await openBottle(tester, office.id);
     await capture('02-bottle-detail');
+    final launchSettings = find.byTooltip('启动设置');
+    await tester.ensureVisible(launchSettings);
+    await tester.pumpAndSettle();
+    await tester.tap(launchSettings);
+    await capture('02a-launch-settings');
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('所有 Bottles'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('PocketNT · Alpha'));
     await capture('03-pocketnt');
+    await tester.tap(find.byKey(const ValueKey('open-pocketnt-pnt-one')));
+    await capture('03a-pocketnt-detail');
     await tester.tap(find.text('组件').first);
     await capture('04-components');
     await tester.tap(find.text('会话').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('查看日志').first);
     await capture('05-sessions');
+    await tester.tap(find.byKey(const ValueKey('session-session-running')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查看日志').first);
+    await capture('05a-session-details');
     tester.binding.platformDispatcher.platformBrightnessTestValue =
         Brightness.dark;
     addTearDown(

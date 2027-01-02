@@ -384,6 +384,24 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
     );
   }
 
+  Widget _settingsGroup(
+    String title,
+    String summary,
+    List<Widget> children, {
+    bool expanded = false,
+  }) => Card(
+    child: ExpansionTile(
+      key: PageStorageKey(title),
+      title: Text(context.tr(title)),
+      subtitle: Text(context.tr(summary)),
+      initiallyExpanded: expanded,
+      maintainState: true,
+      childrenPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    ),
+  );
+
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Text(widget.title),
@@ -404,162 +422,107 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
                     ),
             ),
             const SizedBox(height: 12),
-            if (widget.environment != null) ...[
-              if (widget.environment!.managedRuntimeId != null)
-                Text(
-                  context.tr(
-                    "Bound runner: {0}. Use Switch Wine runner to change it.",
-                    [
-                      widget.runtimes
-                              .where((r) => r.id == _runner)
-                              .firstOrNull
-                              ?.name ??
-                          "Unavailable",
-                    ],
-                  ),
-                )
-              else
+            if (widget.environment != null)
+              _settingsGroup(
+                "Components",
+                "Select the Wine version for this Bottle",
+                [
+                  if (widget.environment != null) ...[
+                    if (widget.environment!.managedRuntimeId != null)
+                      Text(
+                        context.tr(
+                          "Bound runner: {0}. Use Switch Wine runner to change it.",
+                          [
+                            widget.runtimes
+                                    .where((r) => r.id == _runner)
+                                    .firstOrNull
+                                    ?.name ??
+                                "Unavailable",
+                          ],
+                        ),
+                      )
+                    else
+                      DropdownButtonFormField<String>(
+                        initialValue: _runner,
+                        isExpanded: true,
+                        decoration: InputDecoration(
+                          labelText: context.tr("Default Wine runner"),
+                          helperText: context.tr(
+                            "Preselected for new launches. Change it anytime.",
+                          ),
+                        ),
+                        items: [
+                          DropdownMenuItem(
+                            value: '',
+                            child: Text(context.tr("Choose on launch")),
+                          ),
+                          if (_runner.isNotEmpty &&
+                              !widget.runtimes.any((r) => r.id == _runner))
+                            DropdownMenuItem(
+                              value: _runner,
+                              child: Text(
+                                context.tr("Saved runner unavailable"),
+                              ),
+                            ),
+                          for (final runner in widget.runtimes)
+                            DropdownMenuItem(
+                              value: runner.id,
+                              child: Text(runner.name),
+                            ),
+                        ],
+                        onChanged: (value) =>
+                            setState(() => _runner = value ?? ''),
+                      ),
+                    const SizedBox(height: 12),
+                  ],
+                ],
+                expanded: true,
+              ),
+            _settingsGroup(
+              "Display and graphics",
+              "GPU, graphics layers, Gamescope and HUD",
+              [
                 DropdownButtonFormField<String>(
-                  initialValue: _runner,
                   isExpanded: true,
+                  initialValue: _gpu?.wire ?? '',
                   decoration: InputDecoration(
-                    labelText: context.tr("Default Wine runner"),
-                    helperText: context.tr(
-                      "Preselected for new launches. Change it anytime.",
-                    ),
+                    labelText: context.tr("GPU preference"),
                   ),
                   items: [
                     DropdownMenuItem(
                       value: '',
-                      child: Text(context.tr("Choose on launch")),
+                      child: Text(context.tr("Inherit / host default")),
                     ),
-                    if (_runner.isNotEmpty &&
-                        !widget.runtimes.any((r) => r.id == _runner))
+                    for (final gpu in GpuPreference.values)
                       DropdownMenuItem(
-                        value: _runner,
-                        child: Text(context.tr("Saved runner unavailable")),
-                      ),
-                    for (final runner in widget.runtimes)
-                      DropdownMenuItem(
-                        value: runner.id,
-                        child: Text(runner.name),
+                        value: gpu.wire,
+                        child: Text(context.tr(gpu.label)),
                       ),
                   ],
-                  onChanged: (value) => setState(() => _runner = value ?? ''),
-                ),
-              const SizedBox(height: 12),
-            ],
-            TextField(
-              controller: _cwd,
-              enabled: !_exeDirectory,
-              decoration: InputDecoration(
-                labelText: context.tr("Working directory (absolute path)"),
-              ),
-            ),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(context.tr("Use executable directory")),
-              value: _exeDirectory,
-              onChanged: (value) =>
-                  setState(() => _exeDirectory = value ?? false),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _env,
-              onChanged: (_) => setState(() {}),
-              minLines: 2,
-              maxLines: 5,
-              decoration: InputDecoration(
-                labelText: context.tr("Environment variables"),
-                helperText: context.tr(
-                  "NAME=value per line; NAME alone removes a variable.",
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-            _envPreset('PulseAudio latency', 'PULSE_LATENCY_MSEC', const {
-              '20': '20 ms',
-              '40': '40 ms',
-              '60': '60 ms',
-              '80': '80 ms',
-              '120': '120 ms',
-              '200': '200 ms',
-            }),
-            Text(
-              context.tr(
-                "Request for PulseAudio-compatible Wine audio; lower latency may stutter.",
-              ),
-            ),
-            const SizedBox(height: 12),
-            _envPreset('DXVK HUD', 'DXVK_HUD', const {
-              '0': 'Off',
-              'fps': 'FPS',
-              'fps,frametimes': 'FPS + frame times',
-              'full': 'Full HUD',
-            }),
-            Text(
-              context.tr("Only DXVK-rendered applications honor this value."),
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _dlls,
-              minLines: 2,
-              maxLines: 5,
-              decoration: InputDecoration(
-                labelText: context.tr("DLL overrides"),
-                helperText: context.tr(
-                  "name=native, builtin, native_builtin, builtin_native or disabled. Name alone removes an inherited custom rule.",
-                ),
-                helperMaxLines: 3,
-              ),
-            ),
-            const SizedBox(height: 16),
-            DropdownButtonFormField<String>(
-              isExpanded: true,
-              initialValue: _gpu?.wire ?? '',
-              decoration: InputDecoration(
-                labelText: context.tr("GPU preference"),
-              ),
-              items: [
-                DropdownMenuItem(
-                  value: '',
-                  child: Text(context.tr("Inherit / host default")),
-                ),
-                for (final gpu in GpuPreference.values)
-                  DropdownMenuItem(
-                    value: gpu.wire,
-                    child: Text(context.tr(gpu.label)),
+                  onChanged: (value) => setState(
+                    () => _gpu = value == null || value.isEmpty
+                        ? null
+                        : GpuPreference.fromWire(value),
                   ),
-              ],
-              onChanged: (value) => setState(
-                () => _gpu = value == null || value.isEmpty
-                    ? null
-                    : GpuPreference.fromWire(value),
-              ),
-            ),
-            Text(
-              context.tr(
-                "GPU offload is a driver request; hardware availability is not guaranteed.",
-              ),
-            ),
-            const SizedBox(height: 16),
-            _gameTool(
-              'MangoHud',
-              'mangohud',
-              _mangohud,
-              (value) => setState(() => _mangohud = value),
-            ),
-            const SizedBox(height: 16),
-            _gameTool(
-              'GameMode',
-              'gamemode',
-              _gamemode,
-              (value) => setState(() => _gamemode = value),
-            ),
-            const SizedBox(height: 12),
-            ExpansionTile(
-              title: Text(context.tr("Advanced launch control")),
-              children: [
+                ),
+                Text(
+                  context.tr(
+                    "GPU offload is a driver request; hardware availability is not guaranteed.",
+                  ),
+                ),
+                const SizedBox(height: 16),
+                _envPreset('DXVK HUD', 'DXVK_HUD', const {
+                  '0': 'Off',
+                  'fps': 'FPS',
+                  'fps,frametimes': 'FPS + frame times',
+                  'full': 'Full HUD',
+                }),
+                Text(
+                  context.tr(
+                    "Only DXVK-rendered applications honor this value.",
+                  ),
+                ),
+                const SizedBox(height: 16),
                 Text(
                   context.tr(
                     "Per-program graphics overrides do not change DLL files or other running programs. Disabling DXVK also disables dependent VKD3D and NVAPI. Built-in fallback depends on Wine.",
@@ -608,6 +571,116 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
                   ),
                 ),
                 const SizedBox(height: 12),
+              ],
+            ),
+            _settingsGroup(
+              "Performance",
+              "Synchronization, MangoHud and GameMode",
+              [
+                if (_sync != null) ...[
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<SyncPreference>(
+                    initialValue: _sync,
+                    isExpanded: true,
+                    decoration: InputDecoration(
+                      labelText: context.tr("Prefix synchronization"),
+                    ),
+                    items: [
+                      for (final sync in SyncPreference.values)
+                        DropdownMenuItem(
+                          value: sync,
+                          child: Text(context.tr(sync.label)),
+                        ),
+                    ],
+                    onChanged: (value) => setState(() => _sync = value),
+                  ),
+                  Text(
+                    context.tr(
+                      "Runner-specific flags may be ignored by unsupported runners. NTSync also requires accessible /dev/ntsync. Windows version is configured through Winecfg.",
+                    ),
+                  ),
+                ],
+                _gameTool(
+                  'MangoHud',
+                  'mangohud',
+                  _mangohud,
+                  (value) => setState(() => _mangohud = value),
+                ),
+                const SizedBox(height: 16),
+                _gameTool(
+                  'GameMode',
+                  'gamemode',
+                  _gamemode,
+                  (value) => setState(() => _gamemode = value),
+                ),
+                const SizedBox(height: 12),
+              ],
+            ),
+            _settingsGroup(
+              "Compatibility and paths",
+              "Audio latency and working directory",
+              [
+                _envPreset('PulseAudio latency', 'PULSE_LATENCY_MSEC', const {
+                  '20': '20 ms',
+                  '40': '40 ms',
+                  '60': '60 ms',
+                  '80': '80 ms',
+                  '120': '120 ms',
+                  '200': '200 ms',
+                }),
+                Text(
+                  context.tr(
+                    "Request for PulseAudio-compatible Wine audio; lower latency may stutter.",
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _cwd,
+                  enabled: !_exeDirectory,
+                  decoration: InputDecoration(
+                    labelText: context.tr("Working directory (absolute path)"),
+                  ),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(context.tr("Use executable directory")),
+                  value: _exeDirectory,
+                  onChanged: (value) =>
+                      setState(() => _exeDirectory = value ?? false),
+                ),
+                const SizedBox(height: 12),
+              ],
+            ),
+            _settingsGroup(
+              "Advanced launch control",
+              "Environment variables, DLL overrides and host hooks",
+              [
+                TextField(
+                  controller: _env,
+                  onChanged: (_) => setState(() {}),
+                  minLines: 2,
+                  maxLines: 5,
+                  decoration: InputDecoration(
+                    labelText: context.tr("Environment variables"),
+                    helperText: context.tr(
+                      "NAME=value per line; NAME alone removes a variable.",
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _dlls,
+                  minLines: 2,
+                  maxLines: 5,
+                  decoration: InputDecoration(
+                    labelText: context.tr("DLL overrides"),
+                    helperText: context.tr(
+                      "name=native, builtin, native_builtin, builtin_native or disabled. Name alone removes an inherited custom rule.",
+                    ),
+                    helperMaxLines: 3,
+                  ),
+                ),
+                const SizedBox(height: 16),
                 Text(
                   context.tr(
                     "Host commands run as you, not inside a sandbox. Only choose trusted executables. Wrapper receives the original command and literal argv. Pre-hook failure aborts launch; post-hook runs after the tracked launcher exits (not necessarily all Wine descendants). Hooks time out after 60 seconds.",
@@ -618,29 +691,6 @@ class _LaunchSettingsDialogState extends State<LaunchSettingsDialog> {
                 _hostCommand('Post-launch hook', _postLaunch),
               ],
             ),
-            if (_sync != null) ...[
-              const SizedBox(height: 16),
-              DropdownButtonFormField<SyncPreference>(
-                initialValue: _sync,
-                isExpanded: true,
-                decoration: InputDecoration(
-                  labelText: context.tr("Prefix synchronization"),
-                ),
-                items: [
-                  for (final sync in SyncPreference.values)
-                    DropdownMenuItem(
-                      value: sync,
-                      child: Text(context.tr(sync.label)),
-                    ),
-                ],
-                onChanged: (value) => setState(() => _sync = value),
-              ),
-              Text(
-                context.tr(
-                  "Runner-specific flags may be ignored by unsupported runners. NTSync also requires accessible /dev/ntsync. Windows version is configured through Winecfg.",
-                ),
-              ),
-            ],
             if (_error != null)
               Padding(
                 padding: const EdgeInsets.only(top: 12),

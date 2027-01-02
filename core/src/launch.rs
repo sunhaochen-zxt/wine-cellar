@@ -11,8 +11,19 @@ pub struct CommandSpec {
     pub working_directory: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DisplayScope {
+    #[default]
+    Headless,
+    Wayland,
+    X11,
+    /// A fresh Gamescope instance owns a unique nested X11 display.
+    NestedX11,
+}
+
 #[derive(Clone, Debug)]
 pub struct SessionPlan {
+    pub display_scope: DisplayScope,
     pub prefix: PathBuf,
     pub init: Option<CommandSpec>,
     pub launch: CommandSpec,

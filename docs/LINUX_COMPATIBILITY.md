@@ -170,3 +170,33 @@ Noble again resolved 73 GUI and 70 engine dependencies in the isolated root.
 This does not establish actual GPU/app compatibility; the Chinese UI has a
 bundled OFL fallback for its interface glyphs, with wider CJK input dependent
 on installed host fonts.
+
+### Optional Wayland integration and omitted Wine menu helper
+
+Linux detects the two optional Wayland registry globals for window icons
+and clipboard control without binding them. Missing globals are not
+fatal; the host compositor controls their availability. X11 remains an
+explicit fallback, never an automatic switch. Raw runtime output remains
+available, while the diagnostic summary distinguishes these two known
+notices from actual errors.
+
+Some managed standard-layout Wine distributions omit winemenubuilder
+while retaining its default RunServices entry in the upstream wine.inf.
+Once the private wineserver is idle, the manager may remove only that
+exact stale default from the stopped prefix if both the runner and prefix
+lack the executable. It does not replace executables or other user
+registry values. The first wineboot can still report the absent helper;
+Wine Cellar provides separate program discovery and desktop integration.
+
+[Node.js documents the distinct file and socket/pipe stdout stream types](https://nodejs.org/api/process.html#processstdout).
+If a Windows application fails specifically in Node/Electron stdout
+initialization with `open EBADF`, an opt-in comparison is available:
+select the absolute path to `diagnose-file-stdio.sh` as that application's
+launch wrapper and leave the argument list empty. After stopping and
+relaunching the application, the wrapper passes the original Wine command
+and arguments unchanged, but redirects stdout/stderr to separate private
+regular files inside the Wine prefix. The manager logs the output
+directory. Remove the wrapper after comparison. This is diagnostic only;
+it does not establish that pipes cause QQ's failure, and the files are not
+live-streamed through the manager. Delete the temporary comparison
+directory when no longer needed.

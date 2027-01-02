@@ -22,6 +22,10 @@ pub enum Action {
     PocketntCreate {
         name: String,
     },
+    PocketntDelete {
+        bottle_id: String,
+        confirmed_name: String,
+    },
     PocketntInstall {
         #[serde(default)]
         local_archive: Option<String>,
@@ -519,6 +523,13 @@ impl Core {
             Action::ListEngines => json!(self.services.engines()),
             Action::PocketntOverview => json!(self.pocketnt()?.overview()?),
             Action::PocketntCreate { name } => json!(self.pocketnt()?.create(&name)?),
+            Action::PocketntDelete {
+                bottle_id,
+                confirmed_name,
+            } => {
+                self.pocketnt()?.delete(&bottle_id, &confirmed_name)?;
+                json!(null)
+            }
             Action::PocketntInstall { local_archive } => {
                 self.pocketnt()?.install(local_archive.as_deref())?;
                 json!(self.pocketnt()?.overview()?)
