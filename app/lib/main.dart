@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'cellar_localizations.dart';
 
 import 'cellar_theme.dart';
+import 'cellar_expressive.dart';
 import 'pocketnt_panel.dart';
 import 'core/pocketnt_client.dart';
 import 'bottle_widgets.dart';
@@ -1396,18 +1397,13 @@ class _CellarHomeState extends State<CellarHome> {
           body: wide
               ? Row(
                   children: [
-                    NavigationRail(
-                      extended: constraints.maxWidth >= 960,
-                      minExtendedWidth: 184,
-                      groupAlignment: -0.92,
+                    CellarExpressiveNavigation(
+                      rail: true,
+                      expanded: constraints.maxWidth >= 960,
                       selectedIndex: _selected,
-                      onDestinationSelected: _selectDestination,
+                      onSelected: _selectDestination,
                       destinations: [
-                        for (final d in _destinations)
-                          NavigationRailDestination(
-                            icon: Icon(d.$1),
-                            label: Text(context.tr(d.$2)),
-                          ),
+                        for (final d in _destinations) (d.$1, context.tr(d.$2)),
                       ],
                     ),
                     const VerticalDivider(width: 1),
@@ -1417,15 +1413,12 @@ class _CellarHomeState extends State<CellarHome> {
               : body,
           bottomNavigationBar: wide
               ? null
-              : NavigationBar(
+              : CellarExpressiveNavigation(
+                  rail: false,
                   selectedIndex: _selected,
-                  onDestinationSelected: _selectDestination,
+                  onSelected: _selectDestination,
                   destinations: [
-                    for (final d in _destinations)
-                      NavigationDestination(
-                        icon: Icon(d.$1),
-                        label: context.tr(d.$2),
-                      ),
+                    for (final d in _destinations) (d.$1, context.tr(d.$2)),
                   ],
                 ),
         ),
@@ -1624,7 +1617,8 @@ class _CellarHomeState extends State<CellarHome> {
           onPressed: () => _removeSaved(app),
           icon: const Icon(Icons.delete_outline),
         ),
-        FilledButton.tonalIcon(
+        CellarExpressiveAction(
+          tonal: true,
           onPressed: _loading ? null : () => _launchSaved(app),
           icon: const Icon(Icons.play_arrow),
           label: Text(context.tr("Launch")),
@@ -1665,28 +1659,12 @@ class _CellarHomeState extends State<CellarHome> {
 
   Widget _engineSelector() => Padding(
     padding: const EdgeInsets.only(bottom: 16),
-    child: Align(
-      alignment: Alignment.centerLeft,
-      child: SegmentedButton<bool>(
-        segments: const [
-          ButtonSegment(
-            value: false,
-            icon: Icon(Icons.wine_bar_outlined),
-            label: Text('Wine'),
-          ),
-          ButtonSegment(
-            value: true,
-            icon: Icon(Icons.desktop_windows_outlined),
-            label: Text('PocketNT · Alpha'),
-          ),
-        ],
-        selected: {_pocketNtSelected},
-        onSelectionChanged: (selection) => setState(() {
-          _pocketNtSelected = selection.single;
-          _bottleId = null;
-        }),
-        showSelectedIcon: false,
-      ),
+    child: CellarEnginePicker(
+      pocketNt: _pocketNtSelected,
+      onSelected: (selected) => setState(() {
+        _pocketNtSelected = selected;
+        _bottleId = null;
+      }),
     ),
   );
 
@@ -1735,7 +1713,7 @@ class _CellarHomeState extends State<CellarHome> {
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        FilledButton.icon(
+        CellarExpressiveAction(
           onPressed: _loading ? null : _create,
           icon: const Icon(Icons.add),
           label: Text(context.tr("New Bottle")),
@@ -1973,7 +1951,7 @@ class _CellarHomeState extends State<CellarHome> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    FilledButton.icon(
+                    CellarExpressiveAction(
                       onPressed: ready ? () => _launch(bottle) : null,
                       icon: const Icon(Icons.play_arrow),
                       label: Text(context.tr("Run EXE")),
@@ -2118,7 +2096,7 @@ class _CellarHomeState extends State<CellarHome> {
                 '${task.key.id} ${task.key.version} · ${context.tr(task.phase)}',
               ),
               if (!task.status.terminal)
-                LinearProgressIndicator(
+                CellarExpressiveProgress(
                   value: task.totalBytes != null && task.totalBytes! > 0
                       ? (task.bytesProcessed / task.totalBytes!).clamp(0.0, 1.0)
                       : null,

@@ -134,6 +134,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Wine'));
     await capture('06-dark');
+    tester.binding.platformDispatcher.platformBrightnessTestValue =
+        Brightness.light;
+    await tester.binding.setSurfaceSize(const Size(390, 900));
+    await capture('07-compact');
     await tester.pumpWidget(const SizedBox.shrink());
   }, skip: output == null);
 }

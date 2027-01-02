@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'cellar_localizations.dart';
 
 import 'cellar_theme.dart';
+import 'cellar_expressive.dart';
 import 'core/models.dart';
 
 IconData bottleIcon(EnvironmentTemplate template) => switch (template) {
@@ -29,7 +30,8 @@ class BottleListCard extends StatelessWidget {
   final VoidCallback onOpen;
 
   @override
-  Widget build(BuildContext context) => Card(
+  Widget build(BuildContext context) => CellarExpressiveCard(
+    onPressed: onOpen,
     child: ListTile(
       key: ValueKey('open-bottle-${bottle.id}'),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -61,7 +63,6 @@ class BottleListCard extends StatelessWidget {
         ),
       ),
       trailing: const Icon(Icons.chevron_right),
-      onTap: onOpen,
     ),
   );
 }

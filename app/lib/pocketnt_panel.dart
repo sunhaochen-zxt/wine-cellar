@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'core/pocketnt_client.dart';
 import 'cellar_theme.dart';
+import 'cellar_expressive.dart';
 
 class PocketNtPanel extends StatefulWidget {
   const PocketNtPanel({
@@ -242,7 +243,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
                 'PocketNT Bottle 使用独立 Windows 根文件系统。首次启动需确认 Windows 授权并下载（约 6.4 GB，预留 14 GB）。仅运行可信程序；这不是安全沙箱。',
               ),
             ),
-            if (busy) const LinearProgressIndicator(),
+            if (busy) const CellarExpressiveProgress(),
             if (error != null)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
@@ -308,7 +309,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
                         runSpacing: 8,
                         children: [
                           if (!i.installed)
-                            FilledButton.icon(
+                            CellarExpressiveAction(
                               onPressed: busy
                                   ? null
                                   : () => action(() async {
@@ -345,7 +346,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
                 runSpacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  FilledButton.icon(
+                  CellarExpressiveAction(
                     onPressed: busy ? null : newBottle,
                     icon: const Icon(Icons.add),
                     label: Text(s('New PocketNT Bottle', '新建 PocketNT Bottle')),
@@ -438,7 +439,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
                           spacing: 10,
                           runSpacing: 8,
                           children: [
-                            FilledButton.icon(
+                            CellarExpressiveAction(
                               onPressed:
                                   busy ||
                                       b.running ||

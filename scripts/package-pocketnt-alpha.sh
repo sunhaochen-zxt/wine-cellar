@@ -3,11 +3,28 @@
 # Reuse the verified original native Linux runner/engine. New Dart AOT and Rust
 # core are passed explicitly; original Flutter asset files must match.
 set -euo pipefail
-[[ $# == 4 ]] || { echo "Usage: $0 BASE_RELEASE_TAR FLUTTER_SDK APP_AOT_SO OUT" >&2;exit 2; }
+[[ $# == 4 || $# == 5 ]] || { echo "Usage: $0 BASE_RELEASE_TAR FLUTTER_SDK APP_AOT_SO OUT [NATIVE_PREVIEW_DIR]" >&2;exit 2; }
 base=$(realpath "$1");sdk=$(realpath "$2");aot=$(realpath "$3")
 root=$(cd "$(dirname "$0")/.."&&pwd);out=$(realpath -m "$4")
+native=
+if [[ $# == 5 ]]; then native=$(realpath "$5"); fi
 cd "$root"
 git diff --quiet HEAD -- && git diff --cached --quiet HEAD --
+# A transitive plugin requires a freshly linked runner even when the Dart
+# frontend has not opted into dynamic colour yet.
+if grep -q dynamic_color app/linux/flutter/generated_plugins.cmake; then
+  [[ -n "$native" ]] || { echo "Rebuilt GTK launcher, plugin and notices required" >&2; exit 2; }
+  test -x "$native/wine_cellar"
+  test -f "$native/lib/libdynamic_color_plugin.so"
+  cmp "$native/lib/libflutter_linux_gtk.so" "$sdk/bin/cache/artifacts/engine/linux-x64-release/libflutter_linux_gtk.so"
+  readelf -d "$native/wine_cellar" > "$native/runner.dynamic.txt"
+  grep -q 'libdynamic_color_plugin.so' "$native/runner.dynamic.txt"
+  python3 - "$native/NOTICES.Z" <<'PY'
+import gzip, sys
+notices = gzip.decompress(open(sys.argv[1], 'rb').read()).decode()
+assert all(p in notices for p in ('material_3_expressive', 'dynamic_color', 'motor', 'fixed_ticker', 'material_new_shapes'))
+PY
+fi
 echo "ecb5983c88995cf5391ac45262000b716283696785cdcb589fb0d6ee39e21e11  $base"|sha256sum -c -
 mkdir -p "$out"
 temp=$(mktemp -d "$out/.alpha-XXXXXXXX");trap 'rm -rf "$temp"' EXIT
@@ -23,6 +40,11 @@ mv "$old" "$temp/$name";d="$temp/$name"
 cp "$aot" "$d/lib/libapp.so"
 cp app/assets/l10n/zh_CN.json "$d/data/flutter_assets/assets/l10n/zh_CN.json"
 cp app/assets/fonts/CellarHanUI-Regular.otf "$d/data/flutter_assets/assets/fonts/CellarHanUI-Regular.otf"
+if [[ -n "$native" ]]; then
+  cp "$native/wine_cellar" "$d/wine_cellar"
+  cp "$native/lib/libdynamic_color_plugin.so" "$d/lib/libdynamic_color_plugin.so"
+  cp "$native/NOTICES.Z" "$d/data/flutter_assets/NOTICES.Z"
+fi
 cp core/target/release/wine-cellar-core "$d/wine-cellar-core"
 cp "$sdk/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf" "$d/data/flutter_assets/fonts/MaterialIcons-Regular.otf"
 cp docs/POCKETNT_ALPHA.md "$d/POCKETNT-ALPHA.md"
