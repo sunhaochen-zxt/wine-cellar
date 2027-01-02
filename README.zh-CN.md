@@ -135,6 +135,7 @@ Wine 前缀不是安全沙盒，请仅运行可信的 Windows 程序及显式选
 - [架构设计](docs/ARCHITECTURE.md)：分层架构及平台服务
 - [本地协议](docs/PROTOCOL.md)：类型化核心 API 与数据格式
 - [组件下载](docs/COMPONENT_DOWNLOADS.md)：固定归档、版本及断点续传
+- [依赖和安装器预览](docs/DEPENDENCY_INSTALLERS.md)：Bottles 清单与逐步手动安装
 - [程序发现](docs/PROGRAM_DISCOVERY.md)：开始菜单快捷方式发现
 - [开发验证](docs/DEVELOPMENT.md) 与 [Linux 兼容性](docs/LINUX_COMPATIBILITY.md)：测试证据和已知限制
 - [代码审计](docs/AUDIT.md)：已复现的问题、修复与回归测试

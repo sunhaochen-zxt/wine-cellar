@@ -8,6 +8,7 @@ pub const SCHEMA_VERSION: u32 = 7;
 #[serde(rename_all = "snake_case")]
 pub enum Feature {
     RuntimeDiscovery,
+    DependencyInstall,
     #[serde(rename = "pocketnt_engine")]
     PocketNtEngine,
     PrefixStorage,
@@ -247,6 +248,10 @@ pub struct Application {
     pub id: String,
     pub name: String,
     pub launch: LaunchRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_index: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

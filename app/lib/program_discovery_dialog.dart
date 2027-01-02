@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 
 import 'cellar_icons.dart';
+import 'program_icons.dart';
 
 import 'cellar_localizations.dart';
 
@@ -306,7 +307,11 @@ class _ProgramDiscoveryDialogState extends State<ProgramDiscoveryDialog> {
                           (p) => _showIgnored || !p.ignored,
                         ))
                           ListTile(
-                            leading: const CellarIcon(CellarIcons.appsOutlined),
+                            leading: ProgramIcon(
+                              executable: candidate.executable,
+                              iconPath: candidate.iconPath,
+                              iconIndex: candidate.iconIndex,
+                            ),
                             title: Text(candidate.name),
                             subtitle: SelectableText(
                               context.tr("{0}\n{1}\nArgs: {2}{3}{4}{5}", [

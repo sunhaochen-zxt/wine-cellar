@@ -76,6 +76,31 @@ pub enum Action {
         ignored: bool,
     },
     ListRuntimes,
+    InspectDependencyCatalog {
+        index_yaml: String,
+        catalog_kind: String,
+    },
+    InspectDependency {
+        manifest_yaml: String,
+    },
+    ApplyDependencyOverride {
+        environment_id: String,
+        runtime_id: String,
+        manifest_yaml: String,
+        step_index: usize,
+        #[serde(default)]
+        display: DisplayPreference,
+    },
+    LaunchDependencyStep {
+        environment_id: String,
+        runtime_id: String,
+        manifest_yaml: String,
+        step_index: usize,
+        local_path: String,
+        expected_sha256: String,
+        #[serde(default)]
+        display: DisplayPreference,
+    },
     ConfigurePrefix(crate::prefix_config::PrefixConfigRequest),
     SwitchRunner {
         environment_id: String,
@@ -316,26 +341,46 @@ impl Core {
             || self.services.wine.snapshots.has_active()
     }
     fn launch(&self, request: LaunchRequest) -> Result<Value> {
-        self.launch_internal(request, None)
+        self.launch_internal(request, None, false, false)
     }
     fn launch_tool(&self, request: NativeToolRequest) -> Result<Value> {
-        if matches!(request.tool, NativeTool::WindowsVersion { .. })
-            && self
-                .services
-                .wine
-                .process
-                .list()?
-                .iter()
-                .any(|s| s.environment_id == request.environment_id && !s.state.terminal())
+        if matches!(
+            request.tool,
+            NativeTool::WindowsVersion { .. }
+                | NativeTool::DependencyDllOverride { .. }
+                | NativeTool::DependencyMsiInstall { .. }
+        ) && self
+            .services
+            .wine
+            .process
+            .list()?
+            .iter()
+            .any(|s| s.environment_id == request.environment_id && !s.state.terminal())
         {
             return Err(CellarError::new(
                 "environment_busy",
-                "Stop running programs before changing the prefix's Windows version",
+                "Stop running programs before this exclusive Bottle operation",
             ));
         }
-        self.launch_internal(request.session_request(), Some(&request.tool))
+        self.launch_internal(
+            request.session_request(),
+            Some(&request.tool),
+            true,
+            matches!(
+                request.tool,
+                NativeTool::DependencyDllOverride { .. }
+                    | NativeTool::DependencyMsiInstall { .. }
+                    | NativeTool::WindowsVersion { .. }
+            ),
+        )
     }
-    fn launch_internal(&self, request: LaunchRequest, tool: Option<&NativeTool>) -> Result<Value> {
+    fn launch_internal(
+        &self,
+        request: LaunchRequest,
+        tool: Option<&NativeTool>,
+        use_tool_defaults: bool,
+        exclusive: bool,
+    ) -> Result<Value> {
         let prefix = self.services.wine.storage.prefix(&request.environment_id)?;
         let environment = self
             .services
@@ -365,6 +410,7 @@ impl Core {
         } else {
             self.services.wine.runtime.plan(&request, prefix)?
         };
+        plan.exclusive = exclusive;
         self.services
             .wine
             .display
@@ -458,7 +504,7 @@ impl Core {
         // application directory or DLL rule is no longer valid. Keep the
         // prefix-wide synchronization and managed graphics selection.
         let tool_defaults = crate::launch_settings::LaunchSettings::default();
-        let defaults = if tool.is_some() {
+        let defaults = if use_tool_defaults {
             &tool_defaults
         } else {
             &environment.launch_settings
@@ -491,6 +537,8 @@ impl Core {
             Action::ConfigurePrefix(_)
                 | Action::StartSession(_)
                 | Action::LaunchTool(_)
+                | Action::LaunchDependencyStep { .. }
+                | Action::ApplyDependencyOverride { .. }
                 | Action::LaunchApplication { .. }
                 | Action::SwitchRunner { .. }
                 | Action::VerifyPrefixRecovery { .. }
@@ -521,6 +569,125 @@ impl Core {
         };
         Ok(match action {
             Action::ListEngines => json!(self.services.engines()),
+            Action::InspectDependencyCatalog {
+                index_yaml,
+                catalog_kind,
+            } => json!(crate::dependency::inspect_catalog(
+                &index_yaml,
+                &catalog_kind
+            )?),
+            Action::InspectDependency { manifest_yaml } => {
+                json!(crate::dependency::inspect(&manifest_yaml)?)
+            }
+            Action::ApplyDependencyOverride {
+                environment_id,
+                runtime_id,
+                manifest_yaml,
+                step_index,
+                display,
+            } => {
+                if self.services.host.platform().0 != "linux" {
+                    return Err(CellarError::new(
+                        "unsupported",
+                        "Local dependency installation is currently Linux-only",
+                    ));
+                }
+                let manifest = crate::dependency::inspect(&manifest_yaml)?;
+                let step = manifest.steps.get(step_index).ok_or_else(|| {
+                    CellarError::new("invalid_dependency_step", "Unknown installation step")
+                })?;
+                if !step.supported || step.kind != "override_dll" {
+                    return Err(CellarError::new(
+                        "unsupported_dependency_step",
+                        "Selected step is not a supported DLL override",
+                    ));
+                }
+                let prefix = self.services.wine.storage.prefix(&environment_id)?;
+                crate::dependency::check_architecture(step, &prefix)?;
+                self.launch_tool(NativeToolRequest {
+                    environment_id,
+                    runtime_id,
+                    display,
+                    wine_debug: None,
+                    tool: NativeTool::DependencyDllOverride {
+                        dll_name: step.dll_name.clone().ok_or_else(|| {
+                            CellarError::new("invalid_dependency_step", "Missing DLL name")
+                        })?,
+                        dll_mode: step.dll_mode.clone().ok_or_else(|| {
+                            CellarError::new("invalid_dependency_step", "Missing DLL mode")
+                        })?,
+                    },
+                })?
+            }
+            Action::LaunchDependencyStep {
+                environment_id,
+                runtime_id,
+                manifest_yaml,
+                step_index,
+                local_path,
+                expected_sha256,
+                display,
+            } => {
+                if self.services.host.platform().0 != "linux" {
+                    return Err(CellarError::new(
+                        "unsupported",
+                        "Local dependency installation is currently Linux-only",
+                    ));
+                }
+                let manifest = crate::dependency::inspect(&manifest_yaml)?;
+                let step = manifest.steps.get(step_index).ok_or_else(|| {
+                    CellarError::new("invalid_dependency_step", "Unknown installation step")
+                })?;
+                if self
+                    .services
+                    .wine
+                    .process
+                    .list()?
+                    .iter()
+                    .any(|s| s.environment_id == environment_id && !s.state.terminal())
+                {
+                    return Err(CellarError::new(
+                        "environment_busy",
+                        "Stop running programs before installing dependencies",
+                    ));
+                }
+                let prefix = self.services.wine.storage.prefix(&environment_id)?;
+                let path = crate::dependency::stage(step, &prefix, &local_path, &expected_sha256)?;
+                let result = if step.kind == "install_msi" {
+                    self.launch_tool(NativeToolRequest {
+                        environment_id,
+                        runtime_id,
+                        display,
+                        wine_debug: None,
+                        tool: NativeTool::DependencyMsiInstall {
+                            path: path.to_string_lossy().into_owned(),
+                            arguments: step.arguments.clone(),
+                        },
+                    })
+                } else {
+                    self.launch_internal(
+                        LaunchRequest {
+                            environment_id,
+                            runtime_id,
+                            executable: path.to_string_lossy().into_owned(),
+                            arguments: step.arguments.clone(),
+                            wine_debug: None,
+                            display,
+                            launch_settings: Default::default(),
+                        },
+                        None,
+                        true,
+                        true,
+                    )
+                };
+                if result.is_err()
+                    && let Some(directory) = path.parent()
+                {
+                    let _ = std::fs::remove_dir_all(directory);
+                }
+                result?
+            }
+
             Action::PocketntOverview => json!(self.pocketnt()?.overview()?),
             Action::PocketntCreate { name } => json!(self.pocketnt()?.create(&name)?),
             Action::PocketntDelete {
@@ -552,6 +719,11 @@ impl Core {
             Action::Hello => {
                 let (platform, architecture) = self.services.host.platform();
                 let mut capabilities = vec![
+                    Capability::new(
+                        Feature::DependencyInstall,
+                        platform == "linux",
+                        "Bottles-format catalog inspection and explicitly selected verified local Wine installer steps",
+                    ),
                     Capability::new(
                         Feature::PocketNtEngine,
                         self.services.pocketnt.is_some(),

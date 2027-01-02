@@ -12,14 +12,29 @@ use std::{
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum NativeTool {
-    WindowsVersion { version: WindowsVersion },
+    WindowsVersion {
+        version: WindowsVersion,
+    },
     Winecfg {},
+    DependencyDllOverride {
+        dll_name: String,
+        dll_mode: String,
+    },
     Regedit {},
     Console {},
-    MsiInstall { path: String },
+    MsiInstall {
+        path: String,
+    },
+    DependencyMsiInstall {
+        path: String,
+        arguments: Vec<String>,
+    },
     Uninstaller {},
     Explorer {},
-    VirtualDesktop { width: u32, height: u32 },
+    VirtualDesktop {
+        width: u32,
+        height: u32,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -81,10 +96,11 @@ impl NativeTool {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Winecfg {} => "winecfg.exe",
+            Self::DependencyDllOverride { .. } => "reg.exe (DLL override)",
             Self::WindowsVersion { .. } => VERSION_TOOL_LABEL,
             Self::Regedit {} => "regedit.exe",
             Self::Console {} => "wineconsole.exe",
-            Self::MsiInstall { .. } => "msiexec.exe (install)",
+            Self::MsiInstall { .. } | Self::DependencyMsiInstall { .. } => "msiexec.exe (install)",
             Self::Uninstaller {} => "uninstaller.exe",
             Self::Explorer {} => "explorer.exe",
             Self::VirtualDesktop { .. } => "explorer.exe (virtual desktop)",
@@ -96,6 +112,26 @@ impl NativeTool {
         let cwd = prefix.to_path_buf();
         let args = match self {
             Self::Winecfg {} => strings(&["winecfg.exe"]),
+            Self::DependencyDllOverride { dll_name, dll_mode } => {
+                if !crate::dependency::valid_dll_override(dll_name, dll_mode) {
+                    return Err(CellarError::new(
+                        "invalid_dll_override",
+                        "Invalid DLL name or load order",
+                    ));
+                }
+                strings(&[
+                    "reg.exe",
+                    "add",
+                    r"HKCU\Software\Wine\DllOverrides",
+                    "/v",
+                    dll_name,
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    dll_mode,
+                    "/f",
+                ])
+            }
             Self::WindowsVersion { version } => strings(&["winecfg.exe", "/v", version.wire()]),
             Self::Regedit {} => strings(&["regedit.exe"]),
             Self::Console {} => strings(&["wineconsole.exe", "cmd.exe"]),
@@ -114,24 +150,31 @@ impl NativeTool {
                     format!("/desktop=Cellar,{width}x{height}"),
                 ]
             }
-            Self::MsiInstall { path } => {
+            Self::MsiInstall { path } | Self::DependencyMsiInstall { path, .. } => {
                 let path = checked_msi(path)?;
-                return Ok((
-                    vec![
-                        "msiexec.exe".into(),
-                        "/i".into(),
-                        // Use the literal basename in its parent directory.
-                        // Passing a Unix absolute path to a Windows program
-                        // can select the wrong root when drives are remapped.
-                        path.file_name()
-                            .and_then(|name| name.to_str())
-                            .ok_or_else(|| {
-                                CellarError::new("invalid_msi", "MSI filename must be UTF-8")
-                            })?
-                            .to_owned(),
-                    ],
-                    path.parent().unwrap_or(prefix).to_path_buf(),
-                ));
+                let mut args = vec![
+                    "msiexec.exe".into(),
+                    "/i".into(),
+                    // Use the literal basename in its parent directory.
+                    // Passing a Unix absolute path to a Windows program
+                    // can select the wrong root when drives are remapped.
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .ok_or_else(|| {
+                            CellarError::new("invalid_msi", "MSI filename must be UTF-8")
+                        })?
+                        .to_owned(),
+                ];
+                if let Self::DependencyMsiInstall { arguments, .. } = self {
+                    if !crate::dependency::valid_msi_arguments(arguments) {
+                        return Err(CellarError::new(
+                            "invalid_msi_arguments",
+                            "Unsupported dependency MSI options",
+                        ));
+                    }
+                    args.extend(arguments.clone());
+                }
+                return Ok((args, path.parent().unwrap_or(prefix).to_path_buf()));
             }
         };
         Ok((args, cwd))

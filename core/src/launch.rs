@@ -23,6 +23,8 @@ pub enum DisplayScope {
 
 #[derive(Clone, Debug)]
 pub struct SessionPlan {
+    /// Prefix-mutating setup must not share a live wineserver group.
+    pub exclusive: bool,
     pub display_scope: DisplayScope,
     pub prefix: PathBuf,
     pub init: Option<CommandSpec>,

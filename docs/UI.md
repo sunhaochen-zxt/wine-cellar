@@ -106,3 +106,25 @@ launch control. Advanced fields retain their values when collapsed; no
 option changes simply because a group was opened or closed. See
 [Bottles settings comparison](BOTTLES_SETTINGS_REVIEW.md) for tracked
 capability gaps rather than adding non-working switches.
+
+## Program library and icons
+
+The Wine library can search shortcut names, executable paths and Bottle names,
+and sort by name, Bottle, or most recently added. A shortcut can be added from
+the library directly, with a Bottle explicitly chosen first if multiple eligible
+Bottles exist. The Linux EXE path field offers a native GTK local-file chooser;
+choosing/cancelling a file never launches it. Existing text entry remains
+available, including when an old runner has no picker channel. The chooser's
+optional MSI filter is used by the local dependency-file flow. Android SAF
+content-URI selection/import requires an Android-specific implementation.
+
+The Linux UI displays standard Windows EXE/DLL PE icon resources and standalone
+ICO resources without loading or executing Windows code. Discovered Start Menu
+shortcuts retain their optional icon path and resource index. Local extraction
+uses bounded resource reads on a worker isolate, supports PNG and uncompressed
+BITMAPINFOHEADER icons (1/4/8/24/32-bit), and leaves a generic icon for missing,
+corrupt, unsupported or unreadable resource formats. PNG animation and ancillary
+metadata are not interpreted. Icons are cached in memory by path, index, file
+size and modification time. A changed executable drops its former shortcut icon;
+portable backups only rebase icons verified to be managed files in the restored
+prefix, dropping outside or symlink targets instead.

@@ -195,7 +195,8 @@ impl PrefixGroup {
             stop: AtomicU8::new(0),
             operation: Mutex::new(()),
             runtime: request.runtime_id.clone(),
-            exclusive: request.executable == crate::native_tools::VERSION_TOOL_LABEL,
+            exclusive: plan.exclusive
+                || request.executable == crate::native_tools::VERSION_TOOL_LABEL,
             dxvk: plan.dxvk.as_ref().map(|b| b.locked.clone()),
             vkd3d: plan.vkd3d.as_ref().map(|b| b.locked.clone()),
             nvapi: plan.nvapi.as_ref().map(|b| b.locked.clone()),
@@ -206,10 +207,13 @@ impl PrefixGroup {
         }
     }
     fn join(&self, request: &LaunchRequest, plan: &SessionPlan) -> Result<()> {
-        if self.exclusive || request.executable == crate::native_tools::VERSION_TOOL_LABEL {
+        if self.exclusive
+            || plan.exclusive
+            || request.executable == crate::native_tools::VERSION_TOOL_LABEL
+        {
             return Err(CellarError::new(
                 "environment_busy",
-                "Changing Windows version requires an exclusive stopped Wine prefix",
+                "This operation requires an exclusive stopped Wine prefix",
             ));
         }
         let mut state = self.state.lock().unwrap();
@@ -1297,6 +1301,7 @@ mod integration_tests {
             files: vec![],
         };
         let plan = SessionPlan {
+            exclusive: false,
             display_scope: crate::launch::DisplayScope::Wayland,
             pre_launch: None,
             post_launch: None,

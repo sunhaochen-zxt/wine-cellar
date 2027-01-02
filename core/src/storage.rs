@@ -540,6 +540,8 @@ impl StorageService for JsonStorage {
             id: format!("app-{}-{}", std::process::id(), timestamp()?),
             name: name.into(),
             launch,
+            icon_path: candidate.icon_path,
+            icon_index: candidate.icon_index,
         };
         catalog.applications.push(app.clone());
         self.save(&catalog)?;
@@ -917,6 +919,10 @@ impl StorageService for JsonStorage {
         // A changed executable follows the same validation as registration.
         if result.launch.executable != edit.executable {
             validate_executable(&edit.executable)?;
+            // A shortcut's original icon is not automatically assigned to a
+            // different executable. Use that program's own icon instead.
+            result.icon_path = None;
+            result.icon_index = None;
         }
         result.name = name.into();
         result.launch.executable = edit.executable;
@@ -959,6 +965,8 @@ impl StorageService for JsonStorage {
             id,
             name: name.to_owned(),
             launch,
+            icon_path: None,
+            icon_index: None,
         };
         catalog.applications.push(app.clone());
         self.save(&catalog)?;

@@ -418,6 +418,7 @@ impl LinuxRuntime {
             None
         };
         let plan = SessionPlan {
+            exclusive: false,
             display_scope: DisplayScope::Headless,
             pre_launch: None,
             post_launch: None,

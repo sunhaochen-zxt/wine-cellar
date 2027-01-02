@@ -29,6 +29,10 @@ import 'prefix_config_dialog.dart';
 import 'portable_backup_dialog.dart';
 import 'prefix_diagnostics_dialog.dart';
 import 'program_discovery_dialog.dart';
+import 'dependency_dialog.dart';
+import 'core/dependency_client.dart';
+import 'program_icons.dart';
+import 'exe_path_field.dart';
 import 'storage_directory_dialog.dart';
 
 Future<void> main(List<String> args) async {
@@ -127,7 +131,7 @@ class _CellarAppState extends State<CellarApp> {
 const _destinations = [
   (CellarIcons.appsRounded, 'Library'),
   (CellarIcons.scienceOutlined, 'Bottles'),
-  (CellarIcons.inventory2Outlined, 'Components'),
+  (CellarIcons.buildOutlined, 'Components'),
   (CellarIcons.monitorHeartOutlined, 'Sessions'),
   (CellarIcons.settingsOutlined, 'Settings'),
 ];
@@ -150,6 +154,8 @@ class CellarHome extends StatefulWidget {
 }
 
 enum _EngineView { wine, pocketNt }
+
+enum _ApplicationOrder { name, recent, bottle }
 
 class _CellarHomeState extends State<CellarHome> {
   int _selected = 1;
@@ -183,6 +189,9 @@ class _CellarHomeState extends State<CellarHome> {
   List<RuntimeInfo> _runtimes = [];
   List<CellarSession> _sessions = [];
   List<CellarApplication> _applications = [];
+  final _applicationSearch = TextEditingController();
+  _ApplicationOrder _applicationOrder = _ApplicationOrder.name;
+  int _applicationIconRevision = 0;
   List<ComponentEntry> _components = [];
   List<ComponentTask> _installTasks = [];
   bool _componentPolling = false;
@@ -264,6 +273,7 @@ class _CellarHomeState extends State<CellarHome> {
           }
         }
         _applications = applications;
+        _applicationIconRevision++;
         _components = components;
         _installTasks = tasks;
       });
@@ -1362,6 +1372,7 @@ class _CellarHomeState extends State<CellarHome> {
     _pollTimer?.cancel();
     _componentSearch.dispose();
     _bottleSearch.dispose();
+    _applicationSearch.dispose();
     unawaited(widget.client.close());
     super.dispose();
   }
@@ -1681,6 +1692,27 @@ class _CellarHomeState extends State<CellarHome> {
     );
   }
 
+  Future<void> _openDependencies(CellarEnvironment bottle) async {
+    final client = widget.client;
+    final runners = _availableRuntimes(bottle);
+    if (client is! DependencyClient || runners.isEmpty) return;
+    final session = await showDialog<CellarSession>(
+      context: context,
+      builder: (_) => DependencyDialog(
+        client: client as DependencyClient,
+        sessions: widget.client,
+        bottle: bottle,
+        runtimes: runners,
+      ),
+    );
+    if (!mounted) return;
+    if (session != null) {
+      await _openSession(session);
+    } else {
+      await _refreshSessions(force: true);
+    }
+  }
+
   Future<void> _discoverPrograms([CellarEnvironment? bottle]) async {
     await showDialog<void>(
       context: context,
@@ -1693,34 +1725,153 @@ class _CellarHomeState extends State<CellarHome> {
     if (mounted) await _refresh();
   }
 
-  List<Widget> _applicationPanel() => [
-    _Notice(
-      context.tr("Application shortcuts"),
-      context.tr(
-        "Save an EXE and launch configuration from a Bottle. Removing a shortcut does not delete the executable or prefix.",
+  String _applicationBottleName(CellarApplication app) =>
+      _environments
+          .where((env) => env.id == app.launch.environmentId)
+          .firstOrNull
+          ?.name ??
+      context.tr("Bottle unavailable");
+
+  List<CellarApplication> get _visibleApplications {
+    final query = _applicationSearch.text.trim().toLowerCase();
+    final applications = _applications
+        .where(
+          (app) =>
+              query.isEmpty ||
+              [
+                app.name,
+                app.launch.executable,
+                _applicationBottleName(app),
+              ].join(' ').toLowerCase().contains(query),
+        )
+        .toList();
+    if (_applicationOrder == _ApplicationOrder.recent) {
+      return applications.reversed.toList();
+    }
+    applications.sort((a, b) {
+      final names = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      if (_applicationOrder == _ApplicationOrder.bottle) {
+        final bottles = _applicationBottleName(a)
+            .toLowerCase()
+            .compareTo(_applicationBottleName(b).toLowerCase());
+        if (bottles != 0) return bottles;
+      }
+      return names != 0 ? names : a.id.compareTo(b.id);
+    });
+    return applications;
+  }
+
+  Future<void> _addLibraryShortcut() async {
+    final bottles = _environments
+        .where((b) => _availableRuntimes(b).isNotEmpty)
+        .toList();
+    if (bottles.isEmpty) return;
+    final selected = bottles.length == 1
+        ? bottles.first
+        : await showDialog<CellarEnvironment>(
+            context: context,
+            builder: (_) => SimpleDialog(
+              title: Text(context.tr("Choose Bottle")),
+              children: [
+                for (final bottle in bottles)
+                  SimpleDialogOption(
+                    onPressed: () => Navigator.pop(context, bottle),
+                    child: Text(bottle.name),
+                  ),
+              ],
+            ),
+          );
+    if (mounted && selected != null) {
+      await _launch(selected, shortcutOnly: true);
+    }
+  }
+
+  List<Widget> _applicationPanel() {
+    final applications = _visibleApplications;
+    return [
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          FilledButton.icon(
+            onPressed:
+                _loading ||
+                    !_environments.any((b) => _availableRuntimes(b).isNotEmpty)
+                ? null
+                : _addLibraryShortcut,
+            icon: const CellarIcon(CellarIcons.add),
+            label: Text(context.tr("Add shortcut")),
+          ),
+          if (_supports('program_discovery'))
+            OutlinedButton.icon(
+              onPressed: _loading || _environments.isEmpty
+                  ? null
+                  : _discoverPrograms,
+              icon: const CellarIcon(CellarIcons.search),
+              label: Text(context.tr("Discover installed programs")),
+            ),
+        ],
       ),
-    ),
-    if (_host?.capabilities.any(
-          (c) => c.feature == 'program_discovery' && c.available,
-        ) ==
-        true)
-      Align(
-        alignment: Alignment.centerLeft,
-        child: OutlinedButton.icon(
-          onPressed: _loading || _environments.isEmpty
-              ? null
-              : _discoverPrograms,
-          icon: const CellarIcon(CellarIcons.search),
-          label: Text(context.tr("Discover installed programs")),
+      const SizedBox(height: 14),
+      if (_applications.isNotEmpty) ...[
+        TextField(
+          key: const ValueKey('application-search'),
+          controller: _applicationSearch,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            hintText: context.tr("Search programs"),
+            prefixIcon: const CellarIcon(CellarIcons.search),
+            suffixIcon: _applicationSearch.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: context.tr("Clear search"),
+                    onPressed: () => setState(_applicationSearch.clear),
+                    icon: const CellarIcon(CellarIcons.close),
+                  ),
+          ),
         ),
-      ),
-    if (_applications.isEmpty)
-      _Notice(
-        context.tr("No saved applications"),
-        context.tr("Open a Bottle, choose Run EXE, and use Save shortcut."),
-      ),
-    for (final app in _applications) _applicationCard(app),
-  ];
+        Wrap(
+          spacing: 16,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(context.tr("{0} programs", [applications.length])),
+            DropdownButton<_ApplicationOrder>(
+              key: const ValueKey('application-sort'),
+              value: _applicationOrder,
+              onChanged: (order) {
+                if (order != null) setState(() => _applicationOrder = order);
+              },
+              items: [
+                DropdownMenuItem(
+                  value: _ApplicationOrder.name,
+                  child: Text(context.tr("Name A–Z")),
+                ),
+                DropdownMenuItem(
+                  value: _ApplicationOrder.recent,
+                  child: Text(context.tr("Recently added")),
+                ),
+                DropdownMenuItem(
+                  value: _ApplicationOrder.bottle,
+                  child: Text(context.tr("By Bottle")),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+      if (_applications.isEmpty)
+        _Notice(
+          context.tr("No saved applications"),
+          context.tr("Open a Bottle, choose Run EXE, and use Save shortcut."),
+        )
+      else if (applications.isEmpty)
+        _Notice(
+          context.tr("No matching programs"),
+          context.tr("Try another search."),
+        ),
+      for (final app in applications) _applicationCard(app),
+    ];
+  }
 
   Widget _applicationCard(
     CellarApplication app, {
@@ -1729,7 +1880,12 @@ class _CellarHomeState extends State<CellarHome> {
     bool groupLast = true,
   }) {
     final details = ListTile(
-      leading: const CellarIconBadge(CellarIcons.appsRounded),
+      leading: ProgramIcon(
+        executable: app.launch.executable,
+        iconPath: app.iconPath,
+        iconIndex: app.iconIndex,
+        revision: _applicationIconRevision,
+      ),
       title: Text(app.name, style: Theme.of(context).textTheme.titleMedium),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1794,6 +1950,7 @@ class _CellarHomeState extends State<CellarHome> {
       ],
     );
     return Card(
+      key: ValueKey('application-${app.id}'),
       margin: EdgeInsets.only(bottom: groupLast ? 8 : 2),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(
@@ -2064,6 +2221,13 @@ class _CellarHomeState extends State<CellarHome> {
       ),
     ]);
     final tools = BottleActionGroup(context.tr("Tools"), [
+      if (_supports('dependency_install') && widget.client is DependencyClient)
+        BottleAction(
+          context.tr("Dependencies and installers"),
+          context.tr("Browse Bottles recipes and run supported steps"),
+          CellarIcons.buildOutlined,
+          idle && ready ? () => _openDependencies(bottle) : null,
+        ),
       BottleAction(
         context.tr("View sessions"),
         context.tr("Running programs and history for this Bottle"),
@@ -3343,11 +3507,8 @@ class _EditApplicationDialogState extends State<_EditApplicationDialog> {
                 },
               ),
               const SizedBox(height: 16),
-              TextFormField(
+              ExePathField(
                 controller: _path,
-                decoration: InputDecoration(
-                  labelText: context.tr("Absolute EXE path"),
-                ),
                 validator: (value) =>
                     value == widget.application.launch.executable ||
                         (value != null &&
@@ -3587,11 +3748,8 @@ class _LaunchDialogState extends State<_LaunchDialog> {
                 },
               ),
               const SizedBox(height: 16),
-              TextFormField(
+              ExePathField(
                 controller: _path,
-                decoration: InputDecoration(
-                  labelText: context.tr("Absolute EXE path"),
-                ),
                 validator: (value) =>
                     value != null &&
                         value.startsWith('/') &&

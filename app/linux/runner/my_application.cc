@@ -16,6 +16,67 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
+// A native local file picker leaves the path editable in Flutter.
+static void exe_picker_response(GtkNativeDialog* dialog, gint response,
+                                gpointer user_data) {
+  FlMethodCall* call = FL_METHOD_CALL(user_data);
+  g_autoptr(FlValue) value = nullptr;
+  if (response == GTK_RESPONSE_ACCEPT) {
+    g_autofree gchar* filename =
+        gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
+    if (filename && g_path_is_absolute(filename) &&
+        g_utf8_validate(filename, -1, nullptr)) {
+      value = fl_value_new_string(filename);
+    }
+  }
+  if (!value) value = fl_value_new_null();
+  fl_method_call_respond_success(call, value, nullptr);
+  gtk_native_dialog_destroy(dialog);
+  g_object_unref(dialog);
+}
+
+static void destroy_picker_call(gpointer data, GClosure* closure) {
+  g_object_unref(data);
+}
+
+static void file_chooser_method(FlMethodChannel* channel,
+                               FlMethodCall* call, gpointer user_data) {
+  if (g_strcmp0(fl_method_call_get_name(call), "chooseExe") != 0) {
+    fl_method_call_respond_not_implemented(call, nullptr);
+    return;
+  }
+  FlValue* args = fl_method_call_get_args(call);
+  const gchar* title = "Choose Windows EXE";
+  const gchar* filter_label = "Windows EXE files";
+  gboolean allow_msi = FALSE;
+  if (args && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
+    FlValue* value = fl_value_lookup_string(args, "title");
+    if (value && fl_value_get_type(value) == FL_VALUE_TYPE_STRING)
+      title = fl_value_get_string(value);
+    value = fl_value_lookup_string(args, "filter");
+    if (value && fl_value_get_type(value) == FL_VALUE_TYPE_STRING)
+      filter_label = fl_value_get_string(value);
+    value = fl_value_lookup_string(args, "allow_msi");
+    if (value && fl_value_get_type(value) == FL_VALUE_TYPE_BOOL)
+      allow_msi = fl_value_get_bool(value);
+  }
+  GtkFileChooserNative* chooser = gtk_file_chooser_native_new(
+      title, GTK_WINDOW(user_data), GTK_FILE_CHOOSER_ACTION_OPEN, nullptr,
+      nullptr);
+  gtk_native_dialog_set_modal(GTK_NATIVE_DIALOG(chooser), TRUE);
+  gtk_file_chooser_set_local_only(GTK_FILE_CHOOSER(chooser), TRUE);
+  gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(chooser), FALSE);
+  GtkFileFilter* filter = gtk_file_filter_new();
+  gtk_file_filter_set_name(filter, filter_label);
+  gtk_file_filter_add_pattern(filter, "*.[eE][xX][eE]");
+  if (allow_msi) gtk_file_filter_add_pattern(filter, "*.[mM][sS][iI]");
+  gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(chooser), filter);
+  g_signal_connect_data(chooser, "response", G_CALLBACK(exe_picker_response),
+                        g_object_ref(call), destroy_picker_call,
+                        static_cast<GConnectFlags>(0));
+  gtk_native_dialog_show(GTK_NATIVE_DIALOG(chooser));
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
@@ -55,6 +116,15 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  g_autoptr(FlStandardMethodCodec) picker_codec = fl_standard_method_codec_new();
+  FlMethodChannel* picker = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "wine_cellar/local_file_chooser", FL_METHOD_CODEC(picker_codec));
+  fl_method_channel_set_method_call_handler(picker, file_chooser_method,
+                                            window, nullptr);
+  g_object_set_data_full(G_OBJECT(view), "wine-cellar-local-picker", picker,
+                         g_object_unref);
+
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

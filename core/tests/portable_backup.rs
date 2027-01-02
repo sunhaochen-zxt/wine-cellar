@@ -201,6 +201,28 @@ fn portable_roundtrip_rebases_shortcuts_and_preserves_mapping_text() {
     c.ok("set_launch_settings",json!({"environment_id":env,"sync":"runner_default","settings":{"working_directory":prefix.join("drive_c"),"environment":{"CELLAR_TEST":"portable"}}}));
     c.ok("register_application",json!({"name":"Program","launch":{"environment_id":env,"runtime_id":"system-wine","executable":exe,"launch_settings":{"working_directory":prefix.join("drive_c")},"arguments":["literal test"]}}));
     c.ok("register_application",json!({"name":"Host EXE","launch":{"environment_id":env,"runtime_id":"system-wine","executable":bootstrap}}));
+    // The ordinary import route persists a discovered icon. Simulate that
+    // catalog metadata here, including a malicious external/symlink icon.
+    let icon = prefix.join("drive_c/portable.ico");
+    fs::write(&icon, b"icon fixture").unwrap();
+    let symlink_icon = prefix.join("drive_c/outside.ico");
+    std::os::unix::fs::symlink(&bootstrap, &symlink_icon).unwrap();
+    c.ok("register_application",json!({"name":"Outside icon","launch":{"environment_id":env,"runtime_id":"system-wine","executable":exe}}));
+    c.ok("register_application",json!({"name":"Symlink icon","launch":{"environment_id":env,"runtime_id":"system-wine","executable":exe}}));
+    let catalog_path = root.join("environments.json");
+    let mut catalog: Value = serde_json::from_slice(&fs::read(&catalog_path).unwrap()).unwrap();
+    for app in catalog["applications"].as_array_mut().unwrap() {
+        let path = match app["name"].as_str().unwrap() {
+            "Program" => &icon,
+            "Outside icon" => &bootstrap,
+            "Symlink icon" => &symlink_icon,
+            _ => continue,
+        };
+        app["icon_path"] = json!(path);
+        app["icon_index"] = json!(-101);
+    }
+    fs::write(&catalog_path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+
     // Export a selected-but-not-yet-installed graphics lock and its staged
     // layer metadata. Portable backups intentionally retain exact identities
     // even if the target host needs to install the packages later.
@@ -285,8 +307,18 @@ fn portable_roundtrip_rebases_shortcuts_and_preserves_mapping_text() {
         b"external-not-included"
     );
     let applications = other.ok("list_applications", Value::Null);
-    assert_eq!(applications.as_array().unwrap().len(), 1);
+    assert_eq!(applications.as_array().unwrap().len(), 3);
     assert_eq!(applications[0]["launch"]["executable"], json!(restored));
+    assert_eq!(
+        applications[0]["icon_path"],
+        json!(new_prefix.join("drive_c/portable.ico"))
+    );
+    assert_eq!(applications[0]["icon_index"], -101);
+    for rejected in &applications.as_array().unwrap()[1..] {
+        assert!(rejected["icon_path"].is_null());
+        assert!(rejected["icon_index"].is_null());
+    }
+
     assert_eq!(
         applications[0]["launch"]["launch_settings"]["working_directory"],
         json!(new_prefix.join("drive_c"))

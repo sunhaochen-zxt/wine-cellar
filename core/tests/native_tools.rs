@@ -102,7 +102,7 @@ if [ "$1" = wineboot.exe ]; then
 fi
 printf 'prefix=<%s>\nserver=<%s>\ndisplay=<%s>\ncwd=<%s>\n' "$WINEPREFIX" "$WINESERVER" "$DISPLAY" "$PWD"
 printf 'argc=<%s>\n' "$#"
-for arg; do printf 'arg=<%s>\n' "$arg"; done
+for arg; do printf 'arg=<%s>\n' "$arg"; [ "$arg" != /quiet ] || sleep 0.3; done
 "#,
     )
     .unwrap();
@@ -416,5 +416,180 @@ fn windows_version_native_tool_requires_exclusive_session() {
     assert_eq!(
         core.wait(ordinary["id"].as_str().unwrap())["state"],
         "exited"
+    );
+}
+
+#[test]
+fn dependency_steps_use_supervised_verified_local_installers_and_typed_overrides() {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let data = dir.path().join("data");
+    let mut core = Client::new(&data, &bin);
+    let env = core.env();
+    let source = dir.path().join("local-installer.exe");
+    fs::write(&source, b"MZ synthetic fixture").unwrap();
+    let sha = format!("{:x}", Sha256::digest(fs::read(&source).unwrap()));
+    let yaml = format!(
+        r#"Name: fixture
+Description: Test Redistributable
+Provider: Local Test
+License: GPL-3.0
+License_url: https://example.invalid/license
+Dependencies: []
+Steps:
+  - action: install_exe
+    file_name: setup.exe
+    url: https://example.invalid/setup.exe
+    file_checksum: {sha}
+    arguments: /quiet /norestart
+  - action: override_dll
+    dll: vcruntime140
+    type: native,builtin
+  - action: run_script
+    path: /bin/sh
+"#
+    );
+    let manifest = core.ok("inspect_dependency", json!({"manifest_yaml":yaml}));
+    assert_eq!(manifest["supported"], false);
+    assert_eq!(manifest["steps"][0]["supported"], true);
+    assert_eq!(manifest["steps"][1]["supported"], true);
+    assert_eq!(manifest["steps"][2]["supported"], false);
+    let mut request = json!({"environment_id":env,"runtime_id":"system-wine",
+        "display":"x11","manifest_yaml":yaml,"step_index":0,"local_path":source,
+        "expected_sha256":"0".repeat(64)});
+    assert_eq!(
+        core.call("launch_dependency_step", request.clone())["error"]["code"],
+        "checksum_mismatch"
+    );
+    request["expected_sha256"] = json!(sha);
+    request["step_index"] = json!(2);
+    assert_eq!(
+        core.call("launch_dependency_step", request.clone())["error"]["code"],
+        "unsupported_dependency_step"
+    );
+    request["step_index"] = json!(0);
+    let session = core.ok("launch_dependency_step", request);
+    let concurrent = core.call("start_session", json!({"environment_id":env,"runtime_id":"system-wine","display":"x11","executable":source}));
+    assert_eq!(
+        concurrent["error"]["code"], "environment_busy",
+        "{concurrent}"
+    );
+    let staged = std::path::PathBuf::from(session["executable"].as_str().unwrap());
+    // Change the source after scheduling the installation; the staged file is independent.
+    fs::write(&source, b"MZ changed contents").unwrap();
+    assert_eq!(fs::read(&staged).unwrap(), b"MZ synthetic fixture");
+    let id = session["id"].as_str().unwrap();
+    let exited = core.wait(id);
+    assert_eq!(exited["state"], "exited");
+    assert_eq!(exited["exit_code"], 0);
+    let logs = core.ok("session_logs", json!({"session_id":id}));
+    let log = logs.to_string();
+    assert!(
+        log.contains("arg=</quiet>") && log.contains("arg=</norestart>"),
+        "{log}"
+    );
+    let request = json!({"environment_id":env,"runtime_id":"system-wine",
+        "display":"x11","manifest_yaml":yaml,"step_index":1});
+    let session = core.ok("apply_dependency_override", request);
+    let id = session["id"].as_str().unwrap();
+    assert_eq!(core.wait(id)["exit_code"], 0);
+    let logs = core
+        .ok("session_logs", json!({"session_id":id}))
+        .to_string();
+    assert!(
+        logs.contains("arg=<reg.exe>")
+            && logs.contains("arg=<native,builtin>")
+            && logs.contains("arg=<vcruntime140>"),
+        "{logs}"
+    );
+}
+
+#[test]
+fn upstream_catalog_rejects_path_injection_and_manifest_arguments_are_restricted() {
+    use wine_cellar_core::dependency::{inspect, inspect_catalog};
+    let index = r#"vcredist:
+  Category: Essentials
+  Description: Redistributable
+steam:
+  Name: Steam
+  Description: Game Launcher
+  Category: Games
+  Arch: win64
+  Grade: Silver
+"#;
+    let entries = inspect_catalog(index, "programs").unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().any(|e| e.manifest_path == "Games/steam.yml"));
+    assert!(inspect_catalog("'../escape': {Category: Essentials}", "dependencies").is_err());
+    assert!(inspect_catalog("valid: {Category: '../escape'}", "dependencies").is_err());
+    let yaml = r#"Name: strange
+Steps:
+  - action: install_exe
+    file_name: setup.exe
+    url: https://example.invalid/setup.exe
+    arguments: /quiet;touch
+  - action: install_exe
+    file_name: ../setup.exe
+    url: https://example.invalid/setup.exe
+  - action: install_exe
+    file_name: setup.exe
+    url: https://example.invalid/setup.exe
+    command: /bin/sh
+  - action: override_dll
+    dll: 'foo\bar'
+    type: native,builtin
+"#;
+    let recipe = inspect(yaml).unwrap();
+    assert!(recipe.steps.iter().all(|s| !s.supported));
+}
+
+#[test]
+fn dependency_msi_and_legacy_checksum_are_checked_without_shell() {
+    use md5::Md5;
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fixture(dir.path());
+    let data = dir.path().join("data");
+    let mut core = Client::new(&data, &bin);
+    let env = core.env();
+    let path = dir.path().join("fixture.msi");
+    let contents = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+    fs::write(&path, contents).unwrap();
+    let checksum = format!("{:x}", Md5::digest(contents));
+    let sha = format!("{:x}", Sha256::digest(contents));
+    let yaml = format!(
+        r#"Name: msitest
+Steps:
+  - action: install_msi
+    file_name: fixture.msi
+    url: https://example.invalid/fixture.msi
+    file_checksum: {checksum}
+    arguments: /quiet /norestart
+"#
+    );
+    let mut params = json!({"environment_id":env,"runtime_id":"system-wine","display":"x11",
+        "manifest_yaml":yaml.replace(&checksum, &"0".repeat(32)), "step_index":0,"local_path":path,"expected_sha256":sha});
+    assert_eq!(
+        core.call("launch_dependency_step", params.clone())["error"]["code"],
+        "checksum_mismatch"
+    );
+    params["manifest_yaml"] = json!(yaml.replace("/quiet /norestart", "/x evil.msi"));
+    assert_eq!(
+        core.call("launch_dependency_step", params.clone())["error"]["code"],
+        "unsupported_dependency_step"
+    );
+    params["manifest_yaml"] = json!(yaml);
+    let session = core.ok("launch_dependency_step", params);
+    let id = session["id"].as_str().unwrap();
+    assert_eq!(core.wait(id)["exit_code"], 0);
+    let logs = core
+        .ok("session_logs", json!({"session_id":id}))
+        .to_string();
+    assert!(
+        logs.contains("arg=<msiexec.exe>")
+            && logs.contains("arg=</i>")
+            && logs.contains("arg=<fixture.msi>"),
+        "{logs}"
     );
 }

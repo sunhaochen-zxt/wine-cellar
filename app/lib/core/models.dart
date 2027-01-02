@@ -464,15 +464,25 @@ class ApplicationEdit {
 }
 
 class CellarApplication {
-  const CellarApplication(this.id, this.name, this.launch);
+  const CellarApplication(
+    this.id,
+    this.name,
+    this.launch, {
+    this.iconPath,
+    this.iconIndex,
+  });
   final String id;
   final String name;
   final LaunchRequest launch;
+  final String? iconPath;
+  final int? iconIndex;
   factory CellarApplication.fromJson(Map<String, dynamic> json) =>
       CellarApplication(
         json['id'] as String,
         json['name'] as String,
         LaunchRequest.fromJson(json['launch'] as Map<String, dynamic>),
+        iconPath: json['icon_path'] as String?,
+        iconIndex: json['icon_index'] as int?,
       );
 }
 

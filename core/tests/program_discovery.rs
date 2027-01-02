@@ -268,6 +268,8 @@ fn bounded_discovery_add_ignore_refresh_and_no_external_paths() {
     fs::write(&first, old).unwrap();
     let saved = ok(ipc(&root, &bin, "add_discovered_program", add.clone()));
     assert_eq!(saved["name"], "My shortcut");
+    assert_eq!(saved["icon_path"], selected["icon_path"]);
+    assert_eq!(saved["icon_index"], selected["icon_index"]);
     assert_eq!(saved["launch"]["arguments"], selected["arguments"]);
     assert_eq!(
         saved["launch"]["launch_settings"]["working_directory"],

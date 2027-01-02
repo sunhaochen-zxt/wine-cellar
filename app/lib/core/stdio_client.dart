@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'client.dart';
 import 'desktop_client.dart';
+import 'dependency_client.dart';
 import 'models.dart';
 import 'pocketnt_client.dart';
 
@@ -14,7 +15,8 @@ class StdioCellarClient
         CellarClient,
         DesktopClient,
         StorageDirectoryClient,
-        PocketNtClient {
+        PocketNtClient,
+        DependencyClient {
   StdioCellarClient({String? executable, this.dataDirectory, bool? persistent})
     : persistent = persistent ?? executable == null,
       executable =
@@ -208,6 +210,8 @@ class StdioCellarClient
                 : method == 'discover_programs' ||
                       method == 'add_discovered_program'
                 ? 60
+                : method == 'launch_dependency_step'
+                ? 300
                 : method == 'switch_runner'
                 ? 90
                 : 10,
@@ -219,6 +223,61 @@ class StdioCellarClient
       _pending.remove(id);
     }
   }
+
+  @override
+  Future<List<DependencyCatalogEntry>> inspectDependencyCatalog(
+    String yaml,
+    String kind,
+  ) async =>
+      ((await _call('inspect_dependency_catalog', {
+            'index_yaml': yaml,
+            'catalog_kind': kind,
+          })) as List)
+          .map(
+            (v) => DependencyCatalogEntry.fromJson(v as Map<String, dynamic>),
+          )
+          .toList();
+
+  @override
+  Future<DependencyRecipe> inspectDependency(String yaml) async =>
+      DependencyRecipe.fromJson(
+        await _call('inspect_dependency', {'manifest_yaml': yaml})
+            as Map<String, dynamic>,
+      );
+
+  @override
+  Future<CellarSession> launchDependencyStep({
+    required String environmentId,
+    required String runtimeId,
+    required String manifestYaml,
+    required int stepIndex,
+    required String localPath,
+    required String expectedSha256,
+  }) async => CellarSession.fromJson(
+    await _call('launch_dependency_step', {
+      'environment_id': environmentId,
+      'runtime_id': runtimeId,
+      'manifest_yaml': manifestYaml,
+      'step_index': stepIndex,
+      'local_path': localPath,
+      'expected_sha256': expectedSha256,
+    }) as Map<String, dynamic>,
+  );
+
+  @override
+  Future<CellarSession> applyDependencyOverride({
+    required String environmentId,
+    required String runtimeId,
+    required String manifestYaml,
+    required int stepIndex,
+  }) async => CellarSession.fromJson(
+    await _call('apply_dependency_override', {
+      'environment_id': environmentId,
+      'runtime_id': runtimeId,
+      'manifest_yaml': manifestYaml,
+      'step_index': stepIndex,
+    }) as Map<String, dynamic>,
+  );
 
   @override
   Future<PocketNtOverview> pocketNtOverview() async =>

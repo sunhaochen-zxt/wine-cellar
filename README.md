@@ -148,6 +148,7 @@ programs and explicitly chosen host commands.
 - [Architecture](docs/ARCHITECTURE.md): layered design and platform services
 - [Local protocol](docs/PROTOCOL.md): typed core API and data formats
 - [Component downloads](docs/COMPONENT_DOWNLOADS.md): pinned archives, versions and resumption
+- [Dependency and installer preview](docs/DEPENDENCY_INSTALLERS.md): explicit Bottles recipe steps
 - [Program discovery](docs/PROGRAM_DISCOVERY.md): Start Menu shortcut discovery
 - [Development validation](docs/DEVELOPMENT.md) and [Linux compatibility](docs/LINUX_COMPATIBILITY.md): test evidence and known limitations
 - [Code audit](docs/AUDIT.md): reproduced defects, fixes and regression tests

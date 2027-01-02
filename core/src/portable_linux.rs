@@ -589,6 +589,37 @@ fn rebase_manifest(
             .to_str()
             .ok_or_else(|| invalid("Non-UTF8 destination path"))?
             .into();
+        // A discovered icon is a separate, optional local file. Never
+        // retain an old or external icon path from imported backup metadata.
+        app.icon_path = app.icon_path.as_deref().and_then(|path| {
+            let relative = Path::new(path).strip_prefix(&old).ok()?;
+            if relative.as_os_str().is_empty()
+                || !relative
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_)))
+                || !relative
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .is_some_and(|v| {
+                        ["exe", "dll", "ico"]
+                            .iter()
+                            .any(|kind| v.eq_ignore_ascii_case(kind))
+                    })
+                || !matches!(
+                    extracted
+                        .app_files
+                        .get(&PathBuf::from("prefix").join(relative)),
+                    Some(PortableKind::File | PortableKind::Hardlink)
+                )
+                || !is_plain_prefix_path(&prefix, &prefix.join(relative), false)
+            {
+                return None;
+            }
+            Some(new_prefix.join(relative).to_str()?.to_owned())
+        });
+        if app.icon_path.is_none() {
+            app.icon_index = None;
+        }
         if rebase_cwd(&mut app.launch.launch_settings, &old, &prefix, &new_prefix)? {
             omitted_dirs += 1;
         }
