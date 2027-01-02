@@ -511,6 +511,7 @@ class CellarSession {
     this.processes = const [],
     this.exitCode,
     this.error,
+    this.errorCode,
   });
   final String id;
   final String environmentId;
@@ -519,7 +520,7 @@ class CellarSession {
   final SessionStatus state;
   final List<OwnedProcess> processes;
   final int? exitCode;
-  final String? error;
+  final String? error, errorCode;
 
   factory CellarSession.fromJson(Map<String, dynamic> json) => CellarSession(
     id: json['id'] as String,
@@ -532,6 +533,7 @@ class CellarSession {
         .toList(growable: false),
     exitCode: json['exit_code'] as int?,
     error: (json['error'] as Map?)?['message'] as String?,
+    errorCode: (json['error'] as Map?)?['code'] as String?,
   );
 }
 

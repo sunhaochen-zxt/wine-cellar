@@ -11,6 +11,7 @@ import 'cellar_icons.dart';
 import 'cellar_localizations.dart';
 
 import 'cellar_theme.dart';
+import 'session_diagnostics.dart';
 import 'cellar_expressive.dart';
 import 'pocketnt_panel.dart';
 import 'core/pocketnt_client.dart';
@@ -190,6 +191,7 @@ class _CellarHomeState extends State<CellarHome> {
 
   String? _logSession;
   SessionLogs? _logs;
+  bool _showRawLogs = false;
   Timer? _pollTimer;
   Future<void>? _sessionPoll;
   int _sessionGeneration = 0;
@@ -517,8 +519,7 @@ class _CellarHomeState extends State<CellarHome> {
       if (mounted) setState(() => _environments = environments);
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -567,8 +568,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -666,8 +666,7 @@ class _CellarHomeState extends State<CellarHome> {
       if (mounted) setState(() => _environments = environments);
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -757,8 +756,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -870,8 +868,7 @@ class _CellarHomeState extends State<CellarHome> {
           .showSnackBar(SnackBar(content: Text(context.tr("Bottle created"))));
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error.toString())));
+      showOperationError(context, error);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -920,7 +917,8 @@ class _CellarHomeState extends State<CellarHome> {
           : SessionLogs([
               for (final entry in previous?.entries ?? <SessionLogEntry>[])
                 if (entry.sequence > delta.droppedBefore) entry,
-              ...delta.entries,
+              for (final entry in delta.entries)
+                if (entry.sequence > after) entry,
             ], delta.droppedBefore);
       if (!mounted || generation != _sessionGeneration) return;
       setState(() {
@@ -995,8 +993,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -1021,8 +1018,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -1060,8 +1056,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -1091,8 +1086,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -1132,8 +1126,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -1169,8 +1162,7 @@ class _CellarHomeState extends State<CellarHome> {
       await _openSession(await widget.client.launchTool(request));
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -1228,8 +1220,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -1241,6 +1232,7 @@ class _CellarHomeState extends State<CellarHome> {
       _selected = 3;
       _logSession = session.id;
       _logs = null;
+      _showRawLogs = false;
       _sessionError = null;
     });
     await _refreshSessions(force: true);
@@ -1254,8 +1246,7 @@ class _CellarHomeState extends State<CellarHome> {
       await _openSession(await widget.client.launchApplication(application.id));
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -1274,8 +1265,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -1337,8 +1327,7 @@ class _CellarHomeState extends State<CellarHome> {
       await _refreshSessions(force: true);
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -1459,7 +1448,7 @@ class _CellarHomeState extends State<CellarHome> {
               const CellarIcon(CellarIcons.errorOutline, size: 40),
               const SizedBox(height: 12),
               Text(context.tr("Unable to connect to the core")),
-              Text(_error!, textAlign: TextAlign.center),
+              CompactSessionError(_error!),
               const SizedBox(height: 12),
               FilledButton(
                 onPressed: _refresh,
@@ -2363,7 +2352,7 @@ class _CellarHomeState extends State<CellarHome> {
           ),
         ),
       ),
-    if (_componentError != null) Text(_componentError!),
+    if (_componentError != null) CompactSessionError(_componentError!),
     if (_components.isNotEmpty) ...[
       const SizedBox(height: 12),
       TextField(
@@ -2563,6 +2552,12 @@ class _CellarHomeState extends State<CellarHome> {
       ),
   ];
 
+  void _closeSessionLogs() => setState(() {
+    _logSession = null;
+    _logs = null;
+    _showRawLogs = false;
+  });
+
   List<Widget> _sessionPanel() => [
     _Notice(
       context.tr("Wine sessions"),
@@ -2570,7 +2565,7 @@ class _CellarHomeState extends State<CellarHome> {
         "Live sessions and bounded local history. An interrupted record means its manager did not record an exit; Wine may still be active. Host PID metrics and Windows process IDs are separate.",
       ),
     ),
-    if (_sessionError != null) Text(_sessionError!),
+    if (_sessionError != null) CompactSessionError(_sessionError!),
     if (_sessions.isEmpty)
       _Notice(
         context.tr("No sessions"),
@@ -2639,11 +2634,16 @@ class _CellarHomeState extends State<CellarHome> {
                     (session.exitCode == 0),
                 warning:
                     session.state == SessionStatus.failed ||
-                    session.state == SessionStatus.interrupted,
+                    session.state == SessionStatus.interrupted ||
+                    (session.exitCode != null && session.exitCode != 0),
               ),
               if (session.exitCode != null)
                 Text(context.tr("Exit code: {0}", [session.exitCode])),
-              if (session.error != null) Text(session.error!),
+              if (session.error != null)
+                CompactSessionError(session.error!, code: session.errorCode)
+              else if (session.exitCode != null && session.exitCode != 0)
+                Text(context.tr('Program returned a non-zero exit code.')),
+
               for (final process in session.processes)
                 Text(
                   context.tr("{0} · Linux PID {1} {2}", [
@@ -2658,12 +2658,24 @@ class _CellarHomeState extends State<CellarHome> {
                   TextButton(
                     onPressed: () {
                       setState(() {
+                        if (_logSession != session.id) _logs = null;
                         _logSession = session.id;
-                        _logs = null;
+                        _showRawLogs = true;
                       });
                       unawaited(_refreshSessions(force: true));
                     },
                     child: Text(context.tr("View logs")),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      setState(() {
+                        if (_logSession != session.id) _logs = null;
+                        _logSession = session.id;
+                        _showRawLogs = false;
+                      });
+                      unawaited(_refreshSessions(force: true));
+                    },
+                    child: Text(context.tr("Show diagnostic summary")),
                   ),
                   if (_diagnosticsAvailable)
                     TextButton(
@@ -2688,18 +2700,46 @@ class _CellarHomeState extends State<CellarHome> {
                   ],
                 ],
               ),
+              if (_logSession == session.id && _logs == null)
+                Text(context.tr('Loading diagnostics…')),
               if (_logSession == session.id && _logs != null) ...[
-                if (_logs!.droppedBefore > 0)
-                  Text(context.tr("Earlier log entries were discarded.")),
-                CellarLogView(
-                  text: _logs!.entries
-                      .map((e) => '[${e.source}/${e.stream}] ${e.text}')
-                      .join('\n'),
-                  onClose: () => setState(() {
-                    _logSession = null;
-                    _logs = null;
-                  }),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    icon: const CellarIcon(CellarIcons.copyOutlined),
+                    label: Text(context.tr('Copy diagnostic report')),
+                    onPressed: () {
+                      final runner = _runtimes
+                          .where((r) => r.id == session.runtimeId)
+                          .firstOrNull;
+                      final bottle = _environments
+                          .where((b) => b.id == session.environmentId)
+                          .firstOrNull;
+                      Clipboard.setData(
+                        ClipboardData(
+                          text: diagnosticReport(
+                            session,
+                            _logs!,
+                            runnerName: runner?.name,
+                            bottleName: bottle?.name,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
+                if (!_showRawLogs)
+                  SessionDiagnosticSummary(_logs!, onClose: _closeSessionLogs)
+                else ...[
+                  if (_logs!.droppedBefore > 0)
+                    Text(context.tr("Earlier log entries were discarded.")),
+                  CellarLogView(
+                    text: _logs!.entries
+                        .map((e) => '[${e.source}/${e.stream}] ${e.text}')
+                        .join('\n'),
+                    onClose: _closeSessionLogs,
+                  ),
+                ],
               ],
             ],
           ),

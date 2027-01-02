@@ -8,7 +8,9 @@ import 'cellar_icons.dart';
 import 'package:flutter/services.dart';
 
 import 'core/pocketnt_client.dart';
+import 'core/models.dart';
 import 'cellar_theme.dart';
+import 'session_diagnostics.dart';
 import 'cellar_expressive.dart';
 
 class PocketNtPanel extends StatefulWidget {
@@ -29,7 +31,7 @@ class PocketNtPanel extends StatefulWidget {
 class _PocketNtPanelState extends State<PocketNtPanel> {
   PocketNtOverview? info;
   bool busy = false, refreshing = false;
-  String? error;
+  Object? error;
   Timer? timer;
   String s(String en, String zh) =>
       Localizations.localeOf(context).languageCode == 'zh' ? zh : en;
@@ -62,7 +64,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
         });
       }
     } catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (mounted) setState(() => error = e);
     } finally {
       refreshing = false;
     }
@@ -81,7 +83,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
         if (mounted) setState(() => info = v);
       }
     } catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (mounted) setState(() => error = e);
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -161,7 +163,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
       await showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: Text(s('PocketNT logs', 'PocketNT 日志')),
+          title: Text(s('PocketNT log tails', 'PocketNT 日志末尾')),
           content: SizedBox(
             width: 780,
             height: 460,
@@ -174,7 +176,20 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
           ),
           actions: [
             TextButton(
-              onPressed: () => Clipboard.setData(ClipboardData(text: text)),
+              onPressed: () => Clipboard.setData(
+                ClipboardData(
+                  text: [
+                    'Wine Cellar diagnostic report',
+                    'Engine: PocketNT',
+                    'Bottle: ${b.name}',
+                    'Runner: PocketNT ${info?.version ?? "unknown"}',
+                    'Running: ${b.running}',
+                    'Exit code: ${b.exitCode ?? "not recorded"}',
+                    'Retained log tails (up to 48 KiB per log):',
+                    text,
+                  ].join('\n'),
+                ),
+              ),
               child: Text(s('Copy', '复制')),
             ),
             TextButton(
@@ -185,7 +200,7 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
         ),
       );
     } catch (e) {
-      if (mounted) setState(() => error = e.toString());
+      if (mounted) setState(() => error = e);
     }
   }
 
@@ -251,9 +266,11 @@ class _PocketNtPanelState extends State<PocketNtPanel> {
             if (error != null)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
-                child: SelectableText(
-                  error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                child: CompactSessionError(
+                  error.toString(),
+                  code: error is CellarException
+                      ? (error as CellarException).code
+                      : null,
                 ),
               ),
             if (i == null && !busy && error == null)

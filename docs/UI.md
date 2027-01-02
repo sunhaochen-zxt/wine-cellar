@@ -56,3 +56,29 @@ Iconify archive is used to regenerate 84 local SVGs; no online icon service
 is needed at runtime. The attribution and license are in `app/assets/icons/`.
 Bottle creation and backup import remain one connected pair of equally sized
 controls; the count is plain list metadata.
+
+## Session diagnostics and support reports
+
+Opening a newly launched Wine session shows a concise diagnostic summary,
+not the raw output. The actual core session state and exit code remain the
+source of truth: an application returning non-zero is flagged without
+assuming it crashed; a warning or an `err:` message alone does not mark a
+successful session failed. Known core error codes get readable headings.
+For blocked operations, the brief notification includes a Details action with
+the full error and code; long messages do not fill the workspace.
+
+The summary reconstructs pipe chunks by source and stream, groups identical
+recognized errors or warnings (including Wine thread-ID variants), and shows
+at most five distinct observations with counts. Ordinary stdout, Wine
+`fixme:`/trace output, and unclassified stderr remain available in View logs
+rather than being interpreted as failures. Classification is deliberately
+conservative and does not diagnose every possible runtime failure. The raw
+view stays separately scrollable and copyable. Copy diagnostic report adds
+the session, Bottle, runner, executable, status, recorded exit code,
+structured error, and retained raw transcript. No upload is automatic.
+Reports can contain private paths and program output; review before sharing.
+
+The underlying capture/retention policy remains unchanged (256 Wine log
+entries and bounded PocketNT log tails). A notice identifies lost earlier
+Wine entries; the UI does not promise unlimited or byte-exact logs. PocketNT
+keeps its separate log dialog and compact operation errors.
