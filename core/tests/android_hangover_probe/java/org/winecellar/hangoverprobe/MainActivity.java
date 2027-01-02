@@ -73,7 +73,6 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         env.put("WINESERVER",new File(wine,"bin/wineserver").getAbsolutePath());
         env.put("WINEDLLPATH",new File(wine,"lib/wine").getAbsolutePath());
         env.put("WINEDATADIR",new File(wine,"share/wine").getAbsolutePath());
-        env.put("WINELOADERNOEXEC","1");
         env.put("WINEDEBUG","fixme-all,warn-all,err+all");env.put("WINEDLLOVERRIDES","mscoree,mshtml=;winemenubuilder.exe=d");
         env.put("WINEESYNC","0");env.put("WINEFSYNC","0");env.put("PROTON_NO_NTSYNC","1");
         env.put("WINE_WAYLAND_PREFER_SYSTEM_MEMORY_BACKED_BUFFERS","1");
@@ -90,7 +89,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         cmd.add(new File(root,"usr/opt/hangover-wine/bin/"+binary).getAbsolutePath());
         Collections.addAll(cmd,args);
         ProcessBuilder p=new ProcessBuilder(cmd).directory(getFilesDir()).redirectErrorStream(true);
-        p.environment().remove("LD_PRELOAD");p.environment().remove("LD_LIBRARY_PATH");p.environment().remove("DISPLAY");
+        p.environment().remove("LD_PRELOAD");p.environment().remove("LD_LIBRARY_PATH");p.environment().remove("DISPLAY");p.environment().remove("WINELOADERNOEXEC");
         p.environment().putAll(environment(root,prefix));return p.start();
     }
     private int stage(File root,File prefix,String label,String binary,int timeout,String...args)throws Exception{
@@ -112,9 +111,11 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         new Thread(()->{
             try{
                 File preflight=new File(getFilesDir(),"ho-native-check");HangoverInstall.links(this,preflight);
-                File newPrefix=new File(getFilesDir(),"wineprefix");
-                if(stage(preflight,newPrefix,"WINE_VERSION","wine",30,"--version")!=0||
-                   stage(preflight,newPrefix,"WINESERVER_VERSION","wineserver",30,"--version")!=0)
+                HangoverInstall.preflightNls(this,preflight);post("PREFLIGHT_NLS=PASS");
+                File versionPrefix=new File(getFilesDir(),"ho-version-prefix");
+                File newPrefix=new File(getFilesDir(),"wineprefix-v2");
+                if(stage(preflight,versionPrefix,"WINE_VERSION","wine",30,"--version")!=0||
+                   stage(preflight,versionPrefix,"WINESERVER_VERSION","wineserver",30,"--version")!=0)
                     throw new IOException("Native launcher preflight failed; no archive downloaded");
                 File root=HangoverInstall.prepare(this,this::post);
                 if(canceled)return;

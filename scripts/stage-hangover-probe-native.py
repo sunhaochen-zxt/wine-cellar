@@ -64,3 +64,12 @@ while pending:
 a.layout.parent.mkdir(parents=True,exist_ok=True)
 a.layout.write_text("".join(f"{k}\t{v}\n" for k,v in sorted(names.items())))
 print(f"NATIVE_LAYOUT=PASS {len(names)} paths, {len(physical)} APK ELFs, {sum((a.libs/v).stat().st_size for v in physical.values())} bytes")
+
+# Preflight needs real Wine NLS tables even before downloading the full data.
+nls=a.layout.parent/"preflight-nls"
+nls.mkdir(exist_ok=True)
+for src in sorted((wine/"share/wine/nls").glob("*.nls")):
+    assert src.is_file() and not src.is_symlink()
+    shutil.copyfile(src,nls/src.name)
+assert (nls/"locale.nls").is_file() and (nls/"l_intl.nls").is_file() and (nls/"sortdefault.nls").is_file()
+print("PREFLIGHT_NLS=PASS",len(list(nls.iterdir())),sum(x.stat().st_size for x in nls.iterdir()))

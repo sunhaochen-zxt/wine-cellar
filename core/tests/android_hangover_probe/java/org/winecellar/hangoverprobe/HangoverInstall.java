@@ -32,6 +32,20 @@ final class HangoverInstall {
             }
         }
     }
+    static void preflightNls(Context c,File root)throws IOException{
+        Path target=root.toPath().resolve("usr/opt/hangover-wine/share/wine/nls");
+        Files.createDirectories(target);
+        String[] names=c.getAssets().list("preflight-nls");
+        if(names==null||names.length<60)throw new IOException("Missing packaged NLS tables");
+        for(String name:names){
+            if(!name.matches("[A-Za-z0-9_]+\\.nls"))throw new IOException("Invalid NLS asset");
+            try(InputStream in=c.getAssets().open("preflight-nls/"+name)){
+                Files.copy(in,target.resolve(name),StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+        for(String name:new String[]{"locale.nls","l_intl.nls","sortdefault.nls"})
+            if(!Files.isRegularFile(target.resolve(name)))throw new IOException("Missing "+name);
+    }
     static File prepare(Context c,Progress progress)throws Exception{
         File root=new File(c.getFilesDir(),"ho-data");
         File ready=new File(root,".verified-hangover-data");

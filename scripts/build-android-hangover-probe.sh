@@ -15,6 +15,7 @@ unzip -oq "$wayland" 'lib/arm64-v8a/*' 'assets/licenses/*' -d "$out/apk"
 rm -f "$out/apk/lib/arm64-v8a/libcellar_wl_probe.so"
 cp "$stage/lib/arm64-v8a/"*.so "$out/apk/lib/arm64-v8a/"
 cp "$stage/assets/native-layout.tsv" "$out/apk/assets/"
+cp -r "$stage/assets/preflight-nls" "$out/apk/assets/"
 "$llvm/aarch64-linux-android35-clang" -shared -fPIC -O2 -Wall -Wextra -Werror -Wl,-z,max-page-size=16384 \
     "$src/relocate.c" -ldl -o "$out/apk/lib/arm64-v8a/libcellar_ho_relocate.so"
 "$root/scripts/build-android-core.sh" "$out/apk/lib" "$ndk"

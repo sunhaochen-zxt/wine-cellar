@@ -298,3 +298,26 @@ and JNI export checks. Its SHA-256 is
 The physical native launch, Wine prefix, GUI, FEX guest compatibility and
 input are all pending. The native probe is not the production runner
 provider: no existing Bottle or GameNative runtime is replaced.
+
+#### Hangover native preflight 0.2
+
+The physical test of 0.1 reached NTDLL and spawned wineserver from the
+APK-installed native runtime. Its log resolved the correct relocatable
+private data path, but the preflight intentionally had not yet downloaded
+the Wine data and consequently lacked `locale.nls` and `l_intl.nls`.
+Wine returned 1 and the large download was not started. No Windows window
+was expected at that point.
+
+The 0.2 diagnostic embeds the 76 actual publisher .nls tables (10,326,434
+uncompressed bytes), excluding the unrelated larger ICU data file, and
+copies them into the preflight tree before starting Wine. APK contents
+were checked byte-for-byte against the verified publisher release.
+The version check now uses its own prefix; the real window test uses a
+new private prefix to avoid inheriting an interrupted preflight. The
+top-level launch also no longer forces WINELOADERNOEXEC, since skipping
+normal option parsing can cause `wine --version` to enter Windows process
+initialization. No new native runtime bytes or permissions were added.
+Version code 2, same package and signing identity, signature and
+alignment verified. APK SHA-256:
+`d1dc83fc0469954828240654ded508cbbb0a1152518e6aa9cd1bd8dc52665d96`.
+Awaiting the device result.
