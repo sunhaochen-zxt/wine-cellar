@@ -6,7 +6,7 @@ use crate::{
     contracts::RuntimeService,
     domain::*,
     launch::{CommandSpec, SessionPlan},
-    launch_settings::LaunchSettings,
+    launch_settings::{AndroidLaunchSettings, Box64Mode, LaunchSettings},
 };
 use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
 use std::{
@@ -353,6 +353,30 @@ impl RuntimeService for AndroidRuntime {
         drop(lock);
         self.prefix_diagnostics(prefix)
     }
+    fn game_tool_capabilities(&self) -> Vec<Capability> {
+        vec![
+            Capability::new(
+                Feature::MangoHud,
+                false,
+                "Linux MangoHud integration unavailable",
+            ),
+            Capability::new(
+                Feature::GameMode,
+                false,
+                "Linux GameMode integration unavailable",
+            ),
+            Capability::new(
+                Feature::Gamescope,
+                false,
+                "Linux Gamescope integration unavailable",
+            ),
+            Capability::new(
+                Feature::AndroidBox64Settings,
+                self.translator().is_ok(),
+                "Typed settings for the packaged Box64 provider only",
+            ),
+        ]
+    }
     fn configure_game_tools(
         &self,
         defaults: &LaunchSettings,
@@ -369,6 +393,23 @@ impl RuntimeService for AndroidRuntime {
             return Err(CellarError::new(
                 "unsupported",
                 "Android native host hooks and Linux performance tools are unavailable",
+            ));
+        }
+        if overrides
+            .gpu
+            .or(defaults.gpu)
+            .is_some_and(|gpu| gpu != crate::launch_settings::GpuPreference::Default)
+            || overrides
+                .dxvk_frame_rate
+                .or(defaults.dxvk_frame_rate)
+                .is_some()
+            || overrides.disable_dxvk.or(defaults.disable_dxvk).is_some()
+            || overrides.disable_vkd3d.or(defaults.disable_vkd3d).is_some()
+            || overrides.disable_nvapi.or(defaults.disable_nvapi).is_some()
+        {
+            return Err(CellarError::new(
+                "unsupported",
+                "Desktop GPU offload and graphics overrides are not connected to this Android provider",
             ));
         }
         for settings in [defaults, overrides] {
@@ -415,6 +456,15 @@ impl RuntimeService for AndroidRuntime {
                 "Android fast synchronization has not been verified",
             ));
         }
+        // The supported settings use the documented environment variables of
+        // the exact packaged Box64 build. Raw BOX64_/PROTON_ overrides remain
+        // provider-controlled. Apply one effective policy to all commands in
+        // this private Wine session, including init and wineserver.
+        let android =
+            AndroidLaunchSettings::effective(defaults.android.as_ref(), overrides.android.as_ref());
+        for spec in plan.commands_mut() {
+            apply_box64_settings(spec, &android);
+        }
         // Retain the validated server-mode baseline for this initial provider.
         for spec in plan.commands_mut() {
             for k in ["WINEESYNC", "WINEFSYNC", "WINENTSYNC"] {
@@ -423,5 +473,182 @@ impl RuntimeService for AndroidRuntime {
             }
         }
         Ok(())
+    }
+}
+
+// The default mode preserves the verified startup baseline. Conservative and
+// interpreter modes are opt-in troubleshooting requests, not performance claims.
+fn apply_box64_settings(spec: &mut CommandSpec, settings: &AndroidLaunchSettings) {
+    // Explicit or inherited default must not retain conservative flags from
+    // a previously constructed command or a parent process.
+    for key in [
+        "BOX64_DYNAREC_BIGBLOCK",
+        "BOX64_DYNAREC_SAFEFLAGS",
+        "BOX64_DYNAREC_STRONGMEM",
+        "BOX64_MAXCPU",
+    ] {
+        spec.environment.remove(key);
+        if !spec.unset_environment.iter().any(|v| v == key) {
+            spec.unset_environment.push(key.into());
+        }
+    }
+    let mut set = |key: &str, value: String| {
+        spec.unset_environment.retain(|v| v != key);
+        spec.environment.insert(key.into(), value);
+    };
+    match settings.box64_mode {
+        Some(Box64Mode::Default) => set("BOX64_DYNAREC", "1".into()),
+        Some(Box64Mode::Conservative) => {
+            set("BOX64_DYNAREC", "1".into());
+            set("BOX64_DYNAREC_BIGBLOCK", "0".into());
+            set("BOX64_DYNAREC_SAFEFLAGS", "2".into());
+            set("BOX64_DYNAREC_STRONGMEM", "1".into());
+        }
+        Some(Box64Mode::Interpreter) => set("BOX64_DYNAREC", "0".into()),
+        None => (),
+    }
+    if let Some(n) = settings.box64_max_cpu {
+        set("BOX64_MAXCPU", n.to_string());
+    }
+    if let Some(n) = settings.box64_log_level {
+        set("BOX64_LOG", n.to_string());
+    }
+}
+
+#[cfg(test)]
+mod android_settings_tests {
+    use super::*;
+    #[test]
+    fn effective_policy_and_explicit_reset() {
+        let defaults = AndroidLaunchSettings {
+            box64_mode: Some(Box64Mode::Conservative),
+            box64_max_cpu: Some(4),
+            box64_log_level: Some(1),
+        };
+        let overrides = AndroidLaunchSettings {
+            box64_mode: Some(Box64Mode::Interpreter),
+            box64_max_cpu: Some(0),
+            box64_log_level: None,
+        };
+        let effective = AndroidLaunchSettings::effective(Some(&defaults), Some(&overrides));
+        let mut spec = CommandSpec {
+            program: "/native/libcellar_box64.so".into(),
+            args: vec![],
+            environment: BTreeMap::new(),
+            unset_environment: vec!["BOX64_DYNAREC".into()],
+            working_directory: None,
+        };
+        apply_box64_settings(&mut spec, &effective);
+        assert_eq!(spec.environment.get("BOX64_DYNAREC").unwrap(), "0");
+        assert!(!spec.unset_environment.contains(&"BOX64_DYNAREC".into()));
+        assert_eq!(spec.environment.get("BOX64_MAXCPU").unwrap(), "0");
+        assert_eq!(spec.environment.get("BOX64_LOG").unwrap(), "1");
+        assert!(!spec.environment.contains_key("BOX64_DYNAREC_BIGBLOCK"));
+        spec.environment.clear();
+        apply_box64_settings(&mut spec, &defaults);
+        assert_eq!(
+            spec.environment.get("BOX64_DYNAREC_SAFEFLAGS").unwrap(),
+            "2"
+        );
+        assert_eq!(
+            spec.environment.get("BOX64_DYNAREC_STRONGMEM").unwrap(),
+            "1"
+        );
+        assert_eq!(spec.environment.get("BOX64_DYNAREC_BIGBLOCK").unwrap(), "0");
+    }
+    #[test]
+    fn provider_applies_typed_settings_to_every_command_without_linux_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let translator = dir.path().join("libcellar_box64.so");
+        fs::write(&translator, b"fixture").unwrap();
+        let runtime = AndroidRuntime::new(dir.path().into(), Some(translator.clone()));
+        assert!(
+            runtime
+                .game_tool_capabilities()
+                .iter()
+                .any(|c| c.feature == Feature::AndroidBox64Settings && c.available)
+        );
+        let command = CommandSpec {
+            program: translator,
+            args: vec![],
+            environment: BTreeMap::new(),
+            unset_environment: vec![],
+            working_directory: None,
+        };
+        let mut plan = SessionPlan {
+            prefix: dir.path().into(),
+            init: Some(command.clone()),
+            launch: command.clone(),
+            pre_launch: None,
+            post_launch: None,
+            wait: command.clone(),
+            graceful_stop: command.clone(),
+            force_stop: command.clone(),
+            windows_probe: Some(command),
+            dxvk: None,
+            vkd3d: None,
+            nvapi: None,
+        };
+        let defaults = LaunchSettings {
+            android: Some(AndroidLaunchSettings {
+                box64_mode: Some(Box64Mode::Conservative),
+                box64_max_cpu: Some(4),
+                box64_log_level: Some(1),
+            }),
+            ..Default::default()
+        };
+        runtime
+            .configure_game_tools(&defaults, &LaunchSettings::default(), &mut plan)
+            .unwrap();
+        for spec in plan.commands_mut() {
+            assert_eq!(spec.environment["BOX64_MAXCPU"], "4");
+            assert_eq!(spec.environment["BOX64_DYNAREC_BIGBLOCK"], "0");
+            assert_eq!(spec.environment["BOX64_LOG"], "1");
+            assert_eq!(spec.environment["WINENTSYNC"], "0");
+        }
+        let reset = LaunchSettings {
+            android: Some(AndroidLaunchSettings {
+                box64_mode: Some(Box64Mode::Default),
+                box64_max_cpu: Some(0),
+                box64_log_level: Some(0),
+            }),
+            ..Default::default()
+        };
+        runtime
+            .configure_game_tools(&defaults, &reset, &mut plan)
+            .unwrap();
+        for spec in plan.commands_mut() {
+            assert_eq!(spec.environment["BOX64_MAXCPU"], "0");
+            assert_eq!(spec.environment["BOX64_LOG"], "0");
+            assert!(!spec.environment.contains_key("BOX64_DYNAREC_BIGBLOCK"));
+            assert!(
+                spec.unset_environment
+                    .iter()
+                    .any(|v| v == "BOX64_DYNAREC_BIGBLOCK")
+            );
+        }
+        let desktop = LaunchSettings {
+            gamemode: Some(true),
+            ..Default::default()
+        };
+        assert!(
+            runtime
+                .configure_game_tools(&desktop, &LaunchSettings::default(), &mut plan)
+                .is_err()
+        );
+    }
+    #[test]
+    fn typed_values_bounded() {
+        let mut s = LaunchSettings::default();
+        s.android = Some(AndroidLaunchSettings {
+            box64_max_cpu: Some(65),
+            ..Default::default()
+        });
+        assert!(s.validate().is_err());
+        s.android = Some(AndroidLaunchSettings {
+            box64_log_level: Some(3),
+            ..Default::default()
+        });
+        assert!(s.validate().is_err());
     }
 }

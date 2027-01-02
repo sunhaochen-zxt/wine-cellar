@@ -16,13 +16,16 @@ import java.util.HashSet;
 import java.util.Collections;
 import javax.net.ssl.HttpsURLConnection;
 
-/** Application-owned transport. Rust independently verifies the staging copy. */
+/** Application-owned transport for pinned independent components. Cache-only entries are never loaded. */
 final class PinnedRuntimeDownload {
     static final class Entry {
-        final String id, name, abi, display, file, url, sha, runtimeId;
+        final String id, name, kind, abi, display, file, url, sha, runtimeId;
         final long size;
         Entry(String id,String name,String abi,String display,String file,String url,String sha,long size,String runtimeId) {
-            this.id=id;this.name=name;this.abi=abi;this.display=display;this.file=file;
+            this(id,name,"runner",abi,display,file,url,sha,size,runtimeId);
+        }
+        Entry(String id,String name,String kind,String abi,String display,String file,String url,String sha,long size,String runtimeId) {
+            this.id=id;this.name=name;this.kind=kind;this.abi=abi;this.display=display;this.file=file;
             this.url=url;this.sha=sha;this.size=size;this.runtimeId=runtimeId;
         }
     }
@@ -36,20 +39,28 @@ final class PinnedRuntimeDownload {
             "a49551e04207c15f3df789e9620e9e2528f57223ddab78b6e237f5c7ca0378e6",101697470L,null),
         new Entry("hangover-11.9-build19","Piperella Hangover 11.9 (build 19)","AArch64 · Bionic · FEX/WoW64","Wayland","hangover-11.9-build19.tar",
             "https://github.com/piperella/Piperella-Hangover-Bionic/releases/download/hangover-bionic-11.9-build19/hangover-bionic-aarch64.tar",
-            "09cc7c2f43a1607d64b5f79e916939d0fefc8e1d094d09aee923abc4b8608793",339589120L,null)
+            "09cc7c2f43a1607d64b5f79e916939d0fefc8e1d094d09aee923abc4b8608793",339589120L,null),
+        new Entry("dxvk-2.6.2","DXVK 2.6.2","dxvk","x86/x64 Windows PE","Vulkan","dxvk-2.6.2.tar.gz","https://github.com/doitsujin/dxvk/releases/download/v2.6.2/dxvk-2.6.2.tar.gz","17761876556afd55736cb895d184f5a1c55d43350f1b1e3b129f8d28706d7992",10107492L,null),
+        new Entry("dxvk-3.1.1","DXVK 3.1.1","dxvk","x86/x64 Windows PE","Vulkan","dxvk-3.1.1.tar.gz","https://github.com/doitsujin/dxvk/releases/download/v3.1.1/dxvk-3.1.1.tar.gz","40565b4a724aadc4433fa4e010b4b23916d9b1f1baeee64e17186db94f54e608",18041512L,null),
+        new Entry("dxvk-3.2.1","DXVK 3.2.1","dxvk","x86/x64 Windows PE","Vulkan","dxvk-3.2.1.tar.gz","https://github.com/doitsujin/dxvk/releases/download/v3.2.1/dxvk-3.2.1.tar.gz","18798917339c189a6b310f7f72a52fb85bbffc3b2c947b7934b5d271e522405c",18671440L,null),
+        new Entry("vkd3d-proton-3.1","VKD3D-Proton 3.1","vkd3d","x86/x64 Windows PE","Vulkan","vkd3d-proton-3.1.tar.zst","https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v3.1/vkd3d-proton-3.1.tar.zst","b85ea8219b71093a3924913dd7aae6172333dc0c069983ed510816d67f02120b",5665978L,null),
+        new Entry("vkd3d-proton-3.2","VKD3D-Proton 3.2","vkd3d","x86/x64 Windows PE","Vulkan","vkd3d-proton-3.2.tar.zst","https://github.com/HansKristian-Work/vkd3d-proton/releases/download/v3.2/vkd3d-proton-3.2.tar.zst","48c7bec7ce0846d045d97998a66a9d1a34bc7643ef6dae75a3cb81e810d08d9b",5739576L,null),
+        new Entry("turnip-26.2-stable-v2","Turnip Mesa 26.2 Stable V2","driver","ARM64 · Adreno · API 28+","Vulkan 1.4.335","stable-turnip-V2.zip","https://github.com/whitebelyash/AdrenoToolsDrivers/releases/download/stu_v2/stable-turnip-V2.zip","426846964f9b9c3f182b9298a805e85c1f062a590f622cf4ddc9b0b5934a581e",2658864L,null),
+        new Entry("turnip-25.3-bbdd688","Turnip Mesa 25.3 devel bbdd688","driver","ARM64 · Adreno 7xx · API 27+","Vulkan 1.4.328","turnip_Oct-11-2025_bbdd688.zip","https://github.com/Weab-chan/freedreno_turnip-CI/releases/download/25.3.0-devel_bbdd688/turnip_Oct-11-2025_bbdd688.zip","2c49537d049fdfc9efa09f8f242c72596d4e1d059212a0c60681c3248674dcd6",3372882L,null)
     ));
     static Entry entry(String id)throws IOException{
         for(Entry e:ENTRIES)if(e.id.equals(id))return e;
-        throw new IOException("Unknown pinned Android runner");
+        throw new IOException("Unknown pinned Android component");
     }
     private static boolean verified(Path path,Entry e)throws Exception{
         return Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)&&Files.size(path)==e.size&&hash(path).equals(e.sha);
     }
     static List<Map<String,Object>> catalog(Path root,boolean box64)throws Exception{
-        Path inbox=checkedInbox(root);List<Map<String,Object>> result=new ArrayList<>();
+        List<Map<String,Object>> result=new ArrayList<>();
         for(Entry e:ENTRIES){
             Map<String,Object> item=new LinkedHashMap<>();
-            item.put("id",e.id);item.put("name",e.name);item.put("abi",e.abi);item.put("display",e.display);
+            Path inbox=checkedInbox(root,e.kind);
+            item.put("id",e.id);item.put("name",e.name);item.put("kind",e.kind);item.put("abi",e.abi);item.put("display",e.display);
             item.put("size",e.size);item.put("runtimeId",e.runtimeId);
             item.put("downloaded",verified(inbox.resolve(e.file),e));
             item.put("canInstall",e.runtimeId!=null&&box64);
@@ -57,16 +68,24 @@ final class PinnedRuntimeDownload {
         }
         return result;
     }
-    private static Path checkedInbox(Path root)throws IOException{
-        Files.createDirectories(root);Path inbox=root.resolve("runner-inbox");Files.createDirectories(inbox);
-        if(Files.isSymbolicLink(root)||Files.isSymbolicLink(inbox))throw new IOException("Unsafe runner inbox");
-        return inbox;
+    private static void plainDirectory(Path path)throws IOException{
+        Files.createDirectories(path);
+        if(!Files.isDirectory(path,LinkOption.NOFOLLOW_LINKS))throw new IOException("Unsafe component inbox");
+    }
+    static Path checkedInbox(Path root,String kind)throws IOException{
+        plainDirectory(root);
+        if(kind.equals("runner")){
+            Path inbox=root.resolve("runner-inbox");plainDirectory(inbox);return inbox;
+        }
+        if(!Set.of("dxvk","vkd3d","driver").contains(kind))throw new IOException("Unknown component kind");
+        Path base=root.resolve("android-component-inbox");plainDirectory(base);
+        Path inbox=base.resolve(kind);plainDirectory(inbox);return inbox;
     }
     private static final Set<String> HOSTS=Collections.unmodifiableSet(new HashSet<>(Arrays.asList("github.com","release-assets.githubusercontent.com","objects.githubusercontent.com")));
     private PinnedRuntimeDownload(){}
     private static boolean allowed(URI u){return "https".equalsIgnoreCase(u.getScheme())&&u.getHost()!=null&&HOSTS.contains(u.getHost().toLowerCase(Locale.ROOT))&&u.getUserInfo()==null&&(u.getPort()==-1||u.getPort()==443);}
     static Path download(Path root,String id)throws Exception{
-        Entry e=entry(id);Path inbox=checkedInbox(root);Path finalFile=inbox.resolve(e.file);
+        Entry e=entry(id);Path inbox=checkedInbox(root,e.kind);Path finalFile=inbox.resolve(e.file);
         if(verified(finalFile,e))return finalFile;
         Path part=Files.createTempFile(inbox,".download-",".part");
         try{

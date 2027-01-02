@@ -217,6 +217,41 @@ class HostCommandSetting {
       : {'kind': 'command', 'executable': executable, 'arguments': arguments};
 }
 
+enum Box64Mode {
+  defaultMode('default', 'Default dynamic translation'),
+  conservative('conservative', 'Conservative translation (experimental)'),
+  interpreter('interpreter', 'Interpreter (debug, very slow)');
+
+  const Box64Mode(this.wire, this.label);
+  final String wire;
+  final String label;
+  static Box64Mode fromWire(String value) =>
+      values.firstWhere((v) => v.wire == value);
+}
+
+class AndroidLaunchSettings {
+  const AndroidLaunchSettings({
+    this.box64Mode,
+    this.box64MaxCpu,
+    this.box64LogLevel,
+  });
+  final Box64Mode? box64Mode;
+  final int? box64MaxCpu, box64LogLevel;
+  factory AndroidLaunchSettings.fromJson(Map<String, dynamic> json) =>
+      AndroidLaunchSettings(
+        box64Mode: json['box64_mode'] == null
+            ? null
+            : Box64Mode.fromWire(json['box64_mode'] as String),
+        box64MaxCpu: json['box64_max_cpu'] as int?,
+        box64LogLevel: json['box64_log_level'] as int?,
+      );
+  Map<String, dynamic> toJson() => {
+    'box64_mode': box64Mode?.wire,
+    'box64_max_cpu': box64MaxCpu,
+    'box64_log_level': box64LogLevel,
+  };
+}
+
 class LaunchSettings {
   const LaunchSettings({
     this.workingDirectory,
@@ -234,6 +269,7 @@ class LaunchSettings {
     this.wrapper,
     this.preLaunch,
     this.postLaunch,
+    this.android,
   });
   final String? workingDirectory;
   final Map<String, String?> environment;
@@ -247,6 +283,7 @@ class LaunchSettings {
       disableNvapi;
   final int? gamescopeFps, dxvkFrameRate;
   final HostCommandSetting? wrapper, preLaunch, postLaunch;
+  final AndroidLaunchSettings? android;
   factory LaunchSettings.fromJson(Map<String, dynamic> json) => LaunchSettings(
     workingDirectory: json['working_directory'] as String?,
     environment: (json['environment'] as Map<String, dynamic>? ?? {})
@@ -276,6 +313,11 @@ class LaunchSettings {
         : HostCommandSetting.fromJson(
             json['pre_launch'] as Map<String, dynamic>,
           ),
+    android: json['android'] == null
+        ? null
+        : AndroidLaunchSettings.fromJson(
+            json['android'] as Map<String, dynamic>,
+          ),
     postLaunch: json['post_launch'] == null
         ? null
         : HostCommandSetting.fromJson(
@@ -300,6 +342,7 @@ class LaunchSettings {
     'wrapper': wrapper?.toJson(),
     'pre_launch': preLaunch?.toJson(),
     'post_launch': postLaunch?.toJson(),
+    'android': android?.toJson(),
   };
 }
 

@@ -23,26 +23,36 @@ class AndroidCellarClient extends ProtocolCellarClient {
   Future<bool> waylandProbeAvailable() async =>
       await channel.invokeMethod<bool>('waylandProbeAvailable') ?? false;
 
-  Future<void> openWaylandProbe() => channel.invokeMethod<void>('openWaylandProbe');
+  Future<void> openWaylandProbe() =>
+      channel.invokeMethod<void>('openWaylandProbe');
 
   Future<String?> selectWindowsExecutable() =>
       channel.invokeMethod<String>('selectWindowsExecutable');
 
   Future<List<AndroidRunnerDownload>> runnerCatalog() async {
-    final rows = await channel.invokeListMethod<dynamic>('androidRunnerCatalog');
-    return (rows ?? []).map((row) => AndroidRunnerDownload.fromMap(
-      Map<String, dynamic>.from(row as Map),
-    )).toList(growable: false);
+    final rows = await channel.invokeListMethod<dynamic>(
+      'androidRunnerCatalog',
+    );
+    return (rows ?? [])
+        .map(
+          (row) => AndroidRunnerDownload.fromMap(
+            Map<String, dynamic>.from(row as Map),
+          ),
+        )
+        .toList(growable: false);
   }
 
   /// Explicit download. Only the current Box64 provider can be installed;
   /// the ARM64EC archives remain cached until their native provider is ready.
   Future<void> downloadRunner(AndroidRunnerDownload runner) async {
-    final path = await channel.invokeMethod<String>('downloadAndroidRunner', runner.id);
+    final path = await channel.invokeMethod<String>(
+      'downloadAndroidRunner',
+      runner.id,
+    );
     if (path == null) {
       throw const CellarException('runner_download', 'Runner download failed');
     }
-    if (runner.canInstall) {
+    if (runner.canInstall && runner.kind == "runner") {
       await call('install_runtime_archive', {'archive_path': path});
     }
   }
@@ -104,17 +114,32 @@ class AndroidCellarClient extends ProtocolCellarClient {
 
 /// Download availability and runtime readiness are deliberately distinct.
 class AndroidRunnerDownload {
-  const AndroidRunnerDownload({required this.id, required this.name,
-    required this.abi, required this.display, required this.size,
-    required this.downloaded, required this.canInstall, this.runtimeId});
-  final String id, name, abi, display;
+  const AndroidRunnerDownload({
+    required this.id,
+    required this.name,
+    required this.abi,
+    required this.display,
+    required this.size,
+    required this.downloaded,
+    required this.canInstall,
+    this.runtimeId,
+    this.kind = "runner",
+  });
+  final String id, name, abi, display, kind;
   final int size;
   final bool downloaded, canInstall;
   final String? runtimeId;
 
   factory AndroidRunnerDownload.fromMap(Map<String, dynamic> row) =>
-      AndroidRunnerDownload(id: row['id'] as String, name: row['name'] as String,
-        abi: row['abi'] as String, display: row['display'] as String,
-        size: row['size'] as int, downloaded: row['downloaded'] == true,
-        canInstall: row['canInstall'] == true, runtimeId: row['runtimeId'] as String?);
+      AndroidRunnerDownload(
+        id: row['id'] as String,
+        name: row['name'] as String,
+        abi: row['abi'] as String,
+        display: row['display'] as String,
+        kind: row['kind'] as String? ?? 'runner',
+        size: row['size'] as int,
+        downloaded: row['downloaded'] == true,
+        canInstall: row['canInstall'] == true,
+        runtimeId: row['runtimeId'] as String?,
+      );
 }

@@ -78,4 +78,95 @@ void main() {
     expect(result?.disableDxvk, true);
     expect(result?.dxvkFrameRate, 75);
   });
+  test('Android typed translator wire roundtrip', () {
+    final original = const LaunchSettings(
+      android: AndroidLaunchSettings(
+        box64Mode: Box64Mode.conservative,
+        box64MaxCpu: 0,
+        box64LogLevel: 2,
+      ),
+    );
+    final copy = LaunchSettings.fromJson(original.toJson());
+    expect(copy.android?.box64Mode, Box64Mode.conservative);
+    expect(copy.android?.box64MaxCpu, 0);
+    expect(copy.android?.box64LogLevel, 2);
+  });
+  testWidgets(
+    'Android settings hide desktop-only controls and retain useful typed options',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1400, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      (LaunchSettings, SyncPreference?, String?)? result;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: FilledButton(
+                onPressed: () async {
+                  result =
+                      await showDialog<
+                        (LaunchSettings, SyncPreference?, String?)
+                      >(
+                        context: context,
+                        builder: (_) => const LaunchSettingsDialog(
+                          title: 'Android settings',
+                          androidHost: true,
+                          sync: SyncPreference.fsync,
+                          settings: LaunchSettings(
+                            gamemode: true,
+                            gamescope: true,
+                            gpu: GpuPreference.nvidiaPrime,
+                          ),
+                          capabilities: [
+                            Capability(
+                              'android_box64_settings',
+                              true,
+                              'packaged',
+                            ),
+                          ],
+                        ),
+                      );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      for (final desktop in [
+        'MangoHud',
+        'GameMode',
+        'Gamescope',
+        'GPU preference',
+        'PulseAudio latency',
+        'DXVK HUD',
+        'Advanced launch control',
+        'NVAPI',
+        'FSync (request)',
+      ]) {
+        expect(find.text(desktop), findsNothing);
+      }
+      expect(find.text('Environment variables'), findsOneWidget);
+      expect(find.text('DLL overrides'), findsOneWidget);
+      await tester.ensureVisible(find.text('Box64 translation mode'));
+      await tester.tap(find.text('Box64 translation mode'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.text('Conservative translation (experimental)').last,
+      );
+      await tester.pumpAndSettle();
+      final cpu = find.widgetWithText(TextField, 'Box64 exposed CPU count');
+      await tester.ensureVisible(cpu);
+      await tester.enterText(cpu, '4');
+      await tester.tap(find.text('Save settings'));
+      await tester.pumpAndSettle();
+      expect(result?.$1.android?.box64Mode, Box64Mode.conservative);
+      expect(result?.$1.android?.box64MaxCpu, 4);
+      expect(result?.$1.gpu, isNull);
+      expect(result?.$1.gamemode, isNull);
+      expect(result?.$2, SyncPreference.runnerDefault);
+    },
+  );
 }

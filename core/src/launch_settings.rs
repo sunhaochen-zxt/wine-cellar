@@ -37,6 +37,43 @@ pub struct LaunchSettings {
     pub wrapper: Option<Box<HostCommandSetting>>,
     pub pre_launch: Option<Box<HostCommandSetting>>,
     pub post_launch: Option<Box<HostCommandSetting>>,
+    /// Android-only typed translator settings; ignored by Linux providers.
+    pub android: Option<AndroidLaunchSettings>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Box64Mode {
+    Default,
+    Conservative,
+    Interpreter,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AndroidLaunchSettings {
+    pub box64_mode: Option<Box64Mode>,
+    /// 0 uses the real CPU count; not CPU affinity or thermal throttling.
+    pub box64_max_cpu: Option<u16>,
+    pub box64_log_level: Option<u8>,
+}
+impl AndroidLaunchSettings {
+    pub fn effective(defaults: Option<&Self>, overrides: Option<&Self>) -> Self {
+        let d = defaults.cloned().unwrap_or_default();
+        let o = overrides.cloned().unwrap_or_default();
+        Self {
+            box64_mode: o.box64_mode.or(d.box64_mode),
+            box64_max_cpu: o.box64_max_cpu.or(d.box64_max_cpu),
+            box64_log_level: o.box64_log_level.or(d.box64_log_level),
+        }
+    }
+    fn validate(&self) -> Result<()> {
+        if self.box64_max_cpu.is_some_and(|n| n > 64) || self.box64_log_level.is_some_and(|n| n > 2)
+        {
+            return Err(invalid(
+                "Box64 exposed CPU count must be 0–64 and log level 0–2",
+            ));
+        }
+        Ok(())
+    }
 }
 impl LaunchSettings {
     pub fn effective_game_tools(&self, overrides: &Self) -> (Option<bool>, Option<bool>) {
@@ -190,6 +227,9 @@ impl LaunchSettings {
     /// filesystem existence check is delayed until launch so saved paths can
     /// refer to drives that are temporarily unmounted.
     pub fn validate(&self) -> Result<()> {
+        if let Some(android) = &self.android {
+            android.validate()?;
+        }
         for rate in [self.gamescope_fps, self.dxvk_frame_rate]
             .into_iter()
             .flatten()

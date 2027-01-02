@@ -23,6 +23,7 @@ pub enum Feature {
     #[serde(rename = "gamemode")]
     GameMode,
     Gamescope,
+    AndroidBox64Settings,
     ProcessManagement,
     SessionDiagnostics,
     Lifecycle,

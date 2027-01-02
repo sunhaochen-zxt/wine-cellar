@@ -1035,6 +1035,7 @@ class _CellarHomeState extends State<CellarHome> {
           context: context,
           builder: (_) => LaunchSettingsDialog(
             title: context.tr('Launch defaults · {0}', [environment.name]),
+            androidHost: _androidHost,
             settings: environment.launchSettings,
             sync: environment.sync,
             environment: environment,
@@ -1074,6 +1075,7 @@ class _CellarHomeState extends State<CellarHome> {
           context: context,
           builder: (_) => LaunchSettingsDialog(
             title: context.tr('Launch overrides · {0}', [application.name]),
+            androidHost: _androidHost,
             settings: application.launch.launchSettings,
             capabilities: _host?.capabilities ?? const [],
           ),
@@ -1498,7 +1500,12 @@ class _CellarHomeState extends State<CellarHome> {
                 ),
               ),
             if (_host?.platform == 'android' && _supports('runtime_discovery'))
-              _Notice(context.tr('Android development preview'), context.tr('Console sessions only. Graphical Windows applications, graphics and audio are not supported yet.')),
+              _Notice(
+                context.tr('Android development preview'),
+                context.tr(
+                  'Console sessions only. Graphical Windows applications, graphics and audio are not supported yet.',
+                ),
+              ),
             if (bottle != null) ...[
               if (_loading) const LinearProgressIndicator(),
               _bottleDetail(bottle),
@@ -1519,7 +1526,10 @@ class _CellarHomeState extends State<CellarHome> {
               ),
               const SizedBox(height: 18),
               if (_loading) const LinearProgressIndicator(),
-              if (!_androidMetadataOnly || _selected == 1 || _selected == 2 || _selected == 4)
+              if (!_androidMetadataOnly ||
+                  _selected == 1 ||
+                  _selected == 2 ||
+                  _selected == 4)
                 ...switch (_selected) {
                   0 => _applicationPanel(),
                   1 => _environmentPanel(),
@@ -1770,18 +1780,22 @@ class _CellarHomeState extends State<CellarHome> {
         ),
       BottleAction(
         context.tr("Graphics"),
-        context.tr("DXVK {0} · NVAPI {1}", [
-          bottle.dxvk?.key.version ?? context.tr('builtin'),
-          bottle.nvapi?.key.version ?? context.tr('disabled'),
-        ]),
+        _androidHost
+            ? context.tr('GPU drivers and DXVK · Vulkan bridge not connected')
+            : context.tr("DXVK {0} · NVAPI {1}", [
+                bottle.dxvk?.key.version ?? context.tr('builtin'),
+                bottle.nvapi?.key.version ?? context.tr('disabled'),
+              ]),
         Icons.tune,
         _loading || _androidHost ? null : () => _selectGraphics(bottle),
       ),
       BottleAction(
         context.tr("DirectX 12"),
-        context.tr("VKD3D-Proton {0}", [
-          bottle.vkd3d?.key.version ?? context.tr('builtin'),
-        ]),
+        _androidHost
+            ? context.tr('Vulkan bridge not connected')
+            : context.tr("VKD3D-Proton {0}", [
+                bottle.vkd3d?.key.version ?? context.tr('builtin'),
+              ]),
         Icons.sports_esports_outlined,
         _loading || _androidHost ? null : () => _selectD3d12(bottle),
       ),
@@ -1789,7 +1803,9 @@ class _CellarHomeState extends State<CellarHome> {
         context.tr("Prefix drives and fonts"),
         context.tr("Drive mappings, Windows directories and fonts"),
         Icons.folder_open_outlined,
-        idle && ready && !_androidHost ? () => _prefixConfiguration(bottle) : null,
+        idle && ready && !_androidHost
+            ? () => _prefixConfiguration(bottle)
+            : null,
       ),
     ]);
     final tools = BottleActionGroup(context.tr("Tools"), [
@@ -1985,15 +2001,20 @@ class _CellarHomeState extends State<CellarHome> {
 
   List<Widget> _androidComponents() => [
     if (widget.client is AndroidCellarClient)
-      _AndroidRunnerCatalog(client: widget.client as AndroidCellarClient,
+      _AndroidRunnerCatalog(
+        client: widget.client as AndroidCellarClient,
         installedIds: _runtimes.map((r) => r.id).toSet(),
-        onChanged: _refreshComponents),
+        box64Available: _supports('android_box64_settings'),
+        onChanged: _refreshComponents,
+      ),
     for (final runner in _runtimes)
-      Card(child: ListTile(
-        leading: const Icon(Icons.check_circle_outline),
-        title: Text(runner.name),
-        subtitle: Text(context.tr('Installed Android runtime')),
-      )),
+      Card(
+        child: ListTile(
+          leading: const Icon(Icons.check_circle_outline),
+          title: Text(runner.name),
+          subtitle: Text(context.tr('Installed Android runtime')),
+        ),
+      ),
   ];
 
   List<Widget> _componentPanel() => [
@@ -2394,9 +2415,13 @@ class _CellarHomeState extends State<CellarHome> {
                 icon: const Icon(Icons.monitor),
                 onPressed: () async {
                   try {
-                    await (widget.client as AndroidCellarClient).openWaylandProbe();
+                    await (widget.client as AndroidCellarClient)
+                        .openWaylandProbe();
                   } catch (error) {
-                    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
+                    if (mounted)
+                      ScaffoldMessenger.of(
+                        context,
+                      ).showSnackBar(SnackBar(content: Text(error.toString())));
                   }
                 },
                 label: Text(context.tr('Open standalone Wayland display test')),
@@ -2883,6 +2908,7 @@ class _LaunchDialogState extends State<_LaunchDialog> {
           context: context,
           builder: (_) => LaunchSettingsDialog(
             title: context.tr('Launch overrides'),
+            androidHost: widget.pickExecutable != null,
             settings: _settings,
             capabilities: widget.capabilities,
           ),
@@ -2954,18 +2980,24 @@ class _LaunchDialogState extends State<_LaunchDialog> {
                 items: [
                   DropdownMenuItem(
                     value: DisplayPreference.auto,
-                    child: Text(context.tr(widget.pickExecutable == null ? "Auto · prefer Wayland" : "Console only")),
+                    child: Text(
+                      context.tr(
+                        widget.pickExecutable == null
+                            ? "Auto · prefer Wayland"
+                            : "Console only",
+                      ),
+                    ),
                   ),
                   if (widget.pickExecutable == null)
-                  DropdownMenuItem(
-                    value: DisplayPreference.wayland,
-                    child: Text(context.tr("Native Wayland")),
-                  ),
+                    DropdownMenuItem(
+                      value: DisplayPreference.wayland,
+                      child: Text(context.tr("Native Wayland")),
+                    ),
                   if (widget.pickExecutable == null)
-                  DropdownMenuItem(
-                    value: DisplayPreference.x11,
-                    child: Text(context.tr("X11 compatibility")),
-                  ),
+                    DropdownMenuItem(
+                      value: DisplayPreference.x11,
+                      child: Text(context.tr("X11 compatibility")),
+                    ),
                 ],
                 onChanged: (value) {
                   if (value != null) setState(() => _display = value);
@@ -2976,17 +3008,23 @@ class _LaunchDialogState extends State<_LaunchDialog> {
                 controller: _path,
                 decoration: InputDecoration(
                   labelText: context.tr("Absolute EXE path"),
-                  suffixIcon: widget.pickExecutable == null ? null : IconButton(
-                    icon: const Icon(Icons.folder_open),
-                    onPressed: () async {
-                      try {
-                        final path = await widget.pickExecutable!();
-                        if (mounted && path != null) setState(() => _path.text = path);
-                      } catch (error) {
-                        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString())));
-                      }
-                    },
-                  ),
+                  suffixIcon: widget.pickExecutable == null
+                      ? null
+                      : IconButton(
+                          icon: const Icon(Icons.folder_open),
+                          onPressed: () async {
+                            try {
+                              final path = await widget.pickExecutable!();
+                              if (mounted && path != null)
+                                setState(() => _path.text = path);
+                            } catch (error) {
+                              if (mounted)
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text(error.toString())),
+                                );
+                            }
+                          },
+                        ),
                 ),
                 validator: (value) =>
                     value != null &&
@@ -3722,12 +3760,16 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
   }
 }
 
-
 class _AndroidRunnerCatalog extends StatefulWidget {
-  const _AndroidRunnerCatalog({required this.client, required this.installedIds,
-    required this.onChanged});
+  const _AndroidRunnerCatalog({
+    required this.client,
+    required this.installedIds,
+    required this.box64Available,
+    required this.onChanged,
+  });
   final AndroidCellarClient client;
   final Set<String> installedIds;
+  final bool box64Available;
   final Future<void> Function() onChanged;
 
   @override
@@ -3740,11 +3782,17 @@ class _AndroidRunnerCatalogState extends State<_AndroidRunnerCatalog> {
   bool _reading = false;
 
   @override
-  void initState() { super.initState(); unawaited(_load()); }
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
 
   Future<void> _load() async {
     if (_reading) return;
-    setState(() { _reading = true; _failure = null; });
+    setState(() {
+      _reading = true;
+      _failure = null;
+    });
     try {
       final rows = await widget.client.runnerCatalog();
       if (mounted) setState(() => _entries = rows);
@@ -3757,7 +3805,10 @@ class _AndroidRunnerCatalogState extends State<_AndroidRunnerCatalog> {
 
   Future<void> _download(AndroidRunnerDownload entry) async {
     if (_active != null) return;
-    setState(() { _active = entry.id; _failure = null; });
+    setState(() {
+      _active = entry.id;
+      _failure = null;
+    });
     try {
       await widget.client.downloadRunner(entry);
       await widget.onChanged();
@@ -3769,30 +3820,118 @@ class _AndroidRunnerCatalogState extends State<_AndroidRunnerCatalog> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      _Notice(context.tr('Android runner downloads'), context.tr(
-        'Choose any runner. Downloaded ARM64EC packages are cached and cannot launch until their native runtime and display providers are ready.')),
-      if (_reading || _active != null) const LinearProgressIndicator(),
-      if (_failure != null) Text(_failure!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-      if (_failure != null && !_reading && _active == null)
-        TextButton(onPressed: _load, child: Text(context.tr('Retry'))),
-      for (final row in _entries ?? const <AndroidRunnerDownload>[])
-        Card(child: ListTile(
-          key: ValueKey('android-runner-${row.id}'),
-          title: Text(row.name),
-          subtitle: Text('${row.abi} · ${row.display} · ${(row.size / 1000000).round()} MB\n'
-            '${context.tr(widget.installedIds.contains(row.runtimeId) ? 'Installed Android runtime' : row.downloaded ? 'Verified download cached' : 'Available to download')}\n'
-            '${row.canInstall ? context.tr('Console runtime') : context.tr('Runtime integration pending')}'),
-          trailing: FilledButton.tonal(
-            onPressed: _active != null || _reading || widget.installedIds.contains(row.runtimeId) || (row.downloaded && !row.canInstall)
-              ? null : () => _download(row),
-            child: Text(context.tr(_active == row.id ? 'Downloading' : row.canInstall ? 'Install' : 'Download')),
+  Widget _row(BuildContext context, AndroidRunnerDownload row) {
+    final installed = widget.installedIds.contains(row.runtimeId);
+    final state = installed
+        ? 'Installed Android runtime'
+        : row.downloaded
+        ? 'Verified download cached'
+        : 'Available to download';
+    final readiness = row.canInstall
+        ? 'Console runtime'
+        : row.kind == 'runner'
+        ? 'Runtime integration pending'
+        : row.kind == 'driver'
+        ? 'Driver loading not connected'
+        : 'Vulkan bridge not connected';
+    return Card(
+      child: ListTile(
+        key: ValueKey('android-runner-${row.id}'),
+        title: Text(row.name),
+        subtitle: Text(
+          '${row.abi} · ${row.display} · ${(row.size / 1000000).round()} MB\n'
+          '${context.tr(state)}\n${context.tr(readiness)}',
+        ),
+        trailing: FilledButton.tonal(
+          onPressed:
+              _active != null ||
+                  _reading ||
+                  installed ||
+                  (row.downloaded && !row.canInstall)
+              ? null
+              : () => _download(row),
+          child: Text(
+            context.tr(
+              _active == row.id
+                  ? 'Downloading'
+                  : row.canInstall
+                  ? 'Install'
+                  : 'Download',
+            ),
           ),
-          isThreeLine: true,
-        )),
-    ],
-  );
+        ),
+        isThreeLine: true,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = _entries ?? const <AndroidRunnerDownload>[];
+    const groups = {
+      'runner': 'Wine / Proton runners',
+      'driver': 'GPU drivers',
+      'dxvk': 'DXVK · Direct3D 8–11',
+      'vkd3d': 'VKD3D-Proton · Direct3D 12',
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _Notice(
+          context.tr('Android component downloads'),
+          context.tr(
+            'Download each component version independently. Cached components are not active until the matching runtime, display and graphics providers are connected.',
+          ),
+        ),
+        if (_reading || _active != null) const LinearProgressIndicator(),
+        if (_failure != null)
+          Text(
+            _failure!,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        if (_failure != null && !_reading && _active == null)
+          TextButton(onPressed: _load, child: Text(context.tr('Retry'))),
+        for (final group in groups.entries) ...[
+          if (rows.any((row) => row.kind == group.key)) ...[
+            Padding(
+              padding: const EdgeInsets.only(top: 16, bottom: 4),
+              child: Text(
+                context.tr(group.value),
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            for (final row in rows.where((r) => r.kind == group.key))
+              _row(context, row),
+          ],
+          if (group.key == 'runner') ...[
+            Padding(
+              padding: const EdgeInsets.only(top: 16, bottom: 4),
+              child: Text(
+                context.tr('CPU translators'),
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            Card(
+              child: ListTile(
+                title: Text('Box64 0.4.6'),
+                subtitle: Text(
+                  context.tr(
+                    widget.box64Available
+                        ? 'Packaged Android translator · adjustable in Bottle settings'
+                        : 'Packaged Box64 provider is not available in this build.',
+                  ),
+                ),
+              ),
+            ),
+            Card(
+              child: ListTile(
+                title: Text('FEX / Hangover'),
+                subtitle: Text(context.tr('Runtime integration pending')),
+              ),
+            ),
+          ],
+        ],
+      ],
+    );
+  }
 }
