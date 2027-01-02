@@ -182,7 +182,8 @@ impl RuntimeService for AndroidRuntime {
         for (k, v) in [
             ("BOX64_DYNAREC", "1"),
             ("BOX64_DYNACACHE", "0"),
-            ("BOX64_LOG", "1"),
+            ("BOX64_LOG", "0"),
+            ("BOX64_NOBANNER", "1"),
             ("BOX64_NORCFILES", "1"),
             ("WINEDLLOVERRIDES", "mscoree,mshtml="),
             ("PROTON_NO_NTSYNC", "1"),

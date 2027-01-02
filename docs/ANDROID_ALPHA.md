@@ -148,3 +148,19 @@ are not independently verified. No native graphics, audio, Vulkan, or Wayland
 session is claimed working yet. Some early log entries were discarded; the
 next logging improvement should preserve concise stage results and program
 stdout separately from translator diagnostics.
+
+### Android console log preservation
+
+The device screenshots showed fragmented Box64 messages and the bounded
+log ring discarded early entries. Default Box64 verbosity is now reduced;
+Wine stderr and program stdout remain separate. Native drains assemble
+bounded complete lines, with a short bounded drain at subprocess completion.
+A separate bounded important-entry tail preserves stage exit statuses,
+supervisor messages and recent Wine stdout. If their original records
+were evicted, the terminal response re-publishes them with fresh sequence
+numbers and a retained-stream label, preserving the existing contiguous
+drop cursor and Flutter polling protocol. The regression generates 500
+stderr messages after the test PASS marker and verifies that the marker
+and status remain visible. All 32 core library tests passed, including the
+actual WCP fixture. These logging changes are source-tested and are not
+part of the previously delivered alpha.3 APK.

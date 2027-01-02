@@ -21,12 +21,80 @@ use std::{
 };
 const POLL: Duration = Duration::from_millis(50);
 const LOG_LIMIT: usize = 256;
+const IMPORTANT_LIMIT: usize = 64;
+const LINE_LIMIT: usize = 4096;
 const MAX_SESSIONS: usize = 32;
 struct State {
     session: Session,
     logs: VecDeque<LogEntry>,
+    important: VecDeque<LogEntry>,
     seq: u64,
     dropped: u64,
+}
+impl State {
+    fn append(&mut self, source: String, stream: String, text: String, remember: bool) {
+        self.seq += 1;
+        let entry = LogEntry {
+            sequence: self.seq,
+            source,
+            stream,
+            text,
+        };
+        if remember
+            && (entry.source == "supervisor"
+                || entry.stream == "status"
+                || (entry.source == "wine" && entry.stream == "stdout"))
+        {
+            self.important.push_back(entry.clone());
+            while self.important.len() > IMPORTANT_LIMIT {
+                self.important.pop_front();
+            }
+        }
+        self.logs.push_back(entry);
+        while self.logs.len() > LOG_LIMIT {
+            if let Some(entry) = self.logs.pop_front() {
+                self.dropped = entry.sequence;
+            }
+        }
+    }
+
+    // Keep the protocol's contiguous drop cursor. At terminal state re-publish
+    // only important entries whose original sequence was evicted, with fresh
+    // sequence numbers and a clear retained label. Reserve enough capacity
+    // for the whole retained tail so it cannot evict another important entry
+    // silently while replaying.
+    fn restore_important(&mut self) {
+        let important = std::mem::take(&mut self.important);
+        let mut count = important
+            .iter()
+            .filter(|e| e.sequence <= self.dropped)
+            .count();
+        loop {
+            let floor = self.dropped.max(
+                self.seq
+                    .saturating_add(count as u64)
+                    .saturating_sub(LOG_LIMIT as u64),
+            );
+            let next = important.iter().filter(|e| e.sequence <= floor).count();
+            if next == count {
+                break;
+            }
+            count = next;
+        }
+        let floor = self.dropped.max(
+            self.seq
+                .saturating_add(count as u64)
+                .saturating_sub(LOG_LIMIT as u64),
+        );
+        for entry in important.into_iter().filter(|e| e.sequence <= floor) {
+            self.append(
+                entry.source,
+                format!("retained-{}", entry.stream),
+                entry.text,
+                false,
+            );
+        }
+    }
 }
 struct Live {
     state: Mutex<State>,
@@ -35,18 +103,8 @@ struct Live {
 impl Live {
     fn log(&self, role: &str, stream: &str, text: String) {
         if let Ok(mut s) = self.state.lock() {
-            s.seq += 1;
-            let seq = s.seq;
-            s.logs.push_back(LogEntry {
-                sequence: seq,
-                source: role.into(),
-                stream: stream.into(),
-                text,
-            });
-            while s.logs.len() > LOG_LIMIT {
-                if let Some(e) = s.logs.pop_front() {
-                    s.dropped = e.sequence;
-                }
+            if !s.session.state.terminal() {
+                s.append(role.into(), stream.into(), text, true);
             }
         }
     }
@@ -69,6 +127,7 @@ impl Live {
     fn finish(&self, result: Result<i32>) {
         if let Ok(mut s) = self.state.lock() {
             s.session.processes.clear();
+            s.restore_important();
             match result {
                 Ok(code) => {
                     s.session.exit_code = Some(code);
@@ -121,27 +180,85 @@ fn command(spec: &CommandSpec) -> Command {
     c.envs(&spec.environment);
     c
 }
-fn drain<R: Read + Send + 'static>(stream: Option<R>, live: Arc<Live>, role: &str, label: &str) {
-    if let Some(mut r) = stream {
+fn drain<R: Read + Send + 'static>(
+    stream: Option<R>,
+    live: Arc<Live>,
+    role: &str,
+    label: &str,
+) -> Option<thread::JoinHandle<()>> {
+    stream.map(|mut r| {
         let role = role.to_owned();
         let label = label.to_owned();
         thread::spawn(move || {
-            let mut b = [0; 4096];
+            // One complete bounded line per record, rather than many partial
+            // records from fragmented Box64 writes. Never allocate unbounded
+            // memory if a guest floods stdout without a newline.
+            let mut read = [0; LINE_LIMIT];
+            let mut line = Vec::with_capacity(LINE_LIMIT);
             loop {
-                match r.read(&mut b) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => live.log(&role, &label, String::from_utf8_lossy(&b[..n]).into_owned()),
+                match r.read(&mut read) {
+                    Ok(0) => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                    Ok(n) => {
+                        for &byte in &read[..n] {
+                            if byte == b'\n' {
+                                live.log(
+                                    &role,
+                                    &label,
+                                    String::from_utf8_lossy(&line).into_owned(),
+                                );
+                                line.clear();
+                            } else {
+                                line.push(byte);
+                                if line.len() == LINE_LIMIT {
+                                    live.log(
+                                        &role,
+                                        &label,
+                                        String::from_utf8_lossy(&line).into_owned(),
+                                    );
+                                    line.clear();
+                                }
+                            }
+                        }
+                    }
                 }
             }
-        });
-    }
+            if !line.is_empty() {
+                live.log(&role, &label, String::from_utf8_lossy(&line).into_owned());
+            }
+        })
+    })
 }
-fn spawn(spec: &CommandSpec, role: &str, live: &Arc<Live>) -> Result<Child> {
+fn spawn(
+    spec: &CommandSpec,
+    role: &str,
+    live: &Arc<Live>,
+) -> Result<(Child, Vec<thread::JoinHandle<()>>)> {
     let mut child = command(spec).spawn()?;
     live.process(child.id(), role);
-    drain(child.stdout.take(), live.clone(), role, "stdout");
-    drain(child.stderr.take(), live.clone(), role, "stderr");
-    Ok(child)
+    let drains = [
+        drain(child.stdout.take(), live.clone(), role, "stdout"),
+        drain(child.stderr.take(), live.clone(), role, "stderr"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    Ok((child, drains))
+}
+fn finish_drains(drains: Vec<thread::JoinHandle<()>>) {
+    // Sometimes a child passes a pipe to wineserver. Don't block its owner
+    // indefinitely, but give ordinary process output time to reach the log
+    // before publishing its terminal state.
+    let until = Instant::now() + Duration::from_millis(250);
+    while drains.iter().any(|d| !d.is_finished()) && Instant::now() < until {
+        thread::sleep(Duration::from_millis(5));
+    }
+    for drain in drains {
+        if drain.is_finished() {
+            let _ = drain.join();
+        }
+    }
 }
 fn wait(
     child: &mut Child,
@@ -179,8 +296,10 @@ fn run(
     limit: Option<Duration>,
     observe_stop: bool,
 ) -> Result<ExitStatus> {
-    let mut child = spawn(spec, role, live)?;
-    let status = wait(&mut child, live, limit, observe_stop)?;
+    let (mut child, drains) = spawn(spec, role, live)?;
+    let result = wait(&mut child, live, limit, observe_stop);
+    finish_drains(drains);
+    let status = result?;
     live.log(role, "status", format!("{status}"));
     Ok(status)
 }
@@ -406,6 +525,7 @@ impl ProcessService for AndroidProcesses {
             state: Mutex::new(State {
                 session: initial.clone(),
                 logs: VecDeque::new(),
+                important: VecDeque::new(),
                 seq: 0,
                 dropped: 0,
             }),
@@ -482,3 +602,72 @@ impl ProcessService for AndroidProcesses {
     }
 }
 use std::os::unix::fs::OpenOptionsExt;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn important_guest_output_survives_translator_flood_with_contiguous_cursor() {
+        let mut state = State {
+            session: Session {
+                id: "s".into(),
+                environment_id: "b".into(),
+                runtime_id: "r".into(),
+                executable: "test.exe".into(),
+                state: SessionState::Running,
+                processes: vec![],
+                exit_code: None,
+                error: None,
+            },
+            logs: VecDeque::new(),
+            important: VecDeque::new(),
+            seq: 0,
+            dropped: 0,
+        };
+        state.append(
+            "wineboot".into(),
+            "status".into(),
+            "exit status: 0".into(),
+            true,
+        );
+        state.append(
+            "wine".into(),
+            "stdout".into(),
+            "CELLAR_WINE_PE64=PASS".into(),
+            true,
+        );
+        for i in 0..500 {
+            state.append("wine".into(), "stderr".into(), format!("noise {i}"), true);
+        }
+        state.append(
+            "wine".into(),
+            "status".into(),
+            "exit status: 0".into(),
+            true,
+        );
+        state.restore_important();
+        assert_eq!(state.logs.len(), LOG_LIMIT);
+        assert_eq!(state.logs.front().unwrap().sequence, state.dropped + 1);
+        assert!(
+            state
+                .logs
+                .iter()
+                .any(|e| e.text == "CELLAR_WINE_PE64=PASS" && e.stream == "retained-stdout")
+        );
+        assert!(
+            state
+                .logs
+                .iter()
+                .any(|e| e.source == "wineboot" && e.stream == "retained-status")
+        );
+        assert_eq!(
+            state
+                .logs
+                .iter()
+                .filter(|e| e.source == "wine" && e.stream == "status")
+                .count(),
+            1
+        );
+    }
+}

@@ -177,3 +177,71 @@ libarm64ecfex.dll, libwow64fex.dll and wowbox64.dll. Neither archive
 is passed to the x86 XZ importer. Their distinct native executable and
 library installation, FEX, graphics and compositor connection are still
 pending. No Wine/graphics execution was performed as part of download testing.
+
+### Standalone Wayland shared-memory diagnostic (2027-01-02)
+
+After the Bionic console alpha passed PE64 and PE32 launches on the phone,
+the first independent graphics gate is a small separate application, not
+a change to the existing tested runner. The pinned upstream Piperella C++
+compositor (df06380a7c3ec890baf8f8385de8237ce84541ed) builds from source with
+NDK r28c/API 35 and CMake 3.22.1 in this diagnostic. Its committed Wayland
+client/server and xkbcommon libraries are packaged with libc++_shared.
+The thin Java host calls the actual Piperella native lifecycle and
+Choreographer entry points. It does not include the upstream AIDL input
+queue, accessibility service, notification service, or foreground service;
+the manifest requests no permissions.
+
+A separate package-installed AArch64 PIE client opens the private
+Wayland Unix socket, binds wl_compositor, wl_shm and xdg_wm_base, waits for
+configure, attaches memfd-backed ARGB8888 buffers and receives frame-done
+callbacks. It paints four rotating colors and a central checkerboard.
+The diagnostic exposes an explicit redraw button, surface destruction/
+recreation reporting, a restart button and a short copyable transcript.
+No Wine or Vulkan client is involved; actual Android GLES composition and
+surface recreation still require device verification.
+
+Build using `scripts/build-android-wayland-probe.sh` with the fixed upstream
+checkout, Android SDK 36, NDK r28c, ECJ Java compiler, output directory and
+local development key. The package is `org.winecellar.waylandprobe`, min and
+target SDK 36, version 0.1, arm64-v8a. Signature, 16 KiB zip alignment,
+JNI symbols, native dependency SONAMEs and PIE/interpreter were checked.
+The APK SHA-256 is
+`dfa2fcd344a9a039033c90cf64b484a9f722d121b436afbe40154d439da59ab9`.
+It installs alongside prior diagnostics and the formal manager.
+
+`scripts/check-wayland-client-host.sh` runs the same client against a real
+libwayland-server protocol fixture in two host processes. The cloud
+sandbox denies AF_UNIX pathname bind, so the fixture uses an inherited
+Unix socketpair and a host-only compile flag. Three shm frame commits,
+frame callbacks, actual sampled pixel colors and the explicit close
+all passed. This is not a substitute for Android's real pathname socket
+or Piperella EGL lifecycle verification. The Android APK uses a pathname
+socket only.
+
+#### Surface context recreation regression and diagnostic 0.2
+
+Physical SM8550 test of 0.1 reached the independent client, announced all
+three required Wayland globals, and delivered 11 frame callbacks, including
+after Android destroyed/recreated its Surface. However, the user observed
+black output after returning to the app. This demonstrates why protocol
+callback counts alone cannot establish actual presentation.
+
+Source inspection identified a specific EGL context lifetime defect:
+`compositor_on_window_destroyed` tears down its context but preserves each
+surface's old texture name, allocation dimensions and EGL image. The new
+renderer then attempts a subimage upload without allocating storage in
+the new context. The audited patch in
+`core/tests/android_wayland_probe/patches/piperella-context-recreation.patch`
+invalidates those GPU resources before teardown, clears queued old-context
+texture names, and forces storage allocation for a newly generated texture.
+The build script applies this patch to a disposable copy of the pinned
+source, not the original checkout. This diagnostic does not validate DMA-BUF.
+
+Version 0.2 uses Android PixelCopy on the app's own SurfaceView after a
+frame callback. It samples a 64x64 bitmap for actual colored pixels, without
+capturing other app windows; the output distinguishes a missing colored
+pattern or PixelCopy error from a successful callback. The rebuilt APK has
+the same test package and signing certificate, version code 2. Signature
+and alignment passed. APK SHA-256:
+`f08ad301f83dd12be25cb07442e39ff9ee32a2e63a4bee8937c9089878df4347`.
+The device visual/lifecycle test of this patch is pending.

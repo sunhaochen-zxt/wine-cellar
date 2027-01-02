@@ -1,0 +1,87 @@
+diff --git a/android/src/main/cpp/egl_renderer.cpp b/android/src/main/cpp/egl_renderer.cpp
+index bfdd0ae..dfb259d 100644
+--- a/android/src/main/cpp/egl_renderer.cpp
++++ b/android/src/main/cpp/egl_renderer.cpp
+@@ -497,6 +497,18 @@ void EglRenderer::on_resize(int w, int h) {
+     width_ = w; height_ = h;
+ }
+ 
++void EglRenderer::invalidate_surface_gpu_state(Surface* s) {
++    if (!s) return;
++    if (s->dmabuf.egl_image != EGL_NO_IMAGE_KHR && display_ != EGL_NO_DISPLAY && destroy_image_)
++        destroy_image_(display_, s->dmabuf.egl_image);
++    s->dmabuf.egl_image = EGL_NO_IMAGE_KHR;
++    // The old context frees its GL objects. Never carry its numeric names or
++    // allocation dimensions into a new context (names can be recycled).
++    s->texture = 0;
++    s->tex_w = s->tex_h = 0;
++    s->buffer_dirty = true;
++}
++
+ bool EglRenderer::import_shm(Surface* s, wl_resource* shm_buffer) {
+     if (!s || !shm_buffer) return false;
+     wl_shm_buffer* shm = wl_shm_buffer_get(shm_buffer);
+@@ -507,7 +519,9 @@ bool EglRenderer::import_shm(Surface* s, wl_resource* shm_buffer) {
+     int32_t  stride = wl_shm_buffer_get_stride(shm);
+     uint32_t fmt  = wl_shm_buffer_get_format(shm);
+ 
+-    if (!s->texture) glGenTextures(1, &s->texture);
++    const bool new_texture = s->texture == 0;
++    if (new_texture) glGenTextures(1, &s->texture);
++    if (!s->texture) return false;
+     glBindTexture(GL_TEXTURE_2D, s->texture);
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+@@ -516,7 +530,7 @@ bool EglRenderer::import_shm(Surface* s, wl_resource* shm_buffer) {
+ 
+     // Reallocate when the GL texture's allocated size differs from the buffer.
+     // Tracked via tex_w/tex_h since buffer_w/h are set at commit time (C03-10).
+-    bool realloc = (bw != s->tex_w || bh != s->tex_h);
++    bool realloc = new_texture || bw != s->tex_w || bh != s->tex_h;
+     s->tex_w = bw;
+     s->tex_h = bh;
+     s->buffer_w = bw;
+diff --git a/android/src/main/cpp/egl_renderer.h b/android/src/main/cpp/egl_renderer.h
+index 2669735..8933395 100644
+--- a/android/src/main/cpp/egl_renderer.h
++++ b/android/src/main/cpp/egl_renderer.h
+@@ -66,6 +66,8 @@ public:
+ 
+     // wl_shm upload path.
+     bool import_shm(Surface* s, struct wl_resource* shm_buffer);
++    // Drop resources belonging to the EGL context which is about to be destroyed.
++    void invalidate_surface_gpu_state(Surface* s);
+ 
+     // dmabuf import (M5.2). Returns true on success and stamps surface->dmabuf.
+     bool import_dmabuf(Surface* s,
+diff --git a/android/src/main/cpp/labwc.cpp b/android/src/main/cpp/labwc.cpp
+index 0c34b7f..fe59e0e 100644
+--- a/android/src/main/cpp/labwc.cpp
++++ b/android/src/main/cpp/labwc.cpp
+@@ -460,9 +460,17 @@ compositor_on_window_destroyed(CompositorHandle* h) {
+     {
+         std::lock_guard<std::mutex> g(st->scene_mutex);
+         if (st->renderer) {
++            for (auto& surface : st->all_surfaces)
++                st->renderer->invalidate_surface_gpu_state(surface.get());
+             st->renderer->teardown();
+             st->renderer.reset();
+         }
++        // These names belonged to the destroyed context. Deleting them in a
++        // replacement context could delete newly allocated textures.
++        {
++            std::lock_guard<std::mutex> deletes(st->pending_gl_delete_mutex);
++            st->pending_gl_deletes.clear();
++        }
+         if (st->window) {
+             ANativeWindow_release(st->window);
+             st->window = nullptr;
+@@ -517,7 +525,7 @@ compositor_on_window_recreated(CompositorHandle* h, ANativeWindow* new_window) {
+                     s->dmabuf.fds, s->dmabuf.offsets, s->dmabuf.strides,
+                     s->dmabuf.flags);
+             } else if (s->buffer_kind == BufferKind::Shm) {
+-                st->renderer->import_shm(s, s->current_buffer);
++                s->buffer_dirty = !st->renderer->import_shm(s, s->current_buffer);
+             }
+         }
+     }
