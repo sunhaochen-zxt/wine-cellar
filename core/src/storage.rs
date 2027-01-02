@@ -65,7 +65,7 @@ impl JsonStorage {
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         let file = open_catalog_file(&mut options, &self.root.join(".catalog.lock"))?;
-        file.lock()?;
+        crate::file_lock::exclusive(&file)?;
         Ok(file)
     }
 

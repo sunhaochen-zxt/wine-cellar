@@ -303,7 +303,7 @@ impl Store {
         if !file.metadata()?.is_file() {
             return Err(error("unsafe_store", "Unsafe component lock"));
         }
-        file.lock()?;
+        crate::file_lock::exclusive(&file)?;
         Ok(file)
     }
     fn load(root: &Path) -> Result<Catalog> {

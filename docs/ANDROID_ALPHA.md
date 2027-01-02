@@ -117,3 +117,21 @@ version code 1 for its new package) passed aapt2 identity/resource inspection,
 APK signature and 16 KiB zipalign checks. SHA-256:
 `001586210a403be83c181f24630d5476e77e0b9b1f4b25f154bd7342d7a0aa7c`.
 It is a repair diagnostic, not a full new Flutter build or a stable release.
+
+### Prefix diagnostic alpha.3
+
+The first side-by-side diagnostic launched its UI but failed to load the
+catalog with `lock() not supported`. It had been cross-built with Rust
+1.89.0; that toolchain's standard file-lock implementation does not support
+Android. The catalog and shared component-store locks now use explicit Unix
+`flock`, including retry on EINTR and nonblocking acquisition where needed.
+The same exclusive advisory lock is retained; no locking is disabled.
+The independent-descriptor regression checks contention, blocking and
+release on descriptor close. 31 library tests passed, including the actual
+WCP fixture; all 22 Linux session integration tests passed. An ARM64
+release core was rebuilt and the dynamic symbol table imports Bionic
+`flock`. The diagnostic is now version name 0.1.0-alpha.3, version code 2,
+with the same diagnostic package ID and certificate as alpha.2, so it can
+be installed in place. APK SHA-256:
+`8eb9b768f81bed6c5a7b2d2da9703a8abf942a26bd749fc46be9c502e3e59e90`.
+The actual phone test remains necessary.

@@ -87,13 +87,13 @@ fn sync_dir(path: &Path) -> Result<()> {
 }
 fn global_lock(root: &Path) -> Result<File> {
     let f = regular(&root.join(".download-cache.lock"), true)?;
-    f.lock()?;
+    crate::file_lock::exclusive(&f)?;
     Ok(f)
 }
 fn entry_lock(dir: &Path) -> Result<File> {
     owned_dir(dir, false)?;
     let f = regular(&dir.join(".lock"), true)?;
-    f.try_lock().map_err(|_| {
+    crate::file_lock::try_exclusive(&f).map_err(|_| {
         error(
             "download_busy",
             "This pinned download is active in another manager",

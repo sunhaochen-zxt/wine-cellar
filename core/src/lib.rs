@@ -41,6 +41,7 @@ pub mod runner_binding;
 pub mod runner_integrity;
 #[cfg(target_os = "linux")]
 mod session_history;
+mod file_lock;
 pub mod storage;
 
 #[cfg(target_os = "linux")]
