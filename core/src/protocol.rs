@@ -18,18 +18,14 @@ pub struct Request {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Action {
-    #[cfg(target_os = "linux")]
     PocketntOverview,
-    #[cfg(target_os = "linux")]
     PocketntCreate {
         name: String,
     },
-    #[cfg(target_os = "linux")]
     PocketntInstall {
         #[serde(default)]
         local_archive: Option<String>,
     },
-    #[cfg(target_os = "linux")]
     PocketntLaunch {
         bottle_id: String,
         mode: String,
@@ -38,11 +34,11 @@ pub enum Action {
         #[serde(default)]
         arguments: Vec<String>,
     },
-    #[cfg(target_os = "linux")]
     PocketntLogs {
         bottle_id: String,
     },
     Hello,
+    ListEngines,
     ListEnvironments,
     CreateEnvironment {
         name: String,
@@ -308,13 +304,12 @@ impl Core {
     }
 
     pub fn active_sessions(&self) -> bool {
-        #[cfg(target_os = "linux")]
         if self.services.pocketnt.as_ref().is_some_and(|p| p.active()) {
             return true;
         }
-        self.services.process.has_active()
-            || self.services.components.has_active()
-            || self.services.snapshots.has_active()
+        self.services.wine.process.has_active()
+            || self.services.wine.components.has_active()
+            || self.services.wine.snapshots.has_active()
     }
     fn launch(&self, request: LaunchRequest) -> Result<Value> {
         self.launch_internal(request, None)
@@ -323,6 +318,7 @@ impl Core {
         if matches!(request.tool, NativeTool::WindowsVersion { .. })
             && self
                 .services
+                .wine
                 .process
                 .list()?
                 .iter()
@@ -336,9 +332,10 @@ impl Core {
         self.launch_internal(request.session_request(), Some(&request.tool))
     }
     fn launch_internal(&self, request: LaunchRequest, tool: Option<&NativeTool>) -> Result<Value> {
-        let prefix = self.services.storage.prefix(&request.environment_id)?;
+        let prefix = self.services.wine.storage.prefix(&request.environment_id)?;
         let environment = self
             .services
+            .wine
             .storage
             .list()?
             .into_iter()
@@ -357,11 +354,15 @@ impl Core {
             ));
         }
         let mut plan = if let Some(tool) = tool {
-            self.services.runtime.plan_tool(&request, tool, prefix)?
+            self.services
+                .wine
+                .runtime
+                .plan_tool(&request, tool, prefix)?
         } else {
-            self.services.runtime.plan(&request, prefix)?
+            self.services.wine.runtime.plan(&request, prefix)?
         };
         self.services
+            .wine
             .display
             .configure(request.display, &mut plan)?;
         if environment.vkd3d.is_some()
@@ -373,7 +374,7 @@ impl Core {
             ));
         }
         if let Some(locked) = environment.dxvk {
-            let bundle = self.services.components.resolve_dxvk(&locked.key)?;
+            let bundle = self.services.wine.components.resolve_dxvk(&locked.key)?;
             if bundle.locked != locked {
                 return Err(CellarError::new(
                     "component_lock_mismatch",
@@ -395,7 +396,7 @@ impl Core {
             plan.dxvk = Some(bundle);
         }
         if let Some(locked) = environment.vkd3d {
-            let bundle = self.services.components.resolve_vkd3d(&locked.key)?;
+            let bundle = self.services.wine.components.resolve_vkd3d(&locked.key)?;
             if bundle.locked != locked {
                 return Err(CellarError::new(
                     "component_lock_mismatch",
@@ -424,7 +425,7 @@ impl Core {
                     "DXVK-NVAPI requires DXVK 2.7 or newer",
                 ));
             }
-            let bundle = self.services.components.resolve_nvapi(&locked.key)?;
+            let bundle = self.services.wine.components.resolve_nvapi(&locked.key)?;
             if bundle.locked != locked {
                 return Err(CellarError::new(
                     "component_lock_mismatch",
@@ -464,18 +465,17 @@ impl Core {
             &request.launch_settings,
             environment.sync,
         )?;
-        self.services.runtime.configure_game_tools(
+        self.services.wine.runtime.configure_game_tools(
             defaults,
             &request.launch_settings,
             &mut plan,
         )?;
-        Ok(json!(self.services.process.start(request, plan)?))
+        Ok(json!(self.services.wine.process.start(request, plan)?))
     }
-    #[cfg(target_os = "linux")]
-    fn pocketnt(&self) -> Result<&crate::pocketnt_linux::PocketNt> {
+    fn pocketnt(&self) -> Result<&dyn crate::engines::pocketnt::PocketNtService> {
         self.services
             .pocketnt
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| CellarError::new("unsupported", "PocketNT is unavailable"))
     }
     fn dispatch(&self, action: Action) -> Result<Value> {
@@ -511,75 +511,80 @@ impl Core {
                 | Action::RestoreSnapshot { .. }
                 | Action::MigrateRunner { .. }
         ) {
-            Some(self.services.components.usage_guard()?)
+            Some(self.services.wine.components.usage_guard()?)
         } else {
             None
         };
         Ok(match action {
-            #[cfg(target_os = "linux")]
+            Action::ListEngines => json!(self.services.engines()),
             Action::PocketntOverview => json!(self.pocketnt()?.overview()?),
-            #[cfg(target_os = "linux")]
             Action::PocketntCreate { name } => json!(self.pocketnt()?.create(&name)?),
-            #[cfg(target_os = "linux")]
             Action::PocketntInstall { local_archive } => {
                 self.pocketnt()?.install(local_archive.as_deref())?;
                 json!(self.pocketnt()?.overview()?)
             }
-            #[cfg(target_os = "linux")]
             Action::PocketntLaunch {
                 bottle_id,
                 mode,
                 executable,
                 arguments,
             } => {
-                self.pocketnt()?
-                    .launch(&bottle_id, &mode, executable.as_deref(), &arguments)?;
+                self.pocketnt()?.launch(
+                    &bottle_id,
+                    crate::engines::pocketnt::LaunchMode::try_from(mode.as_str())?,
+                    executable.as_deref(),
+                    &arguments,
+                )?;
                 json!(self.pocketnt()?.overview()?)
             }
-            #[cfg(target_os = "linux")]
             Action::PocketntLogs { bottle_id } => json!(self.pocketnt()?.logs(&bottle_id)?),
             Action::Hello => {
                 let (platform, architecture) = self.services.host.platform();
                 let mut capabilities = vec![
                     Capability::new(
+                        Feature::PocketNtEngine,
+                        self.services.pocketnt.is_some(),
+                        "Independent PocketNT runtime provider (Alpha); initialization and availability are separate",
+                    ),
+                    Capability::new(
                         Feature::RuntimeDiscovery,
                         true,
                         "Discover host Wine and verified installed runner versions (not yet launched)",
                     ),
-                    self.services.storage.prefix_capability(),
-                    self.services.process.diagnostics_capability(),
+                    self.services.wine.storage.prefix_capability(),
+                    self.services.wine.process.diagnostics_capability(),
                     Capability::new(
                         Feature::RunnerMigration,
-                        self.services.snapshots.migration_available(),
+                        self.services.wine.snapshots.migration_available(),
                         "Isolated managed Wine version migration (Linux bubblewrap required)",
                     ),
                     Capability::new(
                         Feature::Snapshots,
-                        self.services.snapshots.available(),
+                        self.services.wine.snapshots.available(),
                         "Stopped-prefix verified snapshots and retained recovery copies",
                     ),
                     Capability::new(
                         Feature::ProgramDiscovery,
-                        self.services.storage.program_discovery_available(),
+                        self.services.wine.storage.program_discovery_available(),
                         "Explicit Start Menu shortcut discovery; no automatic launch",
                     ),
                     Capability::new(
                         Feature::ManagedDeletion,
-                        self.services.snapshots.deletion_available(),
+                        self.services.wine.snapshots.deletion_available(),
                         "Explicit stopped-prefix and internal snapshot deletion",
                     ),
                     Capability::new(
                         Feature::PortableBackups,
-                        self.services.snapshots.available(),
+                        self.services.wine.snapshots.available(),
                         "Local portable environment archive export and import",
                     ),
                 ];
-                capabilities.extend(self.services.display.capabilities());
-                capabilities.extend(self.services.runtime.game_tool_capabilities());
+                capabilities.extend(self.services.wine.display.capabilities());
+                capabilities.extend(self.services.wine.runtime.game_tool_capabilities());
                 capabilities.extend([
                     self.services.input.capability(),
                     self.services.audio.capability(),
-                    self.services.process.capability(),
+                    self.services.wine.process.capability(),
                     if self.persistent {
                         Capability::new(
                             Feature::Lifecycle,
@@ -597,7 +602,12 @@ impl Core {
                 })
             }
             Action::DiscoverPrograms { environment_id } => {
-                json!(self.services.storage.discover_programs(&environment_id)?)
+                json!(
+                    self.services
+                        .wine
+                        .storage
+                        .discover_programs(&environment_id)?
+                )
             }
             Action::AddDiscoveredProgram {
                 environment_id,
@@ -608,6 +618,7 @@ impl Core {
             } => {
                 if !self
                     .services
+                    .wine
                     .runtime
                     .discover()?
                     .iter()
@@ -618,7 +629,7 @@ impl Core {
                         "Choose an available Wine runtime",
                     ));
                 }
-                json!(self.services.storage.add_discovered_program(
+                json!(self.services.wine.storage.add_discovered_program(
                     &environment_id,
                     &program_id,
                     &revision,
@@ -631,17 +642,17 @@ impl Core {
                 program_id,
                 ignored,
             } => {
-                self.services.storage.ignore_discovered_program(
+                self.services.wine.storage.ignore_discovered_program(
                     &environment_id,
                     &program_id,
                     ignored,
                 )?;
                 json!(true)
             }
-            Action::ListRuntimes => json!(self.services.runtime.discover()?),
+            Action::ListRuntimes => json!(self.services.wine.runtime.discover()?),
             Action::ConfigurePrefix(request) => {
-                let prefix = self.services.storage.prefix(&request.environment_id)?;
-                json!(self.services.runtime.configure_prefix(
+                let prefix = self.services.wine.storage.prefix(&request.environment_id)?;
+                json!(self.services.wine.runtime.configure_prefix(
                     &prefix,
                     &request.runtime_id,
                     &request.operation
@@ -651,10 +662,14 @@ impl Core {
                 environment_id,
                 runtime_id,
             } => {
-                let prefix = self.services.storage.prefix(&environment_id)?;
-                self.services.runtime.switch_runner(&prefix, &runtime_id)?;
+                let prefix = self.services.wine.storage.prefix(&environment_id)?;
+                self.services
+                    .wine
+                    .runtime
+                    .switch_runner(&prefix, &runtime_id)?;
                 json!(
                     self.services
+                        .wine
                         .storage
                         .list()?
                         .into_iter()
@@ -670,6 +685,7 @@ impl Core {
                 confirmed_name,
             } => {
                 self.services
+                    .wine
                     .snapshots
                     .delete_environment(&environment_id, &confirmed_name)?;
                 json!(true)
@@ -679,12 +695,13 @@ impl Core {
                 snapshot_id,
             } => {
                 self.services
+                    .wine
                     .snapshots
                     .delete_snapshot(&environment_id, &snapshot_id)?;
                 json!(true)
             }
             Action::ListSnapshots { environment_id } => {
-                json!(self.services.snapshots.list(&environment_id)?)
+                json!(self.services.wine.snapshots.list(&environment_id)?)
             }
             Action::CreateSnapshot {
                 environment_id,
@@ -699,15 +716,25 @@ impl Core {
                             "Choose either strict reflink or an incremental snapshot base",
                         ));
                     }
-                    json!(self.services.snapshots.create_incremental(
+                    json!(self.services.wine.snapshots.create_incremental(
                         &environment_id,
                         &name,
                         &base
                     )?)
                 } else if require_reflink {
-                    json!(self.services.snapshots.create_cow(&environment_id, &name)?)
+                    json!(
+                        self.services
+                            .wine
+                            .snapshots
+                            .create_cow(&environment_id, &name)?
+                    )
                 } else {
-                    json!(self.services.snapshots.create(&environment_id, &name)?)
+                    json!(
+                        self.services
+                            .wine
+                            .snapshots
+                            .create(&environment_id, &name)?
+                    )
                 }
             }
             Action::RestoreSnapshot {
@@ -715,6 +742,7 @@ impl Core {
                 snapshot_id,
             } => json!(
                 self.services
+                    .wine
                     .snapshots
                     .restore(&environment_id, &snapshot_id)?
             ),
@@ -723,6 +751,7 @@ impl Core {
                 runtime_id,
             } => json!(
                 self.services
+                    .wine
                     .snapshots
                     .migrate(&environment_id, &runtime_id)?
             ),
@@ -731,17 +760,19 @@ impl Core {
                 path,
             } => json!(
                 self.services
+                    .wine
                     .snapshots
                     .export_backup(&environment_id, &path)?
             ),
             Action::ImportBackup { path, name } => {
-                json!(self.services.snapshots.import_backup(&path, &name)?)
+                json!(self.services.wine.snapshots.import_backup(&path, &name)?)
             }
             Action::DuplicateEnvironment {
                 environment_id,
                 name,
             } => json!(
                 self.services
+                    .wine
                     .snapshots
                     .duplicate_environment(&environment_id, &name)?
             ),
@@ -750,64 +781,72 @@ impl Core {
                 path,
             } => json!(
                 self.services
+                    .wine
                     .snapshots
                     .export_config(&environment_id, &path)?
             ),
             Action::ImportConfig { path, name } => {
-                json!(self.services.snapshots.import_config(&path, &name)?)
+                json!(self.services.wine.snapshots.import_config(&path, &name)?)
             }
             Action::ImportExternalPrefix {
                 path,
                 name,
                 confirmed_stopped,
-            } => json!(self.services.snapshots.import_external_prefix(
+            } => json!(self.services.wine.snapshots.import_external_prefix(
                 &path,
                 &name,
                 confirmed_stopped
             )?),
-            Action::ListBackupTasks => json!(self.services.snapshots.backup_tasks()?),
+            Action::ListBackupTasks => json!(self.services.wine.snapshots.backup_tasks()?),
             Action::CancelBackupTask { task_id } => {
-                json!(self.services.snapshots.cancel_backup(&task_id)?)
+                json!(self.services.wine.snapshots.cancel_backup(&task_id)?)
             }
-            Action::ListSnapshotTasks => json!(self.services.snapshots.tasks()?),
-            Action::CancelSnapshot { task_id } => json!(self.services.snapshots.cancel(&task_id)?),
-            Action::ListComponents => json!(self.services.components.catalog()?),
-            Action::CheckCatalogUpdates => json!(self.services.components.check_catalog_updates()?),
+            Action::ListSnapshotTasks => json!(self.services.wine.snapshots.tasks()?),
+            Action::CancelSnapshot { task_id } => {
+                json!(self.services.wine.snapshots.cancel(&task_id)?)
+            }
+            Action::ListComponents => json!(self.services.wine.components.catalog()?),
+            Action::CheckCatalogUpdates => {
+                json!(self.services.wine.components.check_catalog_updates()?)
+            }
             Action::CheckUpstreamRelease(request) => {
                 json!(
                     self.services
+                        .wine
                         .components
                         .check_upstream_release(request.provider)?
                 )
             }
-            Action::ListDownloadCache => json!(self.services.components.download_cache()?),
+            Action::ListDownloadCache => json!(self.services.wine.components.download_cache()?),
             Action::DiscardDownload { cache_id } => {
-                self.services.components.discard_download(&cache_id)?;
+                self.services.wine.components.discard_download(&cache_id)?;
                 json!(true)
             }
-            Action::PauseInstall { task_id } => json!(self.services.components.pause(&task_id)?),
-            Action::ListComponentStorage => json!(self.services.components.storage()?),
+            Action::PauseInstall { task_id } => {
+                json!(self.services.wine.components.pause(&task_id)?)
+            }
+            Action::ListComponentStorage => json!(self.services.wine.components.storage()?),
             Action::RemoveComponent { key } => {
-                if self.services.process.has_active()
-                    || self.services.snapshots.has_active()
-                    || self.services.components.has_active()
+                if self.services.wine.process.has_active()
+                    || self.services.wine.snapshots.has_active()
+                    || self.services.wine.components.has_active()
                 {
                     return Err(CellarError::new(
                         "component_busy",
                         "End active Wine environments and wait for component/snapshot tasks to finish before removing a component",
                     ));
                 }
-                json!(self.services.components.remove(&key)?)
+                json!(self.services.wine.components.remove(&key)?)
             }
             Action::SelectDxvk {
                 environment_id,
                 key,
             } => {
                 let lock = match key {
-                    Some(key) => Some(self.services.components.resolve_dxvk(&key)?.locked),
+                    Some(key) => Some(self.services.wine.components.resolve_dxvk(&key)?.locked),
                     None => None,
                 };
-                json!(self.services.storage.set_dxvk(&environment_id, lock)?)
+                json!(self.services.wine.storage.set_dxvk(&environment_id, lock)?)
             }
             Action::SelectGraphics {
                 environment_id,
@@ -815,13 +854,26 @@ impl Core {
                 vkd3d_key,
             } => {
                 let dxvk = dxvk_key
-                    .map(|k| self.services.components.resolve_dxvk(&k).map(|b| b.locked))
+                    .map(|k| {
+                        self.services
+                            .wine
+                            .components
+                            .resolve_dxvk(&k)
+                            .map(|b| b.locked)
+                    })
                     .transpose()?;
                 let vkd3d = vkd3d_key
-                    .map(|k| self.services.components.resolve_vkd3d(&k).map(|b| b.locked))
+                    .map(|k| {
+                        self.services
+                            .wine
+                            .components
+                            .resolve_vkd3d(&k)
+                            .map(|b| b.locked)
+                    })
                     .transpose()?;
                 json!(
                     self.services
+                        .wine
                         .storage
                         .set_graphics(&environment_id, dxvk, vkd3d)?
                 )
@@ -831,10 +883,15 @@ impl Core {
                 key,
             } => {
                 let lock = match key {
-                    Some(key) => Some(self.services.components.resolve_vkd3d(&key)?.locked),
+                    Some(key) => Some(self.services.wine.components.resolve_vkd3d(&key)?.locked),
                     None => None,
                 };
-                json!(self.services.storage.set_vkd3d(&environment_id, lock)?)
+                json!(
+                    self.services
+                        .wine
+                        .storage
+                        .set_vkd3d(&environment_id, lock)?
+                )
             }
             Action::SelectGraphicsStack {
                 environment_id,
@@ -843,15 +900,33 @@ impl Core {
                 nvapi_key,
             } => {
                 let dxvk = dxvk_key
-                    .map(|k| self.services.components.resolve_dxvk(&k).map(|b| b.locked))
+                    .map(|k| {
+                        self.services
+                            .wine
+                            .components
+                            .resolve_dxvk(&k)
+                            .map(|b| b.locked)
+                    })
                     .transpose()?;
                 let vkd3d = vkd3d_key
-                    .map(|k| self.services.components.resolve_vkd3d(&k).map(|b| b.locked))
+                    .map(|k| {
+                        self.services
+                            .wine
+                            .components
+                            .resolve_vkd3d(&k)
+                            .map(|b| b.locked)
+                    })
                     .transpose()?;
                 let nvapi = nvapi_key
-                    .map(|k| self.services.components.resolve_nvapi(&k).map(|b| b.locked))
+                    .map(|k| {
+                        self.services
+                            .wine
+                            .components
+                            .resolve_nvapi(&k)
+                            .map(|b| b.locked)
+                    })
                     .transpose()?;
-                json!(self.services.storage.set_graphics_stack(
+                json!(self.services.wine.storage.set_graphics_stack(
                     &environment_id,
                     dxvk,
                     vkd3d,
@@ -863,32 +938,42 @@ impl Core {
                 key,
             } => {
                 let lock = match key {
-                    Some(key) => Some(self.services.components.resolve_nvapi(&key)?.locked),
+                    Some(key) => Some(self.services.wine.components.resolve_nvapi(&key)?.locked),
                     None => None,
                 };
-                json!(self.services.storage.set_nvapi(&environment_id, lock)?)
+                json!(
+                    self.services
+                        .wine
+                        .storage
+                        .set_nvapi(&environment_id, lock)?
+                )
             }
             Action::RegisterComponent(manifest) => {
-                json!(self.services.components.register(*manifest)?)
+                json!(self.services.wine.components.register(*manifest)?)
             }
             Action::ImportComponent { manifest_path } => {
-                json!(self.services.components.import(&manifest_path)?)
+                json!(self.services.wine.components.import(&manifest_path)?)
             }
-            Action::InstallComponent(request) => json!(self.services.components.install(request)?),
+            Action::InstallComponent(request) => {
+                json!(self.services.wine.components.install(request)?)
+            }
             Action::InstallPinnedComponent {
                 key,
                 expected_sha256,
                 local_archive,
             } => json!(
                 self.services
+                    .wine
                     .components
                     .install_pinned(InstallRequest { key, local_archive }, &expected_sha256)?
             ),
             Action::ImportLocalRunner(request) => {
-                json!(self.services.components.import_local_runner(request)?)
+                json!(self.services.wine.components.import_local_runner(request)?)
             }
-            Action::ListInstallTasks => json!(self.services.components.tasks()?),
-            Action::CancelInstall { task_id } => json!(self.services.components.cancel(&task_id)?),
+            Action::ListInstallTasks => json!(self.services.wine.components.tasks()?),
+            Action::CancelInstall { task_id } => {
+                json!(self.services.wine.components.cancel(&task_id)?)
+            }
             Action::StartSession(request) => self.launch(request)?,
             Action::SetLaunchSettings {
                 environment_id,
@@ -899,6 +984,7 @@ impl Core {
                 if let Some(id) = default_runner.as_ref().and_then(|p| p.runtime_id.as_ref())
                     && !self
                         .services
+                        .wine
                         .runtime
                         .discover()?
                         .iter()
@@ -909,7 +995,7 @@ impl Core {
                         "Selected Wine runner is unavailable",
                     ));
                 }
-                json!(self.services.storage.set_launch_settings(
+                json!(self.services.wine.storage.set_launch_settings(
                     &environment_id,
                     settings,
                     sync,
@@ -921,13 +1007,19 @@ impl Core {
                 settings,
             } => json!(
                 self.services
+                    .wine
                     .storage
                     .update_application_settings(&application_id, settings)?
             ),
             Action::LaunchTool(request) => self.launch_tool(request)?,
-            Action::ListApplications => json!(self.services.storage.applications()?),
+            Action::ListApplications => json!(self.services.wine.storage.applications()?),
             Action::RegisterApplication { name, launch } => {
-                json!(self.services.storage.register_application(&name, launch)?)
+                json!(
+                    self.services
+                        .wine
+                        .storage
+                        .register_application(&name, launch)?
+                )
             }
             Action::UpdateApplication {
                 application_id,
@@ -935,17 +1027,22 @@ impl Core {
             } => {
                 json!(
                     self.services
+                        .wine
                         .storage
                         .update_application(&application_id, edit)?
                 )
             }
             Action::RemoveApplication { application_id } => {
-                self.services.storage.remove_application(&application_id)?;
+                self.services
+                    .wine
+                    .storage
+                    .remove_application(&application_id)?;
                 json!(true)
             }
             Action::LaunchApplication { application_id } => {
                 let app = self
                     .services
+                    .wine
                     .storage
                     .applications()?
                     .into_iter()
@@ -959,6 +1056,7 @@ impl Core {
                 // still fresh. Direct StartSession requests remain strict.
                 if let Some(bound) = self
                     .services
+                    .wine
                     .storage
                     .list()?
                     .into_iter()
@@ -970,34 +1068,34 @@ impl Core {
                 self.launch(request)?
             }
             Action::WindowsProcesses { session_id } => {
-                json!(self.services.process.windows_processes(&session_id)?)
+                json!(self.services.wine.process.windows_processes(&session_id)?)
             }
             Action::TerminateWindowsProcess {
                 session_id,
                 pid,
                 creation_time,
             } => {
-                self.services.process.terminate_windows_process(
+                self.services.wine.process.terminate_windows_process(
                     &session_id,
                     pid,
                     &creation_time,
                 )?;
                 json!(true)
             }
-            Action::ListSessions => json!(self.services.process.list()?),
+            Action::ListSessions => json!(self.services.wine.process.list()?),
             Action::PrefixDiagnostics { environment_id } => {
-                let prefix = self.services.storage.prefix(&environment_id)?;
-                json!(self.services.runtime.prefix_diagnostics(&prefix)?)
+                let prefix = self.services.wine.storage.prefix(&environment_id)?;
+                json!(self.services.wine.runtime.prefix_diagnostics(&prefix)?)
             }
             Action::VerifyPrefixRecovery { environment_id } => {
-                let prefix = self.services.storage.prefix(&environment_id)?;
-                json!(self.services.runtime.verify_prefix_recovery(&prefix)?)
+                let prefix = self.services.wine.storage.prefix(&environment_id)?;
+                json!(self.services.wine.runtime.verify_prefix_recovery(&prefix)?)
             }
             Action::SessionLogs { session_id, after } => {
-                json!(self.services.process.logs(&session_id, after)?)
+                json!(self.services.wine.process.logs(&session_id, after)?)
             }
             Action::StopSession { session_id, mode } => {
-                json!(self.services.process.stop(&session_id, mode)?)
+                json!(self.services.wine.process.stop(&session_id, mode)?)
             }
             Action::RenameEnvironment {
                 environment_id,
@@ -1005,13 +1103,14 @@ impl Core {
             } => {
                 json!(
                     self.services
+                        .wine
                         .storage
                         .rename_environment(&environment_id, &name)?
                 )
             }
-            Action::ListEnvironments => json!(self.services.storage.list()?),
+            Action::ListEnvironments => json!(self.services.wine.storage.list()?),
             Action::CreateEnvironment { name, template } => {
-                json!(self.services.storage.create(&name, template)?)
+                json!(self.services.wine.storage.create(&name, template)?)
             }
         })
     }

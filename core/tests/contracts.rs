@@ -75,16 +75,17 @@ impl PlatformLifecycle for MockHost {
 #[test]
 fn protocol_accepts_independent_provider_implementations() {
     let core = Core::new(Services {
-        #[cfg(target_os = "linux")]
         pocketnt: None,
-        runtime: Box::new(MockRuntime),
-        components: Box::new(wine_cellar_core::components::NoComponents),
-        storage: Box::new(MockStorage::default()),
-        snapshots: Box::new(wine_cellar_core::snapshots::NoSnapshots),
-        display: Box::new(MockHost),
+        wine: WineServices {
+            runtime: Box::new(MockRuntime),
+            components: Box::new(wine_cellar_core::components::NoComponents),
+            storage: Box::new(MockStorage::default()),
+            snapshots: Box::new(wine_cellar_core::snapshots::NoSnapshots),
+            display: Box::new(MockHost),
+            process: Box::new(MockHost),
+        },
         input: Box::new(MockHost),
         audio: Box::new(MockHost),
-        process: Box::new(MockHost),
         lifecycle: Box::new(MockHost),
         host: Box::new(MockHost),
     });
@@ -93,6 +94,14 @@ fn protocol_accepts_independent_provider_implementations() {
         call(json!({"api_version":1,"id":1,"method":"hello"}))["result"]["platform"],
         "mock"
     );
+    let engines = call(json!({"api_version":1,"id":10,"method":"list_engines"}));
+    assert_eq!(engines["result"][0]["engine"], "wine");
+    assert_eq!(engines["result"][0]["environment_format"], "wine_prefix");
+    assert_eq!(engines["result"][1]["engine"], "pocketnt");
+    assert_eq!(engines["result"][1]["available"], false);
+    let unsupported = call(json!({"api_version":1,"id":11,"method":"pocketnt_overview"}));
+    assert_eq!(unsupported["status"], "error");
+    assert_eq!(unsupported["error"]["code"], "unsupported");
     assert_eq!(
         call(json!({"api_version":1,"id":2,"method":"list_runtimes"}))["result"][0]["id"],
         "mock"

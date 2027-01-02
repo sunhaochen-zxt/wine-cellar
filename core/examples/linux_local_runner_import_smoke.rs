@@ -81,6 +81,6 @@ fn main() {
     drop(input);
     assert!(child.wait().unwrap().success());
     let services = platform_linux::services(root);
-    services.runtime.validate_managed(&runtime_id).unwrap();
+    services.wine.runtime.validate_managed(&runtime_id).unwrap();
     println!("LOCAL_RUNNER_DISCOVERY_AND_VERSION_PROBE_PASS {runtime_id}");
 }

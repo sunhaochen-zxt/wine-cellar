@@ -4,7 +4,7 @@
 use crate::{components::ComponentService, domain::*, launch::SessionPlan};
 use std::path::PathBuf;
 
-pub trait RuntimeService: Send + Sync {
+pub trait WineRuntimeService: Send + Sync {
     fn configure_prefix(
         &self,
         _prefix: &std::path::Path,
@@ -120,6 +120,8 @@ pub trait RuntimeService: Send + Sync {
         ))
     }
 }
+pub use WineRuntimeService as RuntimeService;
+
 pub trait StorageService: Send + Sync {
     fn program_discovery_available(&self) -> bool {
         false
@@ -341,17 +343,31 @@ pub trait CapabilityService: Send + Sync {
     fn platform(&self) -> (&str, &str);
 }
 
-pub struct Services {
-    #[cfg(target_os = "linux")]
-    pub pocketnt: Option<crate::pocketnt_linux::PocketNt>,
-    pub runtime: Box<dyn RuntimeService>,
+/// Wine-specific services. A PocketNT rootfs is never handed to these operations.
+pub struct WineServices {
+    pub runtime: Box<dyn WineRuntimeService>,
     pub components: Box<dyn ComponentService>,
     pub storage: Box<dyn StorageService>,
     pub snapshots: Box<dyn crate::snapshots::SnapshotService>,
     pub display: Box<dyn DisplayService>,
+    pub process: Box<dyn ProcessService>,
+}
+
+pub struct Services {
+    pub wine: WineServices,
+    pub pocketnt: Option<Box<dyn crate::engines::pocketnt::PocketNtService>>,
     pub input: Box<dyn InputService>,
     pub audio: Box<dyn AudioService>,
-    pub process: Box<dyn ProcessService>,
     pub lifecycle: Box<dyn PlatformLifecycle>,
     pub host: Box<dyn CapabilityService>,
+}
+
+impl Services {
+    pub fn engines(&self) -> Vec<crate::engines::EngineDescriptor> {
+        use crate::engines::EngineDescriptor;
+        vec![
+            EngineDescriptor::wine(),
+            EngineDescriptor::pocketnt(self.pocketnt.is_some()),
+        ]
+    }
 }

@@ -1023,6 +1023,10 @@ There is no automatic snapshot, scheduling, deletion, or migration.
 ## PocketNT Alpha (Linux only)
 
 Separate runtime family with fixed engine binding and isolated Bottle records.
+`list_engines` returns descriptors including `engine`, `label`,
+`stage`, `available` and `environment_format`. Hello advertises
+`pocketnt_engine` when an optional host adapter is registered. These
+are discovery hints, not claims of successful Windows initialization.
 Requests use the existing API envelope. No Wine prefix or runner operation
 accepts PocketNT IDs. See [POCKETNT_ALPHA.md](POCKETNT_ALPHA.md).
 

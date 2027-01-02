@@ -1041,7 +1041,7 @@ mod tests {
     fn core(data: &Path, server: &Server) -> Core {
         use super::super::{ComponentManager, Store};
         let mut services = crate::platform_linux::services(data.into());
-        services.components = Box::new(ComponentManager {
+        services.wine.components = Box::new(ComponentManager {
             store: Arc::new(Store {
                 data: data.into(),
                 downloader: Box::new(LinuxCurl {

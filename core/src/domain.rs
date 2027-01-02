@@ -8,6 +8,8 @@ pub const SCHEMA_VERSION: u32 = 7;
 #[serde(rename_all = "snake_case")]
 pub enum Feature {
     RuntimeDiscovery,
+    #[serde(rename = "pocketnt_engine")]
+    PocketNtEngine,
     PrefixStorage,
     Snapshots,
     ManagedDeletion,

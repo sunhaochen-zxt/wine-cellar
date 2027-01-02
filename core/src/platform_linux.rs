@@ -602,18 +602,20 @@ impl CapabilityService for LinuxHost {
 }
 pub fn services(root: PathBuf) -> Services {
     Services {
-        pocketnt: Some(crate::pocketnt_linux::PocketNt::new(root.clone())),
-        runtime: Box::new(LinuxRuntime { root: root.clone() }),
-        components: Box::new(crate::component_store::ComponentManager::new(root.clone())),
-        snapshots: Box::new(crate::snapshot_linux::LinuxSnapshots::new(
-            root.clone(),
-            std::sync::Arc::new(LinuxRuntime { root: root.clone() }),
-        )),
-        storage: Box::new(JsonStorage::new(root.clone())),
-        display: Box::new(LinuxDisplay),
+        pocketnt: Some(Box::new(crate::pocketnt_linux::PocketNt::new(root.clone()))),
+        wine: WineServices {
+            runtime: Box::new(LinuxRuntime { root: root.clone() }),
+            components: Box::new(crate::component_store::ComponentManager::new(root.clone())),
+            snapshots: Box::new(crate::snapshot_linux::LinuxSnapshots::new(
+                root.clone(),
+                std::sync::Arc::new(LinuxRuntime { root: root.clone() }),
+            )),
+            storage: Box::new(JsonStorage::new(root.clone())),
+            display: Box::new(LinuxDisplay),
+            process: Box::new(LinuxProcesses::new(root)),
+        },
         input: Box::new(DeferredInput),
         audio: Box::new(DeferredAudio),
-        process: Box::new(LinuxProcesses::new(root)),
         lifecycle: Box::new(DeferredLifecycle),
         host: Box::new(LinuxHost),
     }

@@ -1627,7 +1627,7 @@ class _CellarHomeState extends State<CellarHome> {
   );
 
   List<Widget> _environmentPanel() => [
-    if (widget.client is PocketNtClient && _host?.platform == 'linux')
+    if (widget.client is PocketNtClient && _supports('pocketnt_engine'))
       Card(
         child: ListTile(
           leading: const CellarIconBadge(Icons.desktop_windows),

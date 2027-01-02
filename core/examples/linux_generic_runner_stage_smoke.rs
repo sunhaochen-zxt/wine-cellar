@@ -149,6 +149,7 @@ fn main() {
     let services = platform_linux::services(data);
     for (id, runtime_id) in ids {
         services
+            .wine
             .runtime
             .validate_managed(&runtime_id)
             .unwrap_or_else(|err| panic!("{id} version probe failed: {err:?}"));

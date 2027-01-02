@@ -67,14 +67,35 @@ Candidate references to review and test, not fixed dependencies:
 
 ### Runtime families
 
-Wine remains the full-featured provider and owns its existing prefix model.
-PocketNT is a separate Linux Alpha engine service exposed through the same
-private core protocol and Flutter navigation. It owns its own fixed-engine
-Bottle records and rootfs directories. Its official release is independently
-versioned and verified; the provider invokes the upstream desktop or console
-with an explicit root. Native window/session setup and Windows-license consent
-remain upstream. Wine-specific operations cannot target PocketNT IDs. Cross-
-engine migration is not implemented. No upstream source is embedded.
+The shared core recognizes typed `EngineKind` values, distinct from
+runner versions. The protocol exposes `list_engines` and the Hello
+capability `pocketnt_engine`; availability means a provider is registered,
+not that its runner or Windows rootfs is installed.
+
+- `contracts::Services` owns the registered engines and host capability
+  services. `WineServices` explicitly groups all Wine-only prefix,
+  component, launch, process and snapshot operations. Its runtime contract
+  is `WineRuntimeService` (the original name is a source-level alias so
+  existing Wine helper modules remain compatible).
+- `engines::pocketnt::PocketNtService` is platform-neutral; its typed
+  Bottle records, overview and launch mode use no Wine terms. Linux's
+  implementation in `pocketnt_linux/` separates release catalog and
+  installation (`runners.rs`), fixed-engine rootfs metadata
+  (`bottles.rs`), launcher/session ownership (`sessions.rs`), and
+  orchestration (`mod.rs`). Programs use the upstream desktop and its
+  license/setup flow. No PocketNT upstream source is embedded.
+- Flutter shares navigation and transport. Wine-specific panels and the
+  optional PocketNT panel remain distinct while capability support differs.
+
+Existing Wine metadata and PocketNT Alpha wire methods are preserved.
+PocketNT Bottle metadata still serializes `engine: "pocketnt"`, and
+Wine operations cannot target these IDs. No cross-engine conversion or
+automatic migration. Official archive publication and active-session ownership
+are separate locks: downloading a provider does not acquire Wine's
+component gate. The per-Bottle launcher lease is held while the manager
+tracks the child; it is not a security sandbox or protection against an
+unmanaged upstream process or a manager crash. Engine-specific settings
+must be routed through the appropriate provider.
 
 ## 4. Data model and component catalog
 

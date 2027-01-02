@@ -17,6 +17,7 @@ pub mod domain;
 pub mod dxvk_activation;
 #[cfg(unix)]
 pub mod dxvk_integrity;
+pub mod engines;
 #[cfg(target_os = "linux")]
 pub mod game_tools;
 pub mod launch;

@@ -26,6 +26,10 @@ with tempfile.TemporaryDirectory(prefix="cellar-pocketnt-smoke-") as dest:
         return r.get("result", r.get("error"))
 
     try:
+        engines = call("list_engines")
+        assert [e["engine"] for e in engines] == ["wine", "pocketnt"]
+        assert all(e["available"] for e in engines)
+        assert [e["environment_format"] for e in engines] == ["wine_prefix", "windows_rootfs"]
         overview = call("pocketnt_overview")
         assert not overview["installed"]
         a = call("pocketnt_create", {"name": "First"})
