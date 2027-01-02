@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'package:material_ui/material_ui.dart';
 
+import 'cellar_icons.dart';
+
 import 'cellar_localizations.dart';
 
 import 'cellar_theme.dart';
+import 'cellar_expressive.dart';
 import 'core/models.dart';
 
-IconData bottleIcon(EnvironmentTemplate template) => switch (template) {
-  EnvironmentTemplate.gaming => Icons.sports_esports_outlined,
-  EnvironmentTemplate.application => Icons.apps_rounded,
-  EnvironmentTemplate.custom => Icons.science_outlined,
+CellarIcons bottleIcon(EnvironmentTemplate template) => switch (template) {
+  EnvironmentTemplate.gaming => CellarIcons.sportsEsportsOutlined,
+  EnvironmentTemplate.application => CellarIcons.appsRounded,
+  EnvironmentTemplate.custom => CellarIcons.scienceOutlined,
 };
 
 /// A list entry opens its own management page, rather than exposing operations.
@@ -20,6 +23,8 @@ class BottleListCard extends StatelessWidget {
     required this.running,
     required this.programCount,
     required this.onOpen,
+    this.compact = false,
+    this.selected = false,
     super.key,
   });
 
@@ -27,14 +32,30 @@ class BottleListCard extends StatelessWidget {
   final String runner;
   final int running, programCount;
   final VoidCallback onOpen;
+  final bool compact, selected;
 
   @override
-  Widget build(BuildContext context) => Card(
+  Widget build(BuildContext context) => CellarExpressiveCard(
+    onPressed: onOpen,
+    selected: selected,
+    compact: compact,
     child: ListTile(
       key: ValueKey('open-bottle-${bottle.id}'),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      leading: CellarIconBadge(bottleIcon(bottle.template), size: 48),
-      title: Text(bottle.name, style: Theme.of(context).textTheme.titleMedium),
+      contentPadding: EdgeInsets.symmetric(
+        horizontal: compact ? 12 : 16,
+        vertical: compact ? 6 : 10,
+      ),
+      leading: CellarIconBadge(
+        bottleIcon(bottle.template),
+        size: compact ? 40 : 52,
+        emphasized: selected,
+      ),
+      title: Text(
+        bottle.name,
+        style: Theme.of(context).textTheme.titleMedium,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
       subtitle: Padding(
         padding: const EdgeInsets.only(top: 6),
         child: Wrap(
@@ -53,15 +74,16 @@ class BottleListCard extends StatelessWidget {
                   ? context.tr("Stopped")
                   : context.tr("{0} running", [running]),
               icon: running == 0
-                  ? Icons.stop_circle_outlined
-                  : Icons.play_circle_outline,
+                  ? CellarIcons.stopCircleOutlined
+                  : CellarIcons.playCircleOutline,
               positive: running > 0,
             ),
           ],
         ),
       ),
-      trailing: const Icon(Icons.chevron_right),
-      onTap: onOpen,
+      trailing: CellarIcon(
+        selected ? CellarIcons.checkCircleOutline : CellarIcons.chevronRight,
+      ),
     ),
   );
 }
@@ -78,7 +100,7 @@ class BottleAction extends StatelessWidget {
   });
 
   final String title, description;
-  final IconData icon;
+  final CellarIcons icon;
   final VoidCallback? onTap;
   final bool destructive;
 
@@ -90,13 +112,13 @@ class BottleAction extends StatelessWidget {
     return Tooltip(
       message: title,
       child: ListTile(
-        leading: Icon(icon, color: color),
+        leading: CellarIcon(icon, color: color),
         title: Text(
           title,
           style: TextStyle(color: color, fontWeight: FontWeight.w500),
         ),
         subtitle: Text(description),
-        trailing: const Icon(Icons.chevron_right, size: 20),
+        trailing: const CellarIcon(CellarIcons.chevronRight, size: 20),
         enabled: onTap != null,
         onTap: onTap,
       ),
@@ -114,25 +136,28 @@ class BottleActionGroup extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       Padding(
-        padding: const EdgeInsets.fromLTRB(4, 12, 4, 8),
+        padding: const EdgeInsets.fromLTRB(8, 20, 8, 10),
         child: Text(
           title,
-          style: Theme.of(context).textTheme.titleMedium
-              ?.copyWith(fontWeight: FontWeight.w600),
+          style: Theme.of(context).textTheme.titleLarge
+              ?.copyWith(fontWeight: FontWeight.w500),
         ),
       ),
-      Card(
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (var i = 0; i < actions.length; i++) ...[
-              if (i > 0) const Divider(height: 1, indent: 52),
-              actions[i],
-            ],
-          ],
+      for (var i = 0; i < actions.length; i++)
+        Padding(
+          padding: EdgeInsets.only(bottom: i == actions.length - 1 ? 0 : 2),
+          child: Material(
+            color: Theme.of(context).colorScheme.surfaceContainerLow,
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(i == 0 ? 26 : 7),
+                bottom: Radius.circular(i == actions.length - 1 ? 26 : 7),
+              ),
+            ),
+            child: actions[i],
+          ),
         ),
-      ),
     ],
   );
 }

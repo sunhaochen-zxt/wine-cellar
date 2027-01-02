@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:wine_cellar/core/models.dart';
 import 'package:wine_cellar/main.dart';
+import 'package:wine_cellar/cellar_expressive.dart';
 
 import 'widget_test.dart' show MockCellar, openBottle;
 
@@ -95,12 +96,15 @@ void main() {
       await tester.pumpWidget(CellarApp(client: mock));
       await tester.pumpAndSettle();
       await openBottle(tester, env.id);
-      final run = find.widgetWithText(FilledButton, 'Run EXE');
-      expect(tester.widget<FilledButton>(run).onPressed, isNotNull);
+      final run = find.widgetWithText(CellarExpressiveAction, 'Run EXE');
+      expect(tester.widget<CellarExpressiveAction>(run).onPressed, isNotNull);
       await tester.tap(find.text('Library').first);
       await tester.pumpAndSettle();
-      final launch = find.widgetWithText(FilledButton, 'Launch');
-      expect(tester.widget<FilledButton>(launch).onPressed, isNotNull);
+      final launch = find.widgetWithText(CellarExpressiveAction, 'Launch');
+      expect(
+        tester.widget<CellarExpressiveAction>(launch).onPressed,
+        isNotNull,
+      );
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );

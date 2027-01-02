@@ -835,7 +835,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Sessions'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('interrupted ·'), findsOneWidget);
+      expect(find.text('interrupted'), findsOneWidget);
+      expect(find.text('System wine'), findsOneWidget);
       expect(find.text('Force-stop Bottle'), findsNothing);
       await tester.tap(find.text('Prefix diagnostics'));
       await tester.pumpAndSettle();
@@ -1046,6 +1047,9 @@ void main() {
     expect(mock.lastTool!.environmentId, 'tools');
     expect(mock.lastTool!.runtimeId, 'managed-test');
     expect(mock.lastTool!.kind, NativeToolKind.winecfg);
+    expect(find.textContaining('Fixture output'), findsNothing);
+    await tester.tap(find.text('View logs').last);
+    await tester.pumpAndSettle();
     expect(find.textContaining('Fixture output'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -1243,6 +1247,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(mock.sessions.single.executable, '/test/Office.exe');
     expect(find.text('Exit code: 0'), findsOneWidget);
+    expect(find.textContaining('Fixture output'), findsNothing);
+    await tester.tap(find.text('View logs').last);
+    await tester.pumpAndSettle();
     expect(find.textContaining('Fixture output'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -1743,8 +1750,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(mock.environments.single.defaultRuntimeId, 'managed-default');
       expect(mock.environments.single.managedRuntimeId, isNull);
-      expect(find.textContaining('Default: Preferred Wine'), findsOneWidget);
+      expect(find.text('Default: Preferred Wine'), findsOneWidget);
       await tester.ensureVisible(find.text('Run EXE'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Run EXE'));
       await tester.pumpAndSettle();
       expect(find.text('Preferred Wine'), findsOneWidget);
@@ -1826,7 +1834,7 @@ void main() {
       await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
       expect(mock.environments.single.id, env.id);
-      expect(find.text('Renamed environment'), findsOneWidget);
+      expect(find.text('Renamed environment'), findsWidgets);
       await tester.tap(find.text('Library'));
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Edit shortcut'));

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import 'package:material_ui/material_ui.dart';
 
+import 'cellar_icons.dart';
+
 import 'cellar_localizations.dart';
 
 import 'core/client.dart';
@@ -81,7 +83,7 @@ class _UpstreamReleaseDialogState extends State<UpstreamReleaseDialog> {
             const SizedBox(height: 12),
             FilledButton.tonalIcon(
               onPressed: _busy ? null : _check,
-              icon: const Icon(Icons.public),
+              icon: const CellarIcon(CellarIcons.public),
               label: Text(context.tr("Check official release")),
             ),
             if (_busy) const LinearProgressIndicator(),

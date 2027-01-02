@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:wine_cellar/main.dart';
+import 'package:wine_cellar/cellar_expressive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:wine_cellar/core/android_client.dart';
 import 'package:wine_cellar/core/models.dart';
@@ -96,7 +97,7 @@ void main() {
       final calls = <MethodCall>[];
       messenger.setMockMethodCallHandler(channel, (call) async {
         calls.add(call);
-        if (call.method == 'androidRunnerCatalog')
+        if (call.method == 'androidRunnerCatalog') {
           return [
             {
               'id': 'x86',
@@ -140,8 +141,10 @@ void main() {
               'runtimeId': null,
             },
           ];
-        if (call.method == 'downloadAndroidRunner')
+        }
+        if (call.method == 'downloadAndroidRunner') {
           return '/private/${call.arguments}';
+        }
         final req = jsonDecode(call.arguments as String) as Map;
         expect(req['method'], 'install_runtime_archive');
         expect(req['params']['archive_path'], '/private/x86');
@@ -175,7 +178,7 @@ void main() {
     'Android preview uses shared Bottle UI and hides unsupported component operations',
     (tester) async {
       messenger.setMockMethodCallHandler(channel, (call) async {
-        if (call.method == 'androidRunnerCatalog')
+        if (call.method == 'androidRunnerCatalog') {
           return [
             {
               'id': 'arm',
@@ -209,6 +212,7 @@ void main() {
               'runtimeId': null,
             },
           ];
+        }
         final req = jsonDecode(call.arguments as String) as Map;
         final dynamic result;
         switch (req['method']) {
@@ -246,15 +250,17 @@ void main() {
       expect(find.text('Android test'), findsOneWidget);
       await tester.tap(find.text('Android test'));
       await tester.pumpAndSettle();
-      final run = tester.widget<FilledButton>(
-        find.widgetWithText(FilledButton, 'Run EXE'),
+      final run = tester.widget<CellarExpressiveAction>(
+        find.widgetWithText(CellarExpressiveAction, 'Run EXE'),
       );
       expect(run.onPressed, isNull);
-      await tester.tap(find.byIcon(Icons.inventory_2_outlined));
+      await tester.tap(find.text('Components'));
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<NavigationRail>(find.byType(NavigationRail))
+            .widget<CellarExpressiveNavigation>(
+              find.byType(CellarExpressiveNavigation),
+            )
             .selectedIndex,
         2,
       );
@@ -266,6 +272,118 @@ void main() {
       expect(find.text('DXVK · Direct3D 8–11'), findsOneWidget);
       expect(find.text('DXVK 3.2.1'), findsOneWidget);
       expect(find.widgetWithText(FilledButton, 'Download'), findsNWidgets(3));
+    },
+  );
+  testWidgets(
+    'Android diagnostics keep complete record boundaries and preserve retained stdout',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'waylandProbeAvailable') return false;
+        final req = jsonDecode(call.arguments as String) as Map;
+        final result = switch (req['method']) {
+          'hello' => {
+            'platform': 'android',
+            'architecture': 'aarch64',
+            'capabilities': [
+              {
+                'feature': 'runtime_discovery',
+                'available': true,
+                'detail': 'Bionic',
+              },
+            ],
+          },
+          'list_environments' => [
+            {'id': 'b', 'name': 'Android Bottle', 'template': 'application'},
+          ],
+          'list_runtimes' => [
+            {'id': 'r', 'name': 'GameNative', 'executable': '/private/wine'},
+          ],
+          'list_sessions' => [
+            {
+              'id': 's',
+              'environment_id': 'b',
+              'runtime_id': 'r',
+              'executable': '/private/test.exe',
+              'processes': [],
+              'state': 'failed',
+              'error': {
+                'code': 'prefix_init_failed',
+                'message': 'wineboot failed\nFULL ERROR DETAILS',
+              },
+            },
+          ],
+          'session_logs' => {
+            'entries':
+                [
+                      for (final e in [
+                        (
+                          1,
+                          'wineboot',
+                          'stderr',
+                          '004c:err:loader:missing file',
+                        ),
+                        (
+                          2,
+                          'wineboot',
+                          'stderr',
+                          '0054:err:loader:missing file',
+                        ),
+                        (
+                          3,
+                          'wine',
+                          'stderr',
+                          '[BOX64] Warning, program break not found',
+                        ),
+                        (4, 'wine', 'retained-stdout', 'CELLAR_WINE_PE64=PASS'),
+                        (5, 'wineboot', 'retained-status', 'exit status: 53'),
+                        (6, 'wine', 'stderr', 'other debug output'),
+                      ])
+                        {
+                          'sequence': e.$1,
+                          'source': e.$2,
+                          'stream': e.$3,
+                          'text': e.$4,
+                        },
+                    ]
+                    .where(
+                      (e) =>
+                          (e['sequence'] as int) >
+                          (req['params']['after'] as int? ?? 0),
+                    )
+                    .toList(),
+            'dropped_before': 0,
+          },
+          _ => <dynamic>[],
+        };
+        return jsonEncode({
+          'api_version': 1,
+          'id': req['id'],
+          'status': 'ok',
+          'result': result,
+        });
+      });
+      await tester.pumpWidget(
+        CellarApp(client: AndroidCellarClient(channel: channel)),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sessions'));
+      await tester.pumpAndSettle();
+      expect(find.text('Bottle initialization failed'), findsOneWidget);
+      expect(find.textContaining('FULL ERROR DETAILS'), findsNothing);
+      final summary = find.text('Show diagnostic summary');
+      await tester.ensureVisible(summary);
+      await tester.pumpAndSettle();
+      await tester.tap(summary);
+      await tester.pumpAndSettle();
+      expect(find.text('Error · 2 occurrences'), findsOneWidget);
+      expect(find.text('CELLAR_WINE_PE64=PASS'), findsOneWidget);
+      expect(find.textContaining('exit status: 53'), findsOneWidget);
+      expect(find.textContaining('other debug output'), findsNothing);
+      expect(find.text('Copy diagnostic report'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 }

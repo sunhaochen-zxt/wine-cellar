@@ -2,11 +2,20 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
+import 'package:dynamic_color/dynamic_color.dart';
+
 import 'package:material_ui/material_ui.dart';
+
+import 'cellar_icons.dart';
 
 import 'cellar_localizations.dart';
 
 import 'cellar_theme.dart';
+import 'session_diagnostics.dart';
+import 'cellar_expressive.dart';
+import 'pocketnt_panel.dart';
+import 'core/pocketnt_client.dart';
 import 'bottle_widgets.dart';
 import 'component_storage_dialog.dart';
 import 'component_updates_dialog.dart';
@@ -111,32 +120,34 @@ class _CellarAppState extends State<CellarApp> {
   }
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: 'Wine Cellar',
-    debugShowCheckedModeBanner: false,
-    theme: cellarTheme(Brightness.light),
-    darkTheme: cellarTheme(Brightness.dark),
-    locale: _language.locale,
-    supportedLocales: CellarStrings.supportedLocales,
-    localizationsDelegates: const [
-      CellarStrings.delegate,
-      ...GlobalMaterialLocalizations.delegates,
-    ],
-    home: CellarHome(
-      client: widget.client,
-      openedFile: widget.openedFile,
-      language: _language,
-      onLanguageChanged: _changeLanguage,
+  Widget build(BuildContext context) => DynamicColorBuilder(
+    builder: (light, dark) => MaterialApp(
+      title: 'Wine Cellar',
+      debugShowCheckedModeBanner: false,
+      theme: cellarTheme(Brightness.light, systemScheme: light),
+      darkTheme: cellarTheme(Brightness.dark, systemScheme: dark),
+      locale: _language.locale,
+      supportedLocales: CellarStrings.supportedLocales,
+      localizationsDelegates: const [
+        CellarStrings.delegate,
+        ...GlobalMaterialLocalizations.delegates,
+      ],
+      home: CellarHome(
+        client: widget.client,
+        openedFile: widget.openedFile,
+        language: _language,
+        onLanguageChanged: _changeLanguage,
+      ),
     ),
   );
 }
 
 const _destinations = [
-  (Icons.apps_rounded, 'Library'),
-  (Icons.science_outlined, 'Bottles'),
-  (Icons.inventory_2_outlined, 'Components'),
-  (Icons.monitor_heart_outlined, 'Sessions'),
-  (Icons.settings_outlined, 'Settings'),
+  (CellarIcons.appsRounded, 'Library'),
+  (CellarIcons.scienceOutlined, 'Bottles'),
+  (CellarIcons.inventory2Outlined, 'Components'),
+  (CellarIcons.monitorHeartOutlined, 'Sessions'),
+  (CellarIcons.settingsOutlined, 'Settings'),
 ];
 
 class CellarHome extends StatefulWidget {
@@ -156,9 +167,14 @@ class CellarHome extends StatefulWidget {
   State<CellarHome> createState() => _CellarHomeState();
 }
 
+enum _EngineView { wine, pocketNt }
+
 class _CellarHomeState extends State<CellarHome> {
   int _selected = 1;
   String? _bottleId;
+  _EngineView _engineView = _EngineView.wine;
+  final _bottleSearch = TextEditingController();
+  final _pocketNtPanelKey = GlobalKey();
   CellarEnvironment? get _selectedBottle =>
       _environments.where((e) => e.id == _bottleId).firstOrNull;
 
@@ -170,6 +186,7 @@ class _CellarHomeState extends State<CellarHome> {
   void _openBottle(CellarEnvironment bottle) => setState(() {
     _selected = 1;
     _bottleId = bottle.id;
+    _engineView = _EngineView.wine;
   });
 
   void _backToBottles() => setState(() => _bottleId = null);
@@ -192,6 +209,7 @@ class _CellarHomeState extends State<CellarHome> {
 
   String? _logSession;
   SessionLogs? _logs;
+  bool _showRawLogs = false;
   Timer? _pollTimer;
   Future<void>? _sessionPoll;
   int _sessionGeneration = 0;
@@ -519,8 +537,7 @@ class _CellarHomeState extends State<CellarHome> {
       if (mounted) setState(() => _environments = environments);
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -569,8 +586,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -668,8 +684,7 @@ class _CellarHomeState extends State<CellarHome> {
       if (mounted) setState(() => _environments = environments);
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -759,8 +774,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -872,8 +886,7 @@ class _CellarHomeState extends State<CellarHome> {
           .showSnackBar(SnackBar(content: Text(context.tr("Bottle created"))));
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error.toString())));
+      showOperationError(context, error);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -922,7 +935,8 @@ class _CellarHomeState extends State<CellarHome> {
           : SessionLogs([
               for (final entry in previous?.entries ?? <SessionLogEntry>[])
                 if (entry.sequence > delta.droppedBefore) entry,
-              ...delta.entries,
+              for (final entry in delta.entries)
+                if (entry.sequence > after) entry,
             ], delta.droppedBefore);
       if (!mounted || generation != _sessionGeneration) return;
       setState(() {
@@ -997,8 +1011,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -1023,8 +1036,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -1063,8 +1075,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -1095,8 +1106,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -1139,8 +1149,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -1176,8 +1185,7 @@ class _CellarHomeState extends State<CellarHome> {
       await _openSession(await widget.client.launchTool(request));
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -1235,8 +1243,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -1248,6 +1255,7 @@ class _CellarHomeState extends State<CellarHome> {
       _selected = 3;
       _logSession = session.id;
       _logs = null;
+      _showRawLogs = false;
       _sessionError = null;
     });
     await _refreshSessions(force: true);
@@ -1261,8 +1269,7 @@ class _CellarHomeState extends State<CellarHome> {
       await _openSession(await widget.client.launchApplication(application.id));
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -1281,8 +1288,7 @@ class _CellarHomeState extends State<CellarHome> {
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -1344,8 +1350,7 @@ class _CellarHomeState extends State<CellarHome> {
       await _refreshSessions(force: true);
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+        showOperationError(context, error);
       }
     }
   }
@@ -1354,6 +1359,7 @@ class _CellarHomeState extends State<CellarHome> {
   void dispose() {
     _pollTimer?.cancel();
     _componentSearch.dispose();
+    _bottleSearch.dispose();
     unawaited(widget.client.close());
     super.dispose();
   }
@@ -1371,21 +1377,30 @@ class _CellarHomeState extends State<CellarHome> {
         },
         child: Scaffold(
           appBar: AppBar(
+            toolbarHeight: wide ? 66 : 68,
             leading: hasBottle
                 ? IconButton(
                     tooltip: context.tr("All Bottles"),
-                    icon: const Icon(Icons.arrow_back),
+                    icon: const CellarIcon(CellarIcons.arrowBack),
                     onPressed: _backToBottles,
                   )
                 : null,
             title: const Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                CellarIconBadge(Icons.wine_bar_rounded, size: 34),
+                CellarIconBadge(
+                  CellarIcons.wineBarRounded,
+                  size: 38,
+                  emphasized: true,
+                ),
                 SizedBox(width: 10),
-                Text(
-                  'Wine Cellar',
-                  style: TextStyle(fontWeight: FontWeight.w600),
+                Flexible(
+                  child: Text(
+                    'Wine Cellar',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w500),
+                  ),
                 ),
               ],
             ),
@@ -1396,48 +1411,48 @@ class _CellarHomeState extends State<CellarHome> {
                   child: Center(
                     child: CellarStatusPill(
                       '${_host!.platform} · ${_host!.architecture}',
-                      icon: Icons.computer,
+                      icon: CellarIcons.computer,
                     ),
                   ),
                 ),
               IconButton(
                 tooltip: context.tr("Refresh"),
                 onPressed: _loading ? null : _refresh,
-                icon: const Icon(Icons.refresh),
+                icon: const CellarIcon(CellarIcons.refresh),
               ),
             ],
           ),
           body: wide
               ? Row(
                   children: [
-                    NavigationRail(
-                      extended: constraints.maxWidth >= 1000,
+                    CellarExpressiveNavigation(
+                      rail: true,
+                      expanded: constraints.maxWidth >= 960,
                       selectedIndex: _selected,
-                      onDestinationSelected: _selectDestination,
+                      onSelected: _selectDestination,
                       destinations: [
-                        for (final d in _destinations)
-                          NavigationRailDestination(
-                            icon: Icon(d.$1),
-                            label: Text(context.tr(d.$2)),
-                          ),
+                        for (final d in _destinations) (d.$1, context.tr(d.$2)),
                       ],
                     ),
-                    const VerticalDivider(width: 1),
                     Expanded(child: body),
                   ],
                 )
-              : body,
+              : Material(
+                  color: Theme.of(context).colorScheme.surface,
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(28),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: body,
+                ),
           bottomNavigationBar: wide
               ? null
-              : NavigationBar(
+              : CellarExpressiveNavigation(
+                  rail: false,
                   selectedIndex: _selected,
-                  onDestinationSelected: _selectDestination,
+                  onSelected: _selectDestination,
                   destinations: [
-                    for (final d in _destinations)
-                      NavigationDestination(
-                        icon: Icon(d.$1),
-                        label: context.tr(d.$2),
-                      ),
+                    for (final d in _destinations) (d.$1, context.tr(d.$2)),
                   ],
                 ),
         ),
@@ -1453,10 +1468,10 @@ class _CellarHomeState extends State<CellarHome> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.error_outline, size: 40),
+              const CellarIcon(CellarIcons.errorOutline, size: 40),
               const SizedBox(height: 12),
               Text(context.tr("Unable to connect to the core")),
-              Text(_error!, textAlign: TextAlign.center),
+              CompactSessionError(_error!),
               const SizedBox(height: 12),
               FilledButton(
                 onPressed: _refresh,
@@ -1475,37 +1490,48 @@ class _CellarHomeState extends State<CellarHome> {
         final padding = constraints.maxWidth > 1240
             ? (constraints.maxWidth - 1200) / 2
             : constraints.maxWidth < 600
-            ? 12.0
+            ? 16.0
             : 24.0;
         final theme = Theme.of(context);
         const descriptions = [
           'Your saved Windows applications and launch settings.',
-          'Independent Wine prefixes. Open a Bottle to manage its programs and settings.',
+          'Independent environments for your Windows applications.',
           'Verified runners and graphics components, installed only on request.',
           'Running programs, diagnostics and local session history.',
           'Host capabilities and explicit desktop or storage settings.',
         ];
         final bottle = _selected == 1 ? _selectedBottle : null;
+        if (_selected == 1 &&
+            bottle == null &&
+            _engineView == _EngineView.pocketNt &&
+            _pocketNtAvailable) {
+          final wide = constraints.maxWidth >= 980;
+          final panel = PocketNtPanel(
+            key: _pocketNtPanelKey,
+            client: widget.client as PocketNtClient,
+            embedded: true,
+            showEmbeddedHeader: !wide,
+            engineSelector: wide ? null : _engineSelector(),
+          );
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (wide) _wideBottleHeader(),
+              // Preserve the running provider's widget state on resize.
+              Expanded(key: const ValueKey('pocketnt-provider'), child: panel),
+            ],
+          );
+        }
+        if (_selected == 1 && constraints.maxWidth >= 980) {
+          return _wideBottleWorkspace(bottle);
+        }
         return ListView(
           key: ValueKey(
             bottle == null ? 'destination-$_selected' : 'bottle-${bottle.id}',
           ),
           padding: EdgeInsets.fromLTRB(padding, 22, padding, 24),
           children: [
-            if (_androidMetadataOnly)
-              _Notice(
-                context.tr("Android development preview"),
-                context.tr(
-                  "Bottle metadata is available. Wine execution, graphics components and runtime sessions are not implemented yet.",
-                ),
-              ),
-            if (_host?.platform == 'android' && _supports('runtime_discovery'))
-              _Notice(
-                context.tr('Android development preview'),
-                context.tr(
-                  'Console sessions only. Graphical Windows applications, graphics and audio are not supported yet.',
-                ),
-              ),
+            ..._androidPreviewNotices(),
             if (bottle != null) ...[
               if (_loading) const LinearProgressIndicator(),
               _bottleDetail(bottle),
@@ -1514,7 +1540,7 @@ class _CellarHomeState extends State<CellarHome> {
                 context.tr(_destinations[_selected].$2),
                 style: theme.textTheme.headlineMedium?.copyWith(
                   fontWeight: FontWeight.w700,
-                  letterSpacing: -.4,
+                  letterSpacing: -.65,
                 ),
               ),
               const SizedBox(height: 4),
@@ -1542,6 +1568,123 @@ class _CellarHomeState extends State<CellarHome> {
           ],
         );
       },
+    );
+  }
+
+  List<Widget> _androidPreviewNotices() => [
+    if (_androidMetadataOnly)
+      _Notice(
+        context.tr("Android development preview"),
+        context.tr(
+          "Bottle metadata is available. Wine execution, graphics components and runtime sessions are not implemented yet.",
+        ),
+      ),
+    if (_androidHost && _supports('runtime_discovery') && _selected != 3)
+      _Notice(
+        context.tr('Android development preview'),
+        context.tr(
+          'Console sessions only. Graphical Windows applications, graphics and audio are not supported yet.',
+        ),
+      ),
+  ];
+
+  // Keep engine navigation in the same position across desktop providers.
+  Widget _wideBottleHeader() {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              context.tr('Bottles'),
+              style: theme.textTheme.headlineMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+                letterSpacing: -.65,
+              ),
+            ),
+          ),
+          if (_pocketNtAvailable) _engineSelector(),
+        ],
+      ),
+    );
+  }
+
+  /// Keep the selected Bottle and search state when resizing. The two panes
+  /// scroll independently; the compact route remains the existing detail page.
+  Widget _wideBottleWorkspace(CellarEnvironment? bottle) {
+    final theme = Theme.of(context);
+    return Column(
+      key: const ValueKey('bottle-workspace'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _wideBottleHeader(),
+        if (_loading) const LinearProgressIndicator(),
+        Expanded(
+          child: Row(
+            children: [
+              SizedBox(
+                width: 342,
+                child: ListView(
+                  key: const PageStorageKey('bottle-master-pane'),
+                  primary: false,
+                  padding: const EdgeInsets.fromLTRB(20, 12, 12, 24),
+                  children: [
+                    ..._androidPreviewNotices(),
+                    ..._environmentPanel(split: true),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 0, 16, 16),
+                  child: Material(
+                    color: theme.colorScheme.surface,
+                    borderRadius: BorderRadius.circular(32),
+                    clipBehavior: Clip.antiAlias,
+                    child: bottle == null
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const CellarIconBadge(
+                                    CellarIcons.scienceOutlined,
+                                    size: 64,
+                                  ),
+                                  const SizedBox(height: 16),
+                                  Text(
+                                    context.tr('Choose Bottle'),
+                                    style: theme.textTheme.titleLarge,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    context.tr(
+                                      'Independent environments for your Windows applications.',
+                                    ),
+                                    textAlign: TextAlign.center,
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                        : ListView(
+                            key: PageStorageKey('bottle-detail-${bottle.id}'),
+                            primary: false,
+                            padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+                            children: [_bottleDetail(bottle)],
+                          ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -1574,7 +1717,7 @@ class _CellarHomeState extends State<CellarHome> {
           onPressed: _loading || _environments.isEmpty
               ? null
               : _discoverPrograms,
-          icon: const Icon(Icons.search),
+          icon: const CellarIcon(CellarIcons.search),
           label: Text(context.tr("Discover installed programs")),
         ),
       ),
@@ -1589,83 +1732,202 @@ class _CellarHomeState extends State<CellarHome> {
   Widget _applicationCard(
     CellarApplication app, {
     bool showBottle = true,
-  }) => Card(
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    bool groupFirst = true,
+    bool groupLast = true,
+  }) {
+    final details = ListTile(
+      leading: const CellarIconBadge(CellarIcons.appsRounded),
+      title: Text(app.name, style: Theme.of(context).textTheme.titleMedium),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (showBottle)
+            Text(
+              _environments
+                      .where((env) => env.id == app.launch.environmentId)
+                      .firstOrNull
+                      ?.name ??
+                  context.tr("Bottle unavailable"),
+            ),
+          Text(
+            app.launch.executable,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
+      ),
+    );
+    final actions = Wrap(
+      alignment: WrapAlignment.end,
+      spacing: 4,
+      runSpacing: 4,
       children: [
-        ListTile(
-          leading: const CellarIconBadge(Icons.apps_rounded),
-          title: Text(app.name, style: Theme.of(context).textTheme.titleMedium),
-          subtitle: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (showBottle)
-                Text(
-                  _environments
-                          .where((env) => env.id == app.launch.environmentId)
-                          .firstOrNull
-                          ?.name ??
-                      context.tr("Bottle unavailable"),
-                ),
-              Text(
-                app.launch.executable,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-          ),
+        IconButton(
+          tooltip: context.tr("Edit shortcut"),
+          onPressed: _loading ? null : () => _editApplication(app),
+          icon: const CellarIcon(CellarIcons.editOutlined),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            children: [
-              IconButton(
-                tooltip: context.tr("Edit shortcut"),
-                onPressed: _loading ? null : () => _editApplication(app),
-                icon: const Icon(Icons.edit_outlined),
+        IconButton(
+          tooltip: context.tr("Launch overrides"),
+          onPressed: _loading ? null : () => _editApplicationSettings(app),
+          icon: const CellarIcon(CellarIcons.settings),
+        ),
+        if (widget.client is DesktopClient && _host?.platform == 'linux')
+          PopupMenuButton<String>(
+            tooltip: context.tr("Desktop integration"),
+            onSelected: (action) =>
+                _desktopAction(action, applicationId: app.id),
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                value: 'add',
+                child: Text(context.tr("Add desktop entry")),
               ),
-              IconButton(
-                tooltip: context.tr("Launch overrides"),
-                onPressed: _loading
-                    ? null
-                    : () => _editApplicationSettings(app),
-                icon: const Icon(Icons.settings),
-              ),
-              if (widget.client is DesktopClient && _host?.platform == 'linux')
-                PopupMenuButton<String>(
-                  tooltip: context.tr("Desktop integration"),
-                  onSelected: (action) =>
-                      _desktopAction(action, applicationId: app.id),
-                  itemBuilder: (_) => [
-                    PopupMenuItem(
-                      value: 'add',
-                      child: Text(context.tr("Add desktop entry")),
-                    ),
-                    PopupMenuItem(
-                      value: 'remove',
-                      child: Text(context.tr("Remove desktop entry")),
-                    ),
-                  ],
-                ),
-              IconButton(
-                tooltip: context.tr("Remove shortcut"),
-                onPressed: () => _removeSaved(app),
-                icon: const Icon(Icons.delete_outline),
-              ),
-              FilledButton.tonalIcon(
-                onPressed: _loading ? null : () => _launchSaved(app),
-                icon: const Icon(Icons.play_arrow),
-                label: Text(context.tr("Launch")),
+              PopupMenuItem(
+                value: 'remove',
+                child: Text(context.tr("Remove desktop entry")),
               ),
             ],
           ),
+        IconButton(
+          tooltip: context.tr("Remove shortcut"),
+          onPressed: () => _removeSaved(app),
+          icon: const CellarIcon(CellarIcons.deleteOutline),
+        ),
+        CellarExpressiveAction(
+          tonal: true,
+          onPressed: _loading ? null : () => _launchSaved(app),
+          icon: const CellarIcon(CellarIcons.playArrow),
+          label: Text(context.tr("Launch")),
         ),
       ],
+    );
+    return Card(
+      margin: EdgeInsets.only(bottom: groupLast ? 8 : 2),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(groupFirst ? 26 : 7),
+          bottom: Radius.circular(groupLast ? 26 : 7),
+        ),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth >= 640) {
+            return Row(
+              children: [
+                Expanded(child: details),
+                Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: actions,
+                ),
+              ],
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              details,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                child: actions,
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  bool get _pocketNtAvailable =>
+      widget.client is PocketNtClient && _supports('pocketnt_engine');
+
+  Widget _engineSelector() => Padding(
+    padding: const EdgeInsets.only(bottom: 16),
+    child: CellarEnginePicker<_EngineView>(
+      engines: [
+        (_EngineView.wine, CellarIcons.wineBarOutlined, 'Wine'),
+        if (_pocketNtAvailable)
+          (
+            _EngineView.pocketNt,
+            CellarIcons.desktopWindowsOutlined,
+            'PocketNT · Alpha',
+          ),
+      ],
+      selected: _pocketNtAvailable ? _engineView : _EngineView.wine,
+      onSelected: (selected) => setState(() {
+        _engineView = selected;
+        _bottleId = null;
+      }),
     ),
   );
 
-  List<Widget> _environmentPanel() => [
+  List<CellarEnvironment> get _visibleBottles {
+    final query = _bottleSearch.text.trim().toLowerCase();
+    return _environments
+        .where(
+          (b) =>
+              query.isEmpty ||
+              [
+                b.name,
+                _runnerLabel(b),
+                context.tr(b.template.label),
+              ].join(' ').toLowerCase().contains(query),
+        )
+        .toList();
+  }
+
+  /// Related actions are a connected pair, not three unequal chips.
+  /// The count lives below the search as non-interactive list metadata.
+  Widget _bottleActions() {
+    final hasImport = _supports('portable_backups');
+    final label = context.tr('New Bottle');
+    final importLabel = context.tr('Import backup');
+    final rounded = const Radius.circular(24);
+    final join = const Radius.circular(6);
+    ButtonStyle style({required bool first}) => FilledButton.styleFrom(
+      minimumSize: const Size(48, 48),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.horizontal(
+          left: first ? rounded : join,
+          right: first && hasImport ? join : rounded,
+        ),
+      ),
+    );
+    Widget buttonLabel(String text) =>
+        Text(text, maxLines: 1, overflow: TextOverflow.ellipsis);
+    return Row(
+      children: [
+        Expanded(
+          child: Tooltip(
+            message: label,
+            child: FilledButton.icon(
+              onPressed: _loading ? null : _create,
+              style: style(first: true),
+              icon: const CellarIcon(CellarIcons.add),
+              label: buttonLabel(label),
+            ),
+          ),
+        ),
+        if (hasImport) ...[
+          const SizedBox(width: 2),
+          Expanded(
+            child: Tooltip(
+              message: importLabel,
+              child: FilledButton.tonalIcon(
+                onPressed: _loading ? null : () => _portableBackup(null),
+                style: style(first: false),
+                icon: const CellarIcon(CellarIcons.fileDownload),
+                label: buttonLabel(importLabel),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  List<Widget> _environmentPanel({bool split = false}) => [
+    if (_pocketNtAvailable && !split) _engineSelector(),
+
     if (_pendingOpenFile != null)
       Card(
         child: ListTile(
@@ -1682,44 +1944,41 @@ class _CellarHomeState extends State<CellarHome> {
               IconButton(
                 tooltip: context.tr("Dismiss file"),
                 onPressed: () => setState(() => _pendingOpenFile = null),
-                icon: const Icon(Icons.close),
+                icon: const CellarIcon(CellarIcons.close),
               ),
             ],
           ),
         ),
       ),
-    Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        CellarStatusPill(
-          context.tr("{0} Bottles", [_environments.length]),
-          icon: Icons.folder_open_outlined,
-        ),
-        if (_host?.capabilities.any(
-              (c) => c.feature == 'portable_backups' && c.available,
-            ) ==
-            true) ...[
-          OutlinedButton.icon(
-            onPressed: _loading ? null : () => _portableBackup(null),
-            icon: const Icon(Icons.file_download),
-            label: Text(context.tr("Import backup")),
-          ),
-          const SizedBox(width: 8),
-        ],
-        FilledButton.icon(
-          onPressed: _loading ? null : _create,
-          icon: const Icon(Icons.add),
-          label: Text(context.tr("New Bottle")),
-        ),
-      ],
-    ),
+    _bottleActions(),
     const SizedBox(height: 16),
-    _Notice(
-      context.tr("Development preview"),
-      context.tr(
-        "Wine prefixes initialize on first launch. Wine programs can access host resources; a prefix is not a security sandbox. Only run trusted EXEs.",
+    if (_environments.length > 1 || _bottleSearch.text.isNotEmpty) ...[
+      TextField(
+        key: const ValueKey('bottle-search'),
+        controller: _bottleSearch,
+        onChanged: (_) => setState(() {}),
+        decoration: InputDecoration(
+          hintText: context.tr('Search Bottles'),
+          prefixIcon: const CellarIcon(CellarIcons.search),
+          suffixIcon: _bottleSearch.text.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: context.tr('Clear search'),
+                  onPressed: () => setState(_bottleSearch.clear),
+                  icon: const CellarIcon(CellarIcons.close),
+                ),
+        ),
+      ),
+      const SizedBox(height: 12),
+    ],
+    Padding(
+      padding: const EdgeInsets.fromLTRB(8, 3, 8, 10),
+      child: Text(
+        context.tr("{0} Bottles", [_environments.length]),
+        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+          fontWeight: FontWeight.w500,
+        ),
       ),
     ),
     if (_environments.isEmpty)
@@ -1727,14 +1986,28 @@ class _CellarHomeState extends State<CellarHome> {
         context.tr("Your cellar is empty"),
         context.tr("Create a Bottle to organize a future Windows application."),
       ),
-    for (final bottle in _environments)
+    if (_environments.isNotEmpty && _visibleBottles.isEmpty)
+      _Notice(
+        context.tr('No matching Bottles'),
+        context.tr('Try another search.'),
+      ),
+    for (final bottle in _visibleBottles)
       BottleListCard(
         bottle: bottle,
         runner: _runnerLabel(bottle),
         running: _bottleRunning(bottle),
         programCount: _bottlePrograms(bottle).length,
         onOpen: () => _openBottle(bottle),
+        compact: split,
+        selected: split && bottle.id == _bottleId,
       ),
+    const SizedBox(height: 8),
+    _Notice(
+      context.tr("Development preview"),
+      context.tr(
+        "Wine prefixes initialize on first launch. Wine programs can access host resources; a prefix is not a security sandbox. Only run trusted EXEs.",
+      ),
+    ),
   ];
 
   bool get _androidHost => _host?.platform == 'android';
@@ -1768,14 +2041,14 @@ class _CellarHomeState extends State<CellarHome> {
         context.tr(
           "Default runner, performance, synchronization and launch options",
         ),
-        Icons.settings_outlined,
+        CellarIcons.settingsOutlined,
         _loading ? null : () => _editEnvironmentSettings(bottle),
       ),
       if (bottle.managedRuntimeId != null && !_androidHost)
         BottleAction(
           context.tr("Switch Wine runner"),
           _runnerLabel(bottle),
-          Icons.swap_horiz,
+          CellarIcons.swapHoriz,
           idle ? () => _switchWine(bottle) : null,
         ),
       BottleAction(
@@ -1786,7 +2059,7 @@ class _CellarHomeState extends State<CellarHome> {
                 bottle.dxvk?.key.version ?? context.tr('builtin'),
                 bottle.nvapi?.key.version ?? context.tr('disabled'),
               ]),
-        Icons.tune,
+        CellarIcons.tune,
         _loading || _androidHost ? null : () => _selectGraphics(bottle),
       ),
       BottleAction(
@@ -1796,13 +2069,13 @@ class _CellarHomeState extends State<CellarHome> {
             : context.tr("VKD3D-Proton {0}", [
                 bottle.vkd3d?.key.version ?? context.tr('builtin'),
               ]),
-        Icons.sports_esports_outlined,
+        CellarIcons.sportsEsportsOutlined,
         _loading || _androidHost ? null : () => _selectD3d12(bottle),
       ),
       BottleAction(
         context.tr("Prefix drives and fonts"),
         context.tr("Drive mappings, Windows directories and fonts"),
-        Icons.folder_open_outlined,
+        CellarIcons.folderOpenOutlined,
         idle && ready && !_androidHost
             ? () => _prefixConfiguration(bottle)
             : null,
@@ -1812,14 +2085,14 @@ class _CellarHomeState extends State<CellarHome> {
       BottleAction(
         context.tr("Wine tools"),
         context.tr("Winecfg, registry editor, installer and other utilities"),
-        Icons.build_outlined,
+        CellarIcons.buildOutlined,
         ready && !_androidHost ? () => _nativeTools(bottle) : null,
       ),
       if (_diagnosticsAvailable || (_androidHost && ready))
         BottleAction(
           context.tr("Prefix diagnostics"),
           context.tr("Inspect interrupted sessions and recover idle prefixes"),
-          Icons.monitor_heart_outlined,
+          CellarIcons.monitorHeartOutlined,
           _loading ? null : () => _prefixDiagnostics(bottle.id),
         ),
     ]);
@@ -1827,27 +2100,27 @@ class _CellarHomeState extends State<CellarHome> {
       BottleAction(
         context.tr("Rename Bottle"),
         context.tr("Change the display name without moving files"),
-        Icons.edit_outlined,
+        CellarIcons.editOutlined,
         _loading ? null : () => _renameEnvironment(bottle),
       ),
       if (_supports('snapshots'))
         BottleAction(
           context.tr("Snapshots"),
           context.tr("Create or restore manual snapshots and manage versions"),
-          Icons.history,
+          CellarIcons.history,
           idle ? () => _snapshots(bottle) : null,
         ),
       if (_supports('portable_backups')) ...[
         BottleAction(
           context.tr("Export backup"),
           context.tr("Archive prefix data or export configuration"),
-          Icons.file_upload,
+          CellarIcons.fileUpload,
           idle ? () => _portableBackup(bottle) : null,
         ),
         BottleAction(
           context.tr("Duplicate Bottle"),
           context.tr("Create an independent copy"),
-          Icons.copy_outlined,
+          CellarIcons.copyOutlined,
           idle
               ? () => _portableBackup(bottle, initialOperation: 'duplicate')
               : null,
@@ -1857,7 +2130,7 @@ class _CellarHomeState extends State<CellarHome> {
         BottleAction(
           context.tr("Delete Bottle"),
           context.tr("Permanently remove this prefix and its shortcuts"),
-          Icons.delete_outline,
+          CellarIcons.deleteOutline,
           idle ? () => _deleteEnvironment(bottle) : null,
           destructive: true,
         ),
@@ -1867,15 +2140,23 @@ class _CellarHomeState extends State<CellarHome> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Card(
+          color: Theme.of(context).colorScheme.surfaceContainerHigh,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(30),
+          ),
           child: Padding(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(24),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    CellarIconBadge(bottleIcon(bottle.template), size: 60),
+                    CellarIconBadge(
+                      bottleIcon(bottle.template),
+                      size: 60,
+                      emphasized: true,
+                    ),
                     const SizedBox(width: 16),
                     Expanded(
                       child: Column(
@@ -1884,17 +2165,42 @@ class _CellarHomeState extends State<CellarHome> {
                           Text(
                             bottle.name,
                             style: Theme.of(context).textTheme.headlineMedium
-                                ?.copyWith(fontWeight: FontWeight.w700),
+                                ?.copyWith(
+                                  fontWeight: FontWeight.w500,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurface,
+                                ),
                           ),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 6),
                           Wrap(
                             spacing: 8,
                             runSpacing: 6,
                             children: [
-                              CellarStatusPill(
+                              Text(
                                 context.tr(bottle.template.label),
+                                style: TextStyle(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurface,
+                                ),
                               ),
-                              CellarStatusPill(_runnerLabel(bottle)),
+                              Text(
+                                '· Wine',
+                                style: TextStyle(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurface,
+                                ),
+                              ),
+                              Text(
+                                _runnerLabel(bottle),
+                                style: TextStyle(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurface,
+                                ),
+                              ),
                               CellarStatusPill(
                                 running == 0
                                     ? context.tr("Stopped")
@@ -1909,27 +2215,38 @@ class _CellarHomeState extends State<CellarHome> {
                   ],
                 ),
                 const SizedBox(height: 18),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    FilledButton.icon(
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final run = CellarExpressiveAction(
+                      prominent: true,
                       onPressed: ready ? () => _launch(bottle) : null,
-                      icon: const Icon(Icons.play_arrow),
+                      icon: const CellarIcon(CellarIcons.playArrow),
                       label: Text(context.tr("Run EXE")),
-                    ),
-                    if (running > 0)
-                      OutlinedButton.icon(
-                        onPressed: () => setState(() => _selected = 3),
-                        icon: const Icon(Icons.monitor_heart_outlined),
-                        label: Text(context.tr("View sessions")),
-                      ),
-                  ],
+                    );
+                    final sessions = TextButton.icon(
+                      onPressed: () => _selectDestination(3),
+                      icon: const CellarIcon(CellarIcons.monitorHeartOutlined),
+                      label: Text(context.tr("View sessions")),
+                    );
+                    if (constraints.maxWidth < 400) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [run, if (running > 0) sessions],
+                      );
+                    }
+                    return Wrap(
+                      spacing: 12,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [run, if (running > 0) sessions],
+                    );
+                  },
                 ),
               ],
             ),
           ),
         ),
+        const SizedBox(height: 14),
         Row(
           children: [
             Expanded(
@@ -1945,9 +2262,9 @@ class _CellarHomeState extends State<CellarHome> {
         if (_supports('program_discovery'))
           Align(
             alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
+            child: TextButton.icon(
               onPressed: _loading ? null : () => _discoverPrograms(bottle),
-              icon: const Icon(Icons.search),
+              icon: const CellarIcon(CellarIcons.search),
               label: Text(context.tr("Discover installed programs")),
             ),
           ),
@@ -1958,8 +2275,13 @@ class _CellarHomeState extends State<CellarHome> {
               "Run an EXE and save a shortcut, or discover installed programs in this Bottle.",
             ),
           ),
-        for (final program in programs)
-          _applicationCard(program, showBottle: false),
+        for (var i = 0; i < programs.length; i++)
+          _applicationCard(
+            programs[i],
+            showBottle: false,
+            groupFirst: i == 0,
+            groupLast: i == programs.length - 1,
+          ),
         LayoutBuilder(
           builder: (context, constraints) {
             if (constraints.maxWidth < 760) {
@@ -2010,7 +2332,7 @@ class _CellarHomeState extends State<CellarHome> {
     for (final runner in _runtimes)
       Card(
         child: ListTile(
-          leading: const Icon(Icons.check_circle_outline),
+          leading: const CellarIcon(CellarIcons.checkCircleOutline),
           title: Text(runner.name),
           subtitle: Text(context.tr('Installed Android runtime')),
         ),
@@ -2031,27 +2353,27 @@ class _CellarHomeState extends State<CellarHome> {
         children: [
           FilledButton.tonalIcon(
             onPressed: _importComponent,
-            icon: const Icon(Icons.add),
+            icon: const CellarIcon(CellarIcons.add),
             label: Text(context.tr("Import manifest")),
           ),
           FilledButton.tonalIcon(
             onPressed: _importLocalRunner,
-            icon: const Icon(Icons.file_open),
+            icon: const CellarIcon(CellarIcons.fileOpen),
             label: Text(context.tr("Import local Wine runner")),
           ),
           FilledButton.tonalIcon(
             onPressed: _componentStorage,
-            icon: const Icon(Icons.storage),
+            icon: const CellarIcon(CellarIcons.storage),
             label: Text(context.tr("Storage & removal")),
           ),
           FilledButton.tonalIcon(
             onPressed: _checkCatalogUpdates,
-            icon: const Icon(Icons.update),
+            icon: const CellarIcon(CellarIcons.update),
             label: Text(context.tr("Check catalog updates")),
           ),
           FilledButton.tonalIcon(
             onPressed: _downloadCache,
-            icon: const Icon(Icons.download_outlined),
+            icon: const CellarIcon(CellarIcons.downloadOutlined),
             label: Text(context.tr("Download cache")),
           ),
         ],
@@ -2076,7 +2398,7 @@ class _CellarHomeState extends State<CellarHome> {
                 '${task.key.id} ${task.key.version} · ${context.tr(task.phase)}',
               ),
               if (!task.status.terminal)
-                LinearProgressIndicator(
+                CellarExpressiveProgress(
                   value: task.totalBytes != null && task.totalBytes! > 0
                       ? (task.bytesProcessed / task.totalBytes!).clamp(0.0, 1.0)
                       : null,
@@ -2107,7 +2429,7 @@ class _CellarHomeState extends State<CellarHome> {
           ),
         ),
       ),
-    if (_componentError != null) Text(_componentError!),
+    if (_componentError != null) CompactSessionError(_componentError!),
     if (_components.isNotEmpty) ...[
       const SizedBox(height: 12),
       TextField(
@@ -2116,13 +2438,13 @@ class _CellarHomeState extends State<CellarHome> {
         onChanged: (_) => setState(() {}),
         decoration: InputDecoration(
           labelText: context.tr("Search components"),
-          prefixIcon: const Icon(Icons.search),
+          prefixIcon: const CellarIcon(CellarIcons.search),
           suffixIcon: _componentSearch.text.isEmpty
               ? null
               : IconButton(
                   tooltip: context.tr("Clear component search"),
                   onPressed: () => setState(_componentSearch.clear),
-                  icon: const Icon(Icons.close),
+                  icon: const CellarIcon(CellarIcons.close),
                 ),
         ),
       ),
@@ -2174,8 +2496,8 @@ class _CellarHomeState extends State<CellarHome> {
                 children: [
                   CellarIconBadge(
                     entry.kind == 'runner'
-                        ? Icons.terminal
-                        : Icons.layers_outlined,
+                        ? CellarIcons.terminal
+                        : CellarIcons.layersOutlined,
                     size: 38,
                   ),
                   const SizedBox(width: 10),
@@ -2214,7 +2536,7 @@ class _CellarHomeState extends State<CellarHome> {
               if (entry.installed) ...[
                 CellarStatusPill(
                   context.tr("Verified · staged"),
-                  icon: Icons.verified_outlined,
+                  icon: CellarIcons.verifiedOutlined,
                   positive: true,
                 ),
                 if (entry.kind == 'dxvk' ||
@@ -2248,7 +2570,7 @@ class _CellarHomeState extends State<CellarHome> {
               ] else if (!entry.hostCompatible)
                 CellarStatusPill(
                   context.tr("Incompatible host target"),
-                  icon: Icons.warning_amber_outlined,
+                  icon: CellarIcons.warningAmberOutlined,
                   warning: true,
                 )
               else
@@ -2300,60 +2622,124 @@ class _CellarHomeState extends State<CellarHome> {
     for (final runtime in _runtimes)
       Card(
         child: ListTile(
-          leading: const CellarIconBadge(Icons.terminal),
+          leading: const CellarIconBadge(CellarIcons.terminal),
           title: Text(runtime.name),
           subtitle: SelectableText(runtime.executable),
         ),
       ),
   ];
 
+  void _closeSessionLogs() => setState(() {
+    _logSession = null;
+    _logs = null;
+    _showRawLogs = false;
+  });
+
   List<Widget> _sessionPanel() => [
-    _Notice(
-      context.tr("Wine sessions"),
-      context.tr(
-        "Live sessions and bounded local history. An interrupted record means its manager did not record an exit; Wine may still be active. Host PID metrics and Windows process IDs are separate.",
+    if (_androidHost)
+      Text(
+        context.tr(
+          'Console preview · interrupted sessions require verification.',
+        ),
+      )
+    else
+      _Notice(
+        context.tr("Wine sessions"),
+        context.tr(
+          "Live sessions and bounded local history. An interrupted record means its manager did not record an exit; Wine may still be active. Host PID metrics and Windows process IDs are separate.",
+        ),
       ),
-    ),
-    if (_sessionError != null) Text(_sessionError!),
+    if (_sessionError != null) CompactSessionError(_sessionError!),
     if (_sessions.isEmpty)
       _Notice(
         context.tr("No sessions"),
         context.tr("Launch an EXE from Bottles."),
       ),
-    for (final session in _sessions)
+    for (final session in [
+      ..._sessions.where((s) => !s.state.terminal),
+      ..._sessions.where((s) => s.state.terminal),
+    ])
       Card(
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                session.executable,
-                style: Theme.of(context).textTheme.titleMedium,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  CellarIconBadge(
+                    session.state.terminal
+                        ? CellarIcons.history
+                        : CellarIcons.playArrow,
+                    size: 36,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          session.executable.split('/').last,
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                        if (session.executable.contains('/'))
+                          Tooltip(
+                            message: session.executable,
+                            child: Text(
+                              session.executable,
+                              style: Theme.of(context).textTheme.bodySmall,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        Text(
+                          _runtimes
+                                  .where((r) => r.id == session.runtimeId)
+                                  .firstOrNull
+                                  ?.name ??
+                              session.runtimeId,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 7),
               CellarStatusPill(
-                '${context.tr(session.state.name)} · ${session.runtimeId}',
+                context.tr(session.state.name),
                 icon: session.state.terminal
-                    ? Icons.history
-                    : Icons.play_circle_outline,
+                    ? CellarIcons.history
+                    : CellarIcons.playCircleOutline,
                 positive:
                     session.state == SessionStatus.running ||
                     (session.exitCode == 0),
                 warning:
                     session.state == SessionStatus.failed ||
-                    session.state == SessionStatus.interrupted,
+                    session.state == SessionStatus.interrupted ||
+                    (session.exitCode != null && session.exitCode != 0),
               ),
               if (session.exitCode != null)
                 Text(context.tr("Exit code: {0}", [session.exitCode])),
-              if (session.error != null) Text(session.error!),
+              if (session.error != null)
+                CompactSessionError(session.error!, code: session.errorCode)
+              else if (session.exitCode != null && session.exitCode != 0)
+                Text(context.tr('Program returned a non-zero exit code.')),
+
               for (final process in session.processes)
                 Text(
-                  context.tr("{0} · Linux PID {1} {2}", [
-                    process.role,
-                    process.pid,
-                    _metrics(process.cpuMillis, process.rssBytes),
-                  ]),
+                  context.tr(
+                    _androidHost
+                        ? "{0} · Android PID {1} {2}"
+                        : "{0} · Linux PID {1} {2}",
+                    [
+                      process.role,
+                      process.pid,
+                      _metrics(process.cpuMillis, process.rssBytes),
+                    ],
+                  ),
                 ),
               Wrap(
                 spacing: 8,
@@ -2361,12 +2747,24 @@ class _CellarHomeState extends State<CellarHome> {
                   TextButton(
                     onPressed: () {
                       setState(() {
+                        if (_logSession != session.id) _logs = null;
                         _logSession = session.id;
-                        _logs = null;
+                        _showRawLogs = true;
                       });
                       unawaited(_refreshSessions(force: true));
                     },
                     child: Text(context.tr("View logs")),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      setState(() {
+                        if (_logSession != session.id) _logs = null;
+                        _logSession = session.id;
+                        _showRawLogs = false;
+                      });
+                      unawaited(_refreshSessions(force: true));
+                    },
+                    child: Text(context.tr("Show diagnostic summary")),
                   ),
                   if (_diagnosticsAvailable)
                     TextButton(
@@ -2391,14 +2789,51 @@ class _CellarHomeState extends State<CellarHome> {
                   ],
                 ],
               ),
+              if (_logSession == session.id && _logs == null)
+                Text(context.tr('Loading diagnostics…')),
               if (_logSession == session.id && _logs != null) ...[
-                if (_logs!.droppedBefore > 0)
-                  Text(context.tr("Earlier log entries were discarded.")),
-                SelectableText(
-                  _logs!.entries
-                      .map((e) => '[${e.source}/${e.stream}] ${e.text}')
-                      .join('\n'),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    icon: const CellarIcon(CellarIcons.copyOutlined),
+                    label: Text(context.tr('Copy diagnostic report')),
+                    onPressed: () {
+                      final runner = _runtimes
+                          .where((r) => r.id == session.runtimeId)
+                          .firstOrNull;
+                      final bottle = _environments
+                          .where((b) => b.id == session.environmentId)
+                          .firstOrNull;
+                      Clipboard.setData(
+                        ClipboardData(
+                          text: diagnosticReport(
+                            session,
+                            _logs!,
+                            runnerName: runner?.name,
+                            bottleName: bottle?.name,
+                            platform: _host?.platform,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
+                if (!_showRawLogs)
+                  SessionDiagnosticSummary(
+                    _logs!,
+                    onClose: _closeSessionLogs,
+                    lineRecords: _androidHost,
+                  )
+                else ...[
+                  if (_logs!.droppedBefore > 0)
+                    Text(context.tr("Earlier log entries were discarded.")),
+                  CellarLogView(
+                    text: _logs!.entries
+                        .map((e) => '[${e.source}/${e.stream}] ${e.text}')
+                        .join('\n'),
+                    onClose: _closeSessionLogs,
+                  ),
+                ],
               ],
             ],
           ),
@@ -2412,16 +2847,13 @@ class _CellarHomeState extends State<CellarHome> {
         future: (widget.client as AndroidCellarClient).waylandProbeAvailable(),
         builder: (context, snapshot) => snapshot.data == true
             ? OutlinedButton.icon(
-                icon: const Icon(Icons.monitor),
+                icon: const CellarIcon(CellarIcons.monitorHeartOutlined),
                 onPressed: () async {
                   try {
                     await (widget.client as AndroidCellarClient)
                         .openWaylandProbe();
                   } catch (error) {
-                    if (mounted)
-                      ScaffoldMessenger.of(
-                        context,
-                      ).showSnackBar(SnackBar(content: Text(error.toString())));
+                    if (context.mounted) showOperationError(context, error);
                   }
                 },
                 label: Text(context.tr('Open standalone Wayland display test')),
@@ -2431,7 +2863,7 @@ class _CellarHomeState extends State<CellarHome> {
     if (widget.onLanguageChanged != null)
       Card(
         child: ListTile(
-          leading: const Icon(Icons.language),
+          leading: const CellarIcon(CellarIcons.language),
           title: Text(context.tr('Language')),
           subtitle: Text(
             context.tr(
@@ -2520,16 +2952,103 @@ class _CellarHomeState extends State<CellarHome> {
     for (final capability in _host?.capabilities ?? <Capability>[])
       Card(
         child: ListTile(
-          leading: Icon(
+          leading: CellarIcon(
             capability.available
-                ? Icons.check_circle_outline
-                : Icons.remove_circle_outline,
+                ? CellarIcons.checkCircleOutline
+                : CellarIcons.removeCircleOutline,
           ),
           title: Text(context.tr(capability.feature.replaceAll('_', ' '))),
           subtitle: Text(capability.detail),
         ),
       ),
+    Card(
+      child: ListTile(
+        leading: const CellarIcon(CellarIcons.infoOutline),
+        title: const Text('Solar · 480 Design'),
+        subtitle: const Text('CC BY 4.0'),
+        trailing: const CellarIcon(CellarIcons.chevronRight),
+        onTap: () => showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Solar · 480 Design'),
+            content: const SelectableText(
+              'Solar icons © 480 Design\n'
+              'Creative Commons Attribution 4.0 International\n\n'
+              'https://www.figma.com/community/file/1166831539721848736\n'
+              'https://creativecommons.org/licenses/by/4.0/\n\n'
+              'SVG subset, themed with the current UI color.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(context.tr('Close')),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
   ];
+}
+
+/// Keep long runtime output readable without taking over the session list.
+class CellarLogView extends StatelessWidget {
+  const CellarLogView({super.key, required this.text, required this.onClose});
+  final String text;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  context.tr('Session output'),
+                  style: Theme.of(context).textTheme.labelLarge,
+                ),
+              ),
+              IconButton(
+                tooltip: context.tr('Copy logs'),
+                onPressed: () => Clipboard.setData(ClipboardData(text: text)),
+                icon: const CellarIcon(CellarIcons.copyOutlined),
+              ),
+              IconButton(
+                tooltip: context.tr('Hide logs'),
+                onPressed: onClose,
+                icon: const CellarIcon(CellarIcons.close),
+              ),
+            ],
+          ),
+          const Divider(height: 1),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 260),
+            child: SingleChildScrollView(
+              primary: false,
+              padding: const EdgeInsets.all(12),
+              child: SelectableText(
+                text,
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 12,
+                  height: 1.35,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _Notice extends StatelessWidget {
@@ -2538,12 +3057,17 @@ class _Notice extends StatelessWidget {
   final String description;
   @override
   Widget build(BuildContext context) => Card(
+    color: Theme.of(context).colorScheme.surfaceContainerHigh,
     child: Padding(
       padding: const EdgeInsets.all(16),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const CellarIconBadge(Icons.info_outline, size: 36),
+          const CellarIconBadge(
+            CellarIcons.infoOutline,
+            size: 36,
+            emphasized: true,
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -2822,7 +3346,7 @@ class _EditApplicationDialogState extends State<_EditApplicationDialog> {
                     ),
                     IconButton(
                       tooltip: context.tr("Remove argument {0}", [index + 1]),
-                      icon: const Icon(Icons.remove_circle_outline),
+                      icon: const CellarIcon(CellarIcons.removeCircleOutline),
                       onPressed: () {
                         final removed = _args[index];
                         setState(() => _args.removeAt(index));
@@ -2837,7 +3361,7 @@ class _EditApplicationDialogState extends State<_EditApplicationDialog> {
                 onPressed: _args.length >= 128
                     ? null
                     : () => setState(() => _args.add(TextEditingController())),
-                icon: const Icon(Icons.add),
+                icon: const CellarIcon(CellarIcons.add),
                 label: Text(context.tr("Add argument")),
               ),
               Text(
@@ -3011,17 +3535,19 @@ class _LaunchDialogState extends State<_LaunchDialog> {
                   suffixIcon: widget.pickExecutable == null
                       ? null
                       : IconButton(
-                          icon: const Icon(Icons.folder_open),
+                          icon: const CellarIcon(
+                            CellarIcons.folderOpenOutlined,
+                          ),
                           onPressed: () async {
                             try {
                               final path = await widget.pickExecutable!();
-                              if (mounted && path != null)
+                              if (mounted && path != null) {
                                 setState(() => _path.text = path);
+                              }
                             } catch (error) {
-                              if (mounted)
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text(error.toString())),
-                                );
+                              if (context.mounted) {
+                                showOperationError(context, error);
+                              }
                             }
                           },
                         ),
@@ -3052,7 +3578,7 @@ class _LaunchDialogState extends State<_LaunchDialog> {
               const SizedBox(height: 16),
               OutlinedButton.icon(
                 onPressed: _advanced,
-                icon: const Icon(Icons.settings),
+                icon: const CellarIcon(CellarIcons.settings),
                 label: Text(context.tr("Advanced launch settings")),
               ),
               const SizedBox(height: 16),
@@ -3636,7 +4162,7 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
                           ),
                         );
                       },
-                icon: const Icon(Icons.save_outlined),
+                icon: const CellarIcon(CellarIcons.saveOutlined),
                 label: Text(context.tr("Create snapshot")),
               ),
               if (_environment.managedRuntimeId != null) ...[
@@ -3677,7 +4203,7 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
                     onPressed: _busy || _targetRuntime == null
                         ? null
                         : _migrate,
-                    icon: const Icon(Icons.swap_horiz),
+                    icon: const CellarIcon(CellarIcons.swapHoriz),
                     label: Text(context.tr("Migrate Wine")),
                   ),
                 ],
@@ -3741,7 +4267,7 @@ class _SnapshotDialogState extends State<_SnapshotDialog> {
                           onPressed: _busy || snapshot.pendingRecovery
                               ? null
                               : () => _deleteSnapshot(snapshot),
-                          icon: const Icon(Icons.delete_outline),
+                          icon: const CellarIcon(CellarIcons.deleteOutline),
                         ),
                     ],
                   ),
@@ -3778,7 +4304,8 @@ class _AndroidRunnerCatalog extends StatefulWidget {
 
 class _AndroidRunnerCatalogState extends State<_AndroidRunnerCatalog> {
   List<AndroidRunnerDownload>? _entries;
-  String? _active, _failure;
+  String? _active;
+  Object? _failure;
   bool _reading = false;
 
   @override
@@ -3797,7 +4324,7 @@ class _AndroidRunnerCatalogState extends State<_AndroidRunnerCatalog> {
       final rows = await widget.client.runnerCatalog();
       if (mounted) setState(() => _entries = rows);
     } catch (e) {
-      if (mounted) setState(() => _failure = e.toString());
+      if (mounted) setState(() => _failure = e);
     } finally {
       if (mounted) setState(() => _reading = false);
     }
@@ -3814,7 +4341,7 @@ class _AndroidRunnerCatalogState extends State<_AndroidRunnerCatalog> {
       await widget.onChanged();
       if (mounted) await _load();
     } catch (e) {
-      if (mounted) setState(() => _failure = e.toString());
+      if (mounted) setState(() => _failure = e);
     } finally {
       if (mounted) setState(() => _active = null);
     }
@@ -3885,9 +4412,11 @@ class _AndroidRunnerCatalogState extends State<_AndroidRunnerCatalog> {
         ),
         if (_reading || _active != null) const LinearProgressIndicator(),
         if (_failure != null)
-          Text(
-            _failure!,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          CompactSessionError(
+            _failure.toString(),
+            code: _failure is CellarException
+                ? (_failure as CellarException).code
+                : null,
           ),
         if (_failure != null && !_reading && _active == null)
           TextButton(onPressed: _load, child: Text(context.tr('Retry'))),

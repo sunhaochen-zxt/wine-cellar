@@ -65,6 +65,9 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
       expect(find.text('/tmp/new.exe'), findsOneWidget);
+      expect(find.textContaining('Fixture output'), findsNothing);
+      await tester.tap(find.text('View logs').last);
+      await tester.pumpAndSettle();
       expect(find.textContaining('Fixture output'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     },
