@@ -135,3 +135,16 @@ with the same diagnostic package ID and certificate as alpha.2, so it can
 be installed in place. APK SHA-256:
 `8eb9b768f81bed6c5a7b2d2da9703a8abf942a26bd749fc46be9c502e3e59e90`.
 The actual phone test remains necessary.
+
+### Physical console smoke milestone (2027-01-02)
+
+The alpha.3 diagnostic on a physical SM8550 ARM64 Android device reached the
+manager, initialized the Bionic prefix and launched the provided PE32+ probe
+once and the PE32 probe twice. The session UI recorded three exited sessions,
+each with exit code 0. This confirms the real manager's console launch and
+repeat-launch path, including completion of its wineserver wait. The
+screenshots did not include the probe stdout PASS markers, so those markers
+are not independently verified. No native graphics, audio, Vulkan, or Wayland
+session is claimed working yet. Some early log entries were discarded; the
+next logging improvement should preserve concise stage results and program
+stdout separately from translator diagnostics.
