@@ -245,3 +245,17 @@ the same test package and signing certificate, version code 2. Signature
 and alignment passed. APK SHA-256:
 `f08ad301f83dd12be25cb07442e39ff9ee32a2e63a4bee8937c9089878df4347`.
 The device visual/lifecycle test of this patch is pending.
+
+Physical verification of 0.2: the device reported successful compositor
+startup and a separate Wayland client with wl_shm/xdg-shell globals. The
+first run confirmed three actual PixelCopy color samples. In a second run,
+a startup PixelCopy initially returned error 3 before a later sample was
+available. Redraw then succeeded with 384 colored and 460 lit pixels in
+the sampled bitmap. After SURFACE_DESTROYED and SURFACE_RECREATED, a new
+SHM commit (#6) and its frame callback succeeded; PixelCopy again counted
+384 colored/460 lit pixels, and the tester confirmed the picture was
+visible. This verifies this specific physical SurfaceView/EGL restoration
+path, including the separate process continuing through surface recreation.
+The result does not yet establish Wine Wayland window rendering, input,
+audio, DMA-BUF or Vulkan compatibility. The native Android core with the
+log-preservation change also cross-compiled successfully.
